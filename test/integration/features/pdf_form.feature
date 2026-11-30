@@ -22,6 +22,18 @@ Feature: /forms/pdf/{flatten-form|set-form|form}
     Then there should be 2 PDF(s) in the response
     Then the response PDF(s) should be flatten
 
+  # Word documents exported through Acrobat PDFMaker give a check box an
+  # appearance for its checked state alone. Unchecked, it draws nothing and
+  # leaves with the form.
+  Scenario: POST /forms/pdf/flatten-form (Unchecked Box Without An Off Appearance)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files | testdata/form_off_checkbox.pdf | file |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then there should be 1 PDF(s) in the response
+    Then the response PDF(s) should be flatten
+
   # A value the form's own font cannot draw, outside Windows-1252, is drawn
   # with a font installed in the image, and an empty field's border is drawn
   # too, so nothing of the form outlives the flatten.
