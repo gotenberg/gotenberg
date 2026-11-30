@@ -505,6 +505,34 @@ func TestMetadataRoundTrip(t *testing.T) {
 	}
 }
 
+// clear-metadata removes the /Info entries and the XMP packet that would
+// otherwise keep the same values.
+func TestClearMetadata(t *testing.T) {
+	processor := testProcessor()
+	ctx, paths := testContext(t, "titled_alpha.pdf")
+
+	input := openOutput(t, paths["titled_alpha.pdf"])
+	xmp, err := input.XMPMetadata(context.Background())
+	if err != nil || xmp == nil {
+		t.Fatalf("titled_alpha.pdf XMP: present %t, %v, want a packet", xmp != nil, err)
+	}
+
+	outputs, err := processor.Run(ctx, mustStages(t, `[{"op":"clear-metadata"}]`), []string{paths["titled_alpha.pdf"]}, nil)
+	if err != nil {
+		t.Fatalf("clear-metadata: %v", err)
+	}
+
+	got := readMetadata(t, processor, outputs[0])
+	if got != (documentMetadata{}) {
+		t.Errorf("metadata = %+v, want none", got)
+	}
+
+	xmp, err = openOutput(t, outputs[0]).XMPMetadata(context.Background())
+	if err != nil || xmp != nil {
+		t.Errorf("XMP: present %t, %v, want none", xmp != nil, err)
+	}
+}
+
 // TestUnknownFields checks that the /forms/pdf routes answer 400 for a field
 // they do not read, and point a Gotenberg 8 one to its stage.
 func TestUnknownFields(t *testing.T) {
@@ -619,7 +647,7 @@ func TestGotenberg8Route(t *testing.T) {
 		wantMessage string
 	}{
 		{path: "/forms/pdfengines/merge", wantMessage: "Gotenberg 9 replaced /forms/pdfengines/merge with /forms/pdf/merge"},
-		{path: "/forms/pdfengines/metadata/write", wantMessage: "Gotenberg 9 replaced /forms/pdfengines/metadata/write with /forms/pdf/set-metadata"},
+		{path: "/forms/pdfengines/metadata/write", wantMessage: "Gotenberg 9 replaced /forms/pdfengines/metadata/write with /forms/pdf/set-metadata, or /forms/pdf/clear-metadata to remove every field"},
 		{path: "/forms/pdfengines/watermark", wantMessage: "Gotenberg 9 replaced /forms/pdfengines/watermark with /forms/pdf/stamp-text, /forms/pdf/stamp-image or /forms/pdf/stamp-pdf"},
 		{path: "/forms/pdfengines/foo", wantMessage: "Gotenberg 9 replaced the /forms/pdfengines routes with the /forms/pdf routes"},
 	} {

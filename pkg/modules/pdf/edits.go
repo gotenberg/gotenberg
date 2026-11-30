@@ -177,6 +177,14 @@ func (s *setMetadataStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) e
 	return nil
 }
 
+func (*clearMetadataStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) error {
+	// The rewrite this forces leaves the old entries nowhere in the file, as
+	// an incremental update would.
+	w.ClearMetadata()
+
+	return nil
+}
+
 func (s *setBookmarksStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
 	// litho writes a bookmark to a page the document lacks as a dead one.
 	err := validateBookmarkPages(s.Bookmarks, "bookmarks", env.pageCount)
@@ -557,6 +565,7 @@ var (
 	_ editor        = (*stampImageStage)(nil)
 	_ editor        = (*stampPdfStage)(nil)
 	_ editor        = (*setMetadataStage)(nil)
+	_ editor        = (*clearMetadataStage)(nil)
 	_ editor        = (*setBookmarksStage)(nil)
 	_ editor        = (*setFormStage)(nil)
 	_ editor        = (*flattenFormStage)(nil)

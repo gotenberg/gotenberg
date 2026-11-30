@@ -514,7 +514,7 @@ var gotenberg8Routes = map[string]string{
 	"optimize":        "/forms/pdf/optimize",
 	"convert":         "/forms/pdf/remediate",
 	"metadata/read":   "/forms/pdf/metadata",
-	"metadata/write":  "/forms/pdf/set-metadata",
+	"metadata/write":  "/forms/pdf/set-metadata, or /forms/pdf/clear-metadata to remove every field",
 	"bookmarks/read":  "/forms/pdf/bookmarks",
 	"bookmarks/write": "/forms/pdf/set-bookmarks",
 	"encrypt":         "/forms/pdf/encrypt",

@@ -48,6 +48,7 @@ var stageFactories = map[string]func() stage{
 	"stamp-pdf":            func() stage { return new(stampPdfStage) },
 	"compose":              func() stage { return new(composeStage) },
 	"set-metadata":         func() stage { return new(setMetadataStage) },
+	"clear-metadata":       func() stage { return new(clearMetadataStage) },
 	"set-bookmarks":        func() stage { return new(setBookmarksStage) },
 	"set-form":             func() stage { return new(setFormStage) },
 	"flatten-form":         func() stage { return new(flattenFormStage) },

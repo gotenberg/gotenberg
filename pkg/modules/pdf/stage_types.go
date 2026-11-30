@@ -26,7 +26,7 @@ type signatureDrop struct {
 func (s signatureDrop) dropsSignatures() bool { return s.DropSignatures }
 
 // rewriter is a stage that rewrites a PDF whole, or builds a new one from it:
-// merge, split, select, delete, insert, compose, flatten-form,
+// merge, split, select, delete, insert, compose, clear-metadata, flatten-form,
 // flatten-transparency, convert-colors, redact, optimize, encrypt, decrypt and
 // remediate. The other edits append an incremental update, which keeps the
 // signatures.
@@ -451,6 +451,16 @@ func (s *setMetadataStage) validate() error {
 }
 
 func (*setMetadataStage) files() []string { return nil }
+
+// clearMetadataStage removes the document information dictionary's entries
+// and the catalog's XMP packet.
+type clearMetadataStage struct {
+	signatureDrop
+}
+
+func (*clearMetadataStage) op() string      { return "clear-metadata" }
+func (*clearMetadataStage) validate() error { return nil }
+func (*clearMetadataStage) files() []string { return nil }
 
 // setBookmarksStage replaces the outline.
 type setBookmarksStage struct {
@@ -1119,6 +1129,7 @@ var (
 	_ stage = (*stampPdfStage)(nil)
 	_ stage = (*composeStage)(nil)
 	_ stage = (*setMetadataStage)(nil)
+	_ stage = (*clearMetadataStage)(nil)
 	_ stage = (*setBookmarksStage)(nil)
 	_ stage = (*setFormStage)(nil)
 	_ stage = (*flattenFormStage)(nil)

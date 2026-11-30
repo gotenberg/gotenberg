@@ -1,0 +1,23 @@
+meta {
+  name: Clear Metadata
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/forms/pdf/clear-metadata
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  files: @file(../test/integration/testdata/titled_alpha.pdf)
+}
+
+headers {
+  ~Gotenberg-Output-Filename: cleared
+  ~Gotenberg-Webhook-Url: http://localhost:8080/webhook
+  ~Gotenberg-Webhook-Events-Url: http://localhost:8080/webhook/events
+  ~Gotenberg-Webhook-Method: POST
+  ~Gotenberg-Webhook-Extra-Http-Headers: {"X-Custom":"value"}
+}

@@ -1,6 +1,6 @@
 @pdf
 @pdf-metadata
-Feature: /forms/pdf/{set-metadata|metadata}
+Feature: /forms/pdf/{set-metadata|clear-metadata|metadata}
 
   Scenario: POST /forms/pdf/{set-metadata|metadata} (Single PDF)
     Given I have a default Gotenberg container
@@ -76,6 +76,50 @@ Feature: /forms/pdf/{set-metadata|metadata}
       | Gotenberg-Output-Filename | foo                                                   | header |
     Then the response status code should be 200
     Then the "foo.pdf" PDF should have the "Title" metadata set to "Both"
+
+  # titled_alpha.pdf carries an /Info dictionary and an XMP packet: neither
+  # outlives the stage.
+  Scenario: POST /forms/pdf/clear-metadata
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/clear-metadata" endpoint with the following form data and header(s):
+      | files                     | testdata/titled_alpha.pdf | file   |
+      | Gotenberg-Output-Filename | foo                       | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then there should be 1 PDF(s) in the response
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/metadata" endpoint with the following form data and header(s):
+      | files | teststore/foo.pdf | file |
+    Then the response status code should be 200
+    Then the response body should contain string:
+      """
+      "foo.pdf":{}
+      """
+
+  Scenario: POST /forms/pdf/pipe (Clear, Then Set Metadata)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files                     | testdata/titled_alpha.pdf                                       | file   |
+      | stages                    | [{"op":"clear-metadata"},{"op":"set-metadata","title":"Clean"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                             | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/metadata" endpoint with the following form data and header(s):
+      | files | teststore/foo.pdf | file |
+    Then the response status code should be 200
+    Then the response body should contain string:
+      """
+      "foo.pdf":{"title":"Clean"}
+      """
+
+  Scenario: POST /forms/pdf/clear-metadata (Bad Request)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/page_1.pdf                           | file  |
+      | stages | [{"op":"clear-metadata","author":"Somebody"}] | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'stages' is invalid: stage 0: clear-metadata: unknown option "author"
+      """
 
   Scenario: POST /forms/pdf/set-metadata (Bad Request)
     Given I have a default Gotenberg container
