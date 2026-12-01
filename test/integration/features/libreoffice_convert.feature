@@ -1425,6 +1425,20 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
 
+  # Validating a document's signature, LibreOffice asks NSS for the issuer
+  # certificate the signer certificate names. NSS's own HTTP client ignores
+  # the proxy, so lok refuses every NSS request, whatever the filters allow.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary in a signed document's certificate never leaves)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom              | [{"url":"{helper}/canary-signed/signed.odt"}] | field  |
+      | Gotenberg-Output-Filename | foo                                           | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the helper server should NOT have received a canary request
+
   # The workbook was saved scrolled down to row 37. Without the topLeftCell
   # reset, singlePage would start the page there and drop the header rows,
   # so the "Meteor" column header only appears when the whole sheet is rendered.

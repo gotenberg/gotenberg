@@ -254,6 +254,18 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 
 		return c.Blob(http.StatusOK, contentType, b)
 	})
+	// An ODT signed with a certificate whose issuer certificate, never
+	// shipped, sits at a canary URL. Generated per request, since the
+	// certificate holds the canary URL and the helper port changes with every
+	// scenario. downloadFrom takes the filename from the path.
+	srv.GET("/canary-signed/*", func(c *echo.Context) error {
+		b, err := signedODT(fmt.Sprintf("http://%s/canary/issuer.cer", c.Request().Host))
+		if err != nil {
+			return c.String(http.StatusInternalServerError, fmt.Sprintf("generate signed document: %s", err))
+		}
+
+		return c.Blob(http.StatusOK, "application/vnd.oasis.opendocument.text", b)
+	})
 
 	return s, nil
 }
