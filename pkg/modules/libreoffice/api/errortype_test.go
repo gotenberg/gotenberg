@@ -22,6 +22,7 @@ func TestLibreofficeErrorType(t *testing.T) {
 		{"invalid pdf formats", ErrInvalidPdfFormats, "invalid_input"},
 		{"load failed", ErrLoadFailed, "invalid_input"},
 		{"invalid password", ErrInvalidPassword, "invalid_input"},
+		{"missing fonts", fmt.Errorf("supervisor run task: %w", &MissingFontsError{Fonts: []string{"Minion Pro"}}), "invalid_input"},
 		{"save failed", ErrSaveFailed, "libreoffice_exception"},
 		{"crashed", ErrCrashed, "libreoffice_exception"},
 		{"queue size exceeded", gotenberg.ErrMaximumQueueSizeExceeded, "libreoffice_unavailable"},

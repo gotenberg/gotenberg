@@ -57,6 +57,19 @@ var (
 	ErrMemoryLimitExceeded = errors.New("LibreOffice exceeded its memory limit")
 )
 
+// MissingFontsError happens when [Options.FailOnMissingFonts] is set and
+// LibreOffice drew some of the document's fonts with other fonts, as they are
+// not installed.
+type MissingFontsError struct {
+	// Fonts lists the missing font families, sorted.
+	Fonts []string
+}
+
+// Error implements the error interface.
+func (e *MissingFontsError) Error() string {
+	return "missing fonts: " + strings.Join(e.Fonts, ", ")
+}
+
 // Api is a module that provides a [Converter] backed by LibreOffice.
 type Api struct {
 	autoStart bool
@@ -167,6 +180,13 @@ type Options struct {
 	// as marked up. When false, the document is exported as if every change
 	// were accepted.
 	ShowTrackedChanges bool
+
+	// FailOnMissingFonts fails the conversion with a [MissingFontsError] when
+	// LibreOffice draws some of the document's fonts with other fonts, as
+	// they are not installed. When false, the conversion goes on and logs a
+	// warning. A metric-compatible replacement, such as Carlito for Calibri,
+	// keeps the layout and does not count.
+	FailOnMissingFonts bool
 
 	// ConvertOooTargetToPdfTarget specifies that the target documents with
 	// .od[tpgs] extension will have that extension changed to .pdf when the
@@ -341,6 +361,7 @@ func DefaultOptions() Options {
 		ExportOnlyNotesPages:            false,
 		ExportNotesInMargin:             false,
 		ShowTrackedChanges:              false,
+		FailOnMissingFonts:              false,
 		ConvertOooTargetToPdfTarget:     false,
 		ExportLinksRelativeFsys:         false,
 		ExportHiddenSlides:              false,
@@ -763,7 +784,8 @@ func libreofficeErrorType(err error) string {
 	switch {
 	case errors.Is(err, ErrInvalidPdfFormats),
 		errors.Is(err, ErrLoadFailed),
-		errors.Is(err, ErrInvalidPassword):
+		errors.Is(err, ErrInvalidPassword),
+		errors.As(err, new(*MissingFontsError)):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrMemoryLimitExceeded):
 		return "libreoffice_memory_limit"

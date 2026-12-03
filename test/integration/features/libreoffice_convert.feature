@@ -100,6 +100,36 @@ Feature: /forms/libreoffice/convert
       Inserted text.
       """
 
+  Scenario: POST /forms/libreoffice/convert (Missing Fonts)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files | testdata/missing_font.docx | file |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then the Gotenberg container should log the following entries:
+      | LibreOffice drew these fonts with other fonts, as they are not installed: Gotenberg Missing Font |
+      | "filename":"missing_font.docx"                                                                   |
+
+  Scenario: POST /forms/libreoffice/convert (Fail On Missing Fonts)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files              | testdata/missing_font.docx | file  |
+      | failOnMissingFonts | true                       | field |
+    Then the response status code should be 409
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      The document 'missing_font.docx' uses fonts that are not installed: Gotenberg Missing Font. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.
+      """
+
+  Scenario: POST /forms/libreoffice/convert (Fail On Missing Fonts, Fonts Installed)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files              | testdata/page_1.docx | file  |
+      | failOnMissingFonts | true                 | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+
   Scenario: POST /forms/libreoffice/convert (Many Documents)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
@@ -397,6 +427,7 @@ Feature: /forms/libreoffice/convert
       | exportOnlyNotesPages            | foo   | field |
       | exportNotesInMargin             | foo   | field |
       | showTrackedChanges              | foo   | field |
+      | failOnMissingFonts              | foo   | field |
       | convertOooTargetToPdfTarget     | foo   | field |
       | exportLinksRelativeFsys         | foo   | field |
       | exportHiddenSlides              | foo   | field |
@@ -440,6 +471,7 @@ Feature: /forms/libreoffice/convert
       form field 'exportOnlyNotesPages' is invalid (got 'foo', want true or false)
       form field 'exportNotesInMargin' is invalid (got 'foo', want true or false)
       form field 'showTrackedChanges' is invalid (got 'foo', want true or false)
+      form field 'failOnMissingFonts' is invalid (got 'foo', want true or false)
       form field 'convertOooTargetToPdfTarget' is invalid (got 'foo', want true or false)
       form field 'exportLinksRelativeFsys' is invalid (got 'foo', want true or false)
       form field 'exportHiddenSlides' is invalid (got 'foo', want true or false)

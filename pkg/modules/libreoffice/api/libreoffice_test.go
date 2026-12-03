@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +33,7 @@ func TestMain(m *testing.M) {
 }
 
 // fakeLok answers each request according to the input filename: "ok" writes
-// the output, "badpass", "unreadable", "destroyed" and "panic" fail with lok's
+// the output, "fonts" writes it and reports missing fonts, "badpass", "unreadable", "destroyed" and "panic" fail with lok's
 // codes, "hang" never answers, "hog" allocates until it is killed, and "crash"
 // exits. It records its arguments next to its profile.
 func fakeLok() {
@@ -64,6 +66,9 @@ func fakeLok() {
 		case "ok":
 			_ = os.WriteFile(req.OutputPath, line, 0o600)
 			_ = out.Encode(lokResponse{Success: true})
+		case "fonts":
+			_ = os.WriteFile(req.OutputPath, line, 0o600)
+			_ = out.Encode(lokResponse{Success: true, FontsMissing: []string{"Minion Pro", "Zapfino"}})
 		case "badpass":
 			_ = out.Encode(lokResponse{Code: lokCodeInvalidPassword, Error: "failed to load document: wrong document password"})
 		case "unreadable":
@@ -316,6 +321,41 @@ func TestLibreOfficeProcess_EnableMacros(t *testing.T) {
 			}
 			if sent.EnableMacros != enableMacros {
 				t.Errorf("enableMacros = %t, want %t", sent.EnableMacros, enableMacros)
+			}
+		})
+	}
+}
+
+// Missing fonts only log a warning, unless FailOnMissingFonts turns them into
+// a MissingFontsError.
+func TestLibreOfficeProcess_MissingFonts(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			p := startFakeLok(t)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			dir := t.TempDir()
+
+			options := DefaultOptions()
+			options.FailOnMissingFonts = fail
+
+			err := p.pdf(context.Background(), logger, filepath.Join(dir, "fonts.docx"), filepath.Join(dir, "out.pdf"), options)
+
+			var missing *MissingFontsError
+			if fail {
+				if !errors.As(err, &missing) || !slices.Equal(missing.Fonts, []string{"Minion Pro", "Zapfino"}) {
+					t.Fatalf("pdf = %v, want a MissingFontsError listing Minion Pro and Zapfino", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("pdf: %v", err)
+			}
+
+			if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "Minion Pro, Zapfino") {
+				t.Errorf("no warning naming the missing fonts:\n%s", logs.String())
 			}
 		})
 	}

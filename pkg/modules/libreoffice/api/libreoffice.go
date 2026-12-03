@@ -137,9 +137,10 @@ type lokRequest struct {
 
 // lokResponse is the answer of lok's long-running mode to a request.
 type lokResponse struct {
-	Success bool   `json:"success"`
-	Code    string `json:"code"`
-	Error   string `json:"error"`
+	Success      bool     `json:"success"`
+	Code         string   `json:"code"`
+	Error        string   `json:"error"`
+	FontsMissing []string `json:"fontsMissing"`
 }
 
 // lok's paper formats: unset keeps the document's size, user takes the width
@@ -586,6 +587,16 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	}
 
 	if resp.Success {
+		if len(resp.FontsMissing) == 0 {
+			return nil
+		}
+
+		if options.FailOnMissingFonts {
+			return &MissingFontsError{Fonts: resp.FontsMissing}
+		}
+
+		logger.WarnContext(ctx, fmt.Sprintf("LibreOffice drew these fonts with other fonts, as they are not installed: %s", strings.Join(resp.FontsMissing, ", ")))
+
 		return nil
 	}
 

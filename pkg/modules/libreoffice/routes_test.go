@@ -128,6 +128,14 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			wantBody:   "LibreOffice could not apply the pages 'foo' to the document 'page_1.docx'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.",
 		},
 		{
+			name:       "missing fonts",
+			inputPath:  plain,
+			values:     map[string][]string{"failOnMissingFonts": {"true"}},
+			err:        fmt.Errorf("supervisor run task: %w", &libreofficeapi.MissingFontsError{Fonts: []string{"Minion Pro", "Zapfino"}}),
+			wantStatus: http.StatusConflict,
+			wantBody:   "The document 'page_1.docx' uses fonts that are not installed: Minion Pro, Zapfino. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.",
+		},
+		{
 			name:       "nothing implicated, save failed",
 			inputPath:  plain,
 			err:        libreofficeapi.ErrSaveFailed,

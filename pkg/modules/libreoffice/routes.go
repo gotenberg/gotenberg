@@ -3,9 +3,11 @@ package libreoffice
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/labstack/echo/v5"
 
@@ -62,6 +64,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Bool("exportOnlyNotesPages", &options.ExportOnlyNotesPages).
 				Bool("exportNotesInMargin", &options.ExportNotesInMargin).
 				Bool("showTrackedChanges", &options.ShowTrackedChanges).
+				Bool("failOnMissingFonts", &options.FailOnMissingFonts).
 				Bool("convertOooTargetToPdfTarget", &options.ConvertOooTargetToPdfTarget).
 				Bool("exportLinksRelativeFsys", &options.ExportLinksRelativeFsys).
 				Bool("exportHiddenSlides", &options.ExportHiddenSlides).
@@ -176,20 +179,23 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 
 			outputPaths := make([]string, len(inputPaths))
 			for i, inputPath := range inputPaths {
+				filename := ctx.OriginalFilename(inputPath)
+
 				// document.docx -> document.docx.pdf, which names the output,
 				// or the archive entry, and the parts of a split.
-				outputPaths[i] = ctx.GeneratePathFromFilename(ctx.OriginalFilename(inputPath) + ".pdf")
+				outputPaths[i] = ctx.GeneratePathFromFilename(filename + ".pdf")
 
-				err = libreOffice.Pdf(ctx, ctx.Log(), inputPath, outputPaths[i], options)
+				// The filename tells which document a warning, such as one
+				// about missing fonts, is about.
+				err = libreOffice.Pdf(ctx, ctx.Log().With(slog.String("filename", filename)), inputPath, outputPaths[i], options)
 				if err != nil {
-					filename := ctx.OriginalFilename(inputPath)
-
 					// Blame the client only when one of its inputs is actually
 					// implicated, since the server is the only remaining
 					// explanation otherwise. A password failure aborts on
 					// import, before the export filter applies any page range.
 					// See https://github.com/gotenberg/gotenberg/issues/1588.
 					var sentinel api.SentinelHttpError
+					var missingFonts *libreofficeapi.MissingFontsError
 					switch {
 					case errors.Is(err, libreofficeapi.ErrInvalidPassword):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The password for the document '%s' is incorrect. Check the 'password' form field.", filename))
@@ -199,6 +205,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not read the document '%s'. Ensure the file is not corrupted and that its extension matches its actual format.", filename))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
+					case errors.As(err, &missingFonts):
+						sentinel = api.NewSentinelHttpError(http.StatusConflict, fmt.Sprintf("The document '%s' uses fonts that are not installed: %s. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.", filename, strings.Join(missingFonts.Fonts, ", ")))
 					case errors.Is(err, libreofficeapi.ErrMemoryLimitExceeded):
 						// The same document exceeds the limit again: a 4xx
 						// tells the client not to retry it as is.
