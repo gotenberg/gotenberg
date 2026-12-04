@@ -8,7 +8,7 @@ require (
 	github.com/chromedp/chromedp v0.14.2 // pinned: v0.15.x breaks the headless print-mode paint pipeline (rAF / ResizeObserver / IntersectionObserver stop firing, blank charts). See https://github.com/gotenberg/gotenberg/issues/1535.
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/cucumber/godog v0.16.0
-	github.com/dlclark/regexp2/v2 v2.13.2
+	github.com/dlclark/regexp2/v2 v2.14.0
 	github.com/gobwas/ws v1.5.0
 	github.com/gomarkdown/markdown v0.0.0-20261124143954-1814b856890d
 	github.com/google/uuid v1.6.0
