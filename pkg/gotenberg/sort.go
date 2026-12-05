@@ -16,9 +16,9 @@ const (
 	numberSuffix    // trailing number with no extension.
 )
 
-// AlphanumericSort implements sort.Interface and helps to sort strings
-// alphanumerically by either a numeric prefix or, if missing, a numeric
-// suffix.
+// AlphanumericSort implements sort.Interface and orders strings with a
+// numeric prefix before strings with a numeric suffix, then strings without
+// either. Within each group, it sorts alphanumerically.
 //
 // See:
 // https://github.com/gotenberg/gotenberg/issues/805.
@@ -63,10 +63,7 @@ func (s AlphanumericSort) Less(i, j int) bool {
 			return s[i] < s[j]
 		}
 
-		// Mixed: one prefix, one not.
-		if restI != restJ {
-			return restI < restJ
-		}
+		// Keep prefixes and suffixes separate to preserve transitivity.
 		return locI == numberPrefix
 	}
 
