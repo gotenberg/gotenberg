@@ -177,6 +177,13 @@ type Options struct {
 	// main page if Chromium fails to load at least one resource.
 	FailOnResourceLoadingFailed bool
 
+	// IgnoreResourceLoadingFailedDomains excludes resources whose hostname
+	// matches one of these domains from the application of
+	// [Options.FailOnResourceLoadingFailed]. Domains match and are given as
+	// for [Options.IgnoreResourceHttpStatusDomains]. A failure of the main
+	// page is never excluded.
+	IgnoreResourceLoadingFailedDomains []string
+
 	// FailOnConsoleExceptions sets if the conversion should fail if there are
 	// exceptions in the Chromium console.
 	FailOnConsoleExceptions bool
@@ -280,24 +287,25 @@ type EmulatedMediaFeature struct {
 // DefaultOptions returns the default values for Options.
 func DefaultOptions() Options {
 	return Options{
-		SkipNetworkIdleEvent:            true,
-		SkipNetworkAlmostIdleEvent:      true,
-		FailOnHttpStatusCodes:           []int64{499, 599},
-		FailOnResourceHttpStatusCodes:   nil,
-		IgnoreResourceHttpStatusDomains: nil,
-		FailOnResourceLoadingFailed:     false,
-		FailOnConsoleExceptions:         false,
-		FailOnConsoleMessageTypes:       nil,
-		WaitDelay:                       0,
-		WaitForWindowStatus:             "",
-		WaitForExpression:               "",
-		WaitForSelector:                 "",
-		Cookies:                         nil,
-		UserAgent:                       "",
-		ExtraHttpHeaders:                nil,
-		EmulatedMediaType:               "",
-		EmulatedMediaFeatures:           nil,
-		OmitBackground:                  false,
+		SkipNetworkIdleEvent:               true,
+		SkipNetworkAlmostIdleEvent:         true,
+		FailOnHttpStatusCodes:              []int64{499, 599},
+		FailOnResourceHttpStatusCodes:      nil,
+		IgnoreResourceHttpStatusDomains:    nil,
+		FailOnResourceLoadingFailed:        false,
+		IgnoreResourceLoadingFailedDomains: nil,
+		FailOnConsoleExceptions:            false,
+		FailOnConsoleMessageTypes:          nil,
+		WaitDelay:                          0,
+		WaitForWindowStatus:                "",
+		WaitForExpression:                  "",
+		WaitForSelector:                    "",
+		Cookies:                            nil,
+		UserAgent:                          "",
+		ExtraHttpHeaders:                   nil,
+		EmulatedMediaType:                  "",
+		EmulatedMediaFeatures:              nil,
+		OmitBackground:                     false,
 	}
 }
 

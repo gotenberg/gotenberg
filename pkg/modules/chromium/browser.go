@@ -1044,8 +1044,9 @@ func (b *chromiumBrowser) listen(requestCtx, taskCtx context.Context, taskCancel
 	// https://github.com/gotenberg/gotenberg/issues/959.
 	// https://github.com/gotenberg/gotenberg/issues/1021.
 	listenForEventLoadingFailed(taskCtx, logger, eventLoadingFailedOptions{
-		failures:              failures,
-		cancelOnMainPageError: taskCancel,
+		ignoreResourceLoadingFailedDomains: options.IgnoreResourceLoadingFailedDomains,
+		failures:                           failures,
+		cancelOnMainPageError:              taskCancel,
 	})
 
 	// See https://github.com/gotenberg/gotenberg/issues/1640.

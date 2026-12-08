@@ -106,13 +106,15 @@ func screenshotFormFieldHint(field, _ string, file bool) string {
 //   - failOnHttpStatusCodes: []int
 //   - failOnResourceHttpStatusCodes: []int
 //   - ignoreResourceHttpStatusDomains: []string
+//   - ignoreResourceLoadingFailedDomains: []string
 //   - failOnConsoleMessageTypes: []string
 //   - cookies: []Cookie
 //   - extraHttpHeaders: map[string]string
 //   - emulatedMediaFeatures: map[string]string
 //
-// Domain filtering only applies to resource checks triggered by
-// "failOnResourceHttpStatusCodes".
+// "ignoreResourceHttpStatusDomains" applies to the resource checks of
+// "failOnResourceHttpStatusCodes", "ignoreResourceLoadingFailedDomains" to
+// those of "failOnResourceLoadingFailed".
 func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 	options := DefaultOptions()
 
@@ -124,8 +126,10 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 	api.JSON(form, "failOnResourceHttpStatusCodes", &options.FailOnResourceHttpStatusCodes, "a JSON array of status codes, such as [499,599]")
 	api.JSON(form, "ignoreResourceHttpStatusDomains", &options.IgnoreResourceHttpStatusDomains, `a JSON array of domains, such as ["sentry.io"]`)
 
+	form.Bool("failOnResourceLoadingFailed", &options.FailOnResourceLoadingFailed)
+	api.JSON(form, "ignoreResourceLoadingFailedDomains", &options.IgnoreResourceLoadingFailedDomains, `a JSON array of domains, such as ["sentry.io"]`)
+
 	form.
-		Bool("failOnResourceLoadingFailed", &options.FailOnResourceLoadingFailed).
 		Bool("failOnConsoleExceptions", &options.FailOnConsoleExceptions).
 		Custom("failOnConsoleMessageTypes", func(value string) error {
 			if value == "" {

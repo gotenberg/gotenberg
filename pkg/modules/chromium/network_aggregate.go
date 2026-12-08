@@ -11,13 +11,14 @@ import (
 // pathological page cannot grow the set without limit.
 const maxTrackedOrigins = 64
 
-// maxTrackedRequests bounds the request id to URL map. Entries are dropped as
-// soon as the request settles, so the map normally holds only what is in
-// flight, but a request that never reports a loading-finished or
-// loading-failed event never settles. Without a cap, a page that opens
-// requests it never resolves would grow the map for the whole conversion, at
-// the cost of one full response URL per entry. Losing an entry only costs the
-// heaviest-resource URL attribution for that request.
+// maxTrackedRequests bounds each request id to URL map of a conversion: the
+// aggregate's and [requestURLs]. Entries are dropped as soon as the request
+// settles, so a map normally holds only what is in flight, but a request that
+// never reports a loading-finished or loading-failed event never settles.
+// Without a cap, a page that opens requests it never resolves would grow the
+// maps for the whole conversion, at the cost of one full URL per entry.
+// Losing an entry only costs the heaviest-resource URL attribution, or the
+// URL of a failed load, for that request.
 const maxTrackedRequests = 1024
 
 // networkAggregate accumulates per-conversion network activity from Chromium

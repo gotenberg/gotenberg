@@ -1,6 +1,7 @@
 package chromium
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -49,26 +50,81 @@ func TestMatchesAnyDomain(t *testing.T) {
 	}
 }
 
-func TestShouldCheckResourceHttpStatusCode_IgnoreDomains(t *testing.T) {
+func TestIsIgnoredDomain(t *testing.T) {
 	ignore := normalizeDomains([]string{"sentry.io"})
 
-	if shouldCheckResourceHttpStatusCode("https://sentry.io/api/123", ignore) {
-		t.Fatalf("expected ignored domain to be skipped")
+	for _, tc := range []struct {
+		rawURL  string
+		ignored bool
+	}{
+		{rawURL: "https://sentry.io/api/123", ignored: true},
+		{rawURL: "https://sub.sentry.io/api/123", ignored: true},
+		{rawURL: "https://other.com/api/123", ignored: false},
+		// No host filtering possible.
+		{rawURL: "data:text/plain,hello", ignored: false},
+		{rawURL: "", ignored: false},
+	} {
+		if got := isIgnoredDomain(tc.rawURL, ignore); got != tc.ignored {
+			t.Errorf("isIgnoredDomain(%q) = %t, want %t", tc.rawURL, got, tc.ignored)
+		}
 	}
 
-	if shouldCheckResourceHttpStatusCode("https://sub.sentry.io/api/123", ignore) {
-		t.Fatalf("expected ignored subdomain to be skipped")
-	}
-
-	if !shouldCheckResourceHttpStatusCode("https://other.com/api/123", ignore) {
-		t.Fatalf("expected non-ignored domain to be checked")
+	if isIgnoredDomain("https://sentry.io/api/123", nil) {
+		t.Error("expected no domain to be ignored without domains")
 	}
 }
 
-func TestShouldCheckResourceHttpStatusCode_NonHTTPURL(t *testing.T) {
-	if !shouldCheckResourceHttpStatusCode("data:text/plain,hello", nil) {
-		t.Fatalf("expected data: URL to be checked (no host filtering possible)")
-	}
+func TestRequestURLs(t *testing.T) {
+	t.Run("a settled request leaves", func(t *testing.T) {
+		urls := &requestURLs{byID: make(map[network.RequestID]string)}
+		urls.sent("1", "https://example.com/style.css?token=secret")
+
+		if got := urls.settled("1"); got != "https://example.com/style.css?token=secret" {
+			t.Fatalf("expected the request's URL, got %q", got)
+		}
+		if got := urls.settled("1"); got != "" {
+			t.Fatalf("expected a settled request to be gone, got %q", got)
+		}
+	})
+
+	t.Run("a redirect replaces the URL", func(t *testing.T) {
+		urls := &requestURLs{byID: make(map[network.RequestID]string)}
+		urls.sent("1", "https://example.com/old.css")
+		urls.sent("1", "https://cdn.example.com/new.css")
+
+		if got := urls.settled("1"); got != "https://cdn.example.com/new.css" {
+			t.Fatalf("expected the redirect's URL, got %q", got)
+		}
+	})
+
+	t.Run("only web URLs are kept", func(t *testing.T) {
+		urls := &requestURLs{byID: make(map[network.RequestID]string)}
+		urls.sent("1", "data:image/png;base64,AAAA")
+		urls.sent("2", "file:///tmp/index.html")
+
+		if len(urls.byID) != 0 {
+			t.Fatalf("expected no URL kept, got %v", urls.byID)
+		}
+	})
+
+	t.Run("the cap holds, a tracked request still follows its redirects", func(t *testing.T) {
+		urls := &requestURLs{byID: make(map[network.RequestID]string)}
+		for i := range maxTrackedRequests {
+			urls.sent(network.RequestID(strconv.Itoa(i)), "https://example.com/"+strconv.Itoa(i))
+		}
+		urls.sent("over", "https://example.com/over")
+		urls.sent("0", "https://example.com/redirected")
+
+		if len(urls.byID) != maxTrackedRequests {
+			t.Fatalf("expected %d URLs, got %d", maxTrackedRequests, len(urls.byID))
+		}
+		if got := urls.settled("over"); got != "" {
+			t.Fatalf("expected the request past the cap to be dropped, got %q", got)
+		}
+		if got := urls.settled("0"); got != "https://example.com/redirected" {
+			t.Fatalf("expected the tracked request's redirect, got %q", got)
+		}
+	})
 }
 
 func TestIsAllowedFileSubResource(t *testing.T) {

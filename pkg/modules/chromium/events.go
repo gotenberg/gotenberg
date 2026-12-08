@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -446,7 +447,7 @@ func listenForEventResponseReceived(
 			}
 
 			if slices.Contains(options.failOnResourceOnHttpStatusCode, ev.Response.Status) {
-				if !shouldCheckResourceHttpStatusCode(ev.Response.URL, normalizedIgnoreDomains) {
+				if isIgnoredDomain(ev.Response.URL, normalizedIgnoreDomains) {
 					logger.DebugContext(ctx, fmt.Sprintf("skip resource HTTP status code check for '%s' due to domain filtering", gotenberg.RedactURL(ev.Response.URL)))
 					return
 				}
@@ -516,14 +517,10 @@ func isAllowedFileSubResource(rawURL string, allowedFilePrefixes []string) bool 
 	return false
 }
 
-func shouldCheckResourceHttpStatusCode(rawURL string, ignoreDomains []string) bool {
-	host := hostnameFromURL(rawURL)
-
-	if len(ignoreDomains) > 0 && matchesAnyDomain(host, ignoreDomains) {
-		return false
-	}
-
-	return true
+// isIgnoredDomain reports whether the host of rawURL is one of domains, as
+// [normalizeDomains] returns them, or a subdomain of one.
+func isIgnoredDomain(rawURL string, domains []string) bool {
+	return matchesAnyDomain(hostnameFromURL(rawURL), domains)
 }
 
 func hostnameFromURL(rawURL string) string {
@@ -590,19 +587,70 @@ func matchesAnyDomain(host string, domains []string) bool {
 }
 
 type eventLoadingFailedOptions struct {
-	failures              *conversionFailures
-	cancelOnMainPageError context.CancelFunc
+	ignoreResourceLoadingFailedDomains []string
+	failures                           *conversionFailures
+	cancelOnMainPageError              context.CancelFunc
+}
+
+// requestURLs remembers the web URL of each request in flight, since
+// Network.loadingFailed names its request by ID alone. A request leaves it
+// once it settles. It holds at most [maxTrackedRequests] requests: a request
+// past that cap fails without its URL, so no domain skips it.
+type requestURLs struct {
+	mu   sync.Mutex
+	byID map[network.RequestID]string
+}
+
+// sent records the URL of a request about to be sent, or its new URL after a
+// redirect. Only http and https URLs are kept: no domain matches another
+// scheme, and a data: URL may be megabytes long.
+func (r *requestURLs) sent(id network.RequestID, rawURL string) {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	_, tracked := r.byID[id]
+	if tracked || len(r.byID) < maxTrackedRequests {
+		r.byID[id] = rawURL
+	}
+}
+
+// settled forgets a request and returns its URL, or "" when it was not kept.
+func (r *requestURLs) settled(id network.RequestID) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	rawURL := r.byID[id]
+	delete(r.byID, id)
+
+	return rawURL
 }
 
 // listenForEventLoadingFailed listens for an event indicating that the main
-// page or one or more resources failed to load.
+// page or one or more resources failed to load. A resource whose host is one
+// of the ignored domains, or a subdomain of one, never fails the conversion.
 // See:
 // https://github.com/gotenberg/gotenberg/issues/913.
 // https://github.com/gotenberg/gotenberg/issues/959.
 // https://github.com/gotenberg/gotenberg/issues/1021.
+// https://github.com/gotenberg/gotenberg/issues/1757.
 func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, options eventLoadingFailedOptions) {
+	ignoreDomains := normalizeDomains(options.ignoreResourceLoadingFailedDomains)
+	urls := &requestURLs{byID: make(map[network.RequestID]string)}
+
 	chromedp.ListenTarget(ctx, func(ev any) {
-		if ev, ok := ev.(*network.EventLoadingFailed); ok {
+		switch ev := ev.(type) {
+		case *network.EventRequestWillBeSent:
+			if ev.Request != nil {
+				urls.sent(ev.RequestID, ev.Request.URL)
+			}
+		case *network.EventLoadingFinished:
+			urls.settled(ev.RequestID)
+		case *network.EventLoadingFailed:
+			rawURL := urls.settled(ev.RequestID)
 			logger.DebugContext(ctx, fmt.Sprintf("event EventLoadingFailed fired: %+v", ev.ErrorText))
 
 			// We are looking for common errors.
@@ -645,9 +693,20 @@ func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, optio
 				return
 			}
 
+			if isIgnoredDomain(rawURL, ignoreDomains) {
+				logger.DebugContext(ctx, fmt.Sprintf("skip resource loading failure of '%s' due to domain filtering", gotenberg.RedactURL(rawURL)))
+				return
+			}
+
 			logger.DebugContext(ctx, "event EventLoadingFailed fired for a resource")
 
-			options.failures.failResourceLoading(fmt.Errorf("resource %s: %s", ev.Type, ev.ErrorText))
+			// The client's message and the logs share this error: both name
+			// the resource without its query.
+			if rawURL == "" {
+				options.failures.failResourceLoading(fmt.Errorf("resource %s: %s", ev.Type, ev.ErrorText))
+				return
+			}
+			options.failures.failResourceLoading(fmt.Errorf("resource %s %s: %s", ev.Type, gotenberg.RedactURL(rawURL), ev.ErrorText))
 		}
 	})
 }

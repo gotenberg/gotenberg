@@ -1010,7 +1010,7 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 409
     Then the response body should contain string:
       """
-      resource Stylesheet: net::ERR_CONNECTION_RESET
+      resource Stylesheet http://localhost:100/style.css: net::ERR_CONNECTION_RESET
       """
 
   Scenario: POST /forms/chromium/convert/html (Fail On Resource Loading Failed)
@@ -1029,7 +1029,7 @@ Feature: /forms/chromium/convert/html
       """
     Then the response body should contain string:
       """
-      resource Stylesheet: net::ERR_CONNECTION_REFUSED
+      resource Stylesheet http://localhost:100/style.css: net::ERR_CONNECTION_REFUSED
       """
     Then the response body should contain string:
       """
@@ -1047,7 +1047,22 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 409
     Then the response body should contain string:
       """
-      resource Stylesheet: net::ERR_NAME_NOT_RESOLVED
+      resource Stylesheet https://gotenberg.invalid/style.css: net::ERR_NAME_NOT_RESOLVED
+      """
+
+  # Only the failed load from the ignored domain is left out: the local file,
+  # which has no domain, still fails the conversion.
+  Scenario: POST /forms/chromium/convert/html (Fail On Resource Loading Failed - Ignore Domains)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST |  |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                              | testdata/feature-rich-html/index.html | file  |
+      | failOnResourceLoadingFailed        | true                                  | field |
+      | ignoreResourceLoadingFailedDomains | ["localhost"]                         | field |
+    Then the response status code should be 409
+    Then the response body should match string:
+      """
+      Chromium failed to load resources: resource Stylesheet: net::ERR_FILE_NOT_FOUND
       """
 
   Scenario: POST /forms/chromium/convert/html (Fail On Console Exceptions)
