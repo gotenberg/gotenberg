@@ -48,3 +48,15 @@ func TestAlphanumericSort(t *testing.T) {
 		})
 	}
 }
+
+func TestAlphanumericSortMixedNumericAffixes(t *testing.T) {
+	ordered := []string{"1z.pdf", "2a.pdf", "m1.pdf"}
+	for _, permutation := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		input := []string{ordered[permutation[0]], ordered[permutation[1]], ordered[permutation[2]]}
+		files := append([]string(nil), input...)
+		sort.Sort(AlphanumericSort(files))
+		if !reflect.DeepEqual(files, ordered) {
+			t.Errorf("expected %v when sorting %v, got %v", ordered, input, files)
+		}
+	}
+}
