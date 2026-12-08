@@ -48,7 +48,12 @@ func (s AlphanumericSort) Less(i, j int) bool {
 			if numI != numJ {
 				return numI < numJ
 			}
-			return restI < restJ
+			if restI != restJ {
+				return restI < restJ
+			}
+			// Same number and rest, such as "01.pdf" and "1.pdf": the full
+			// strings keep the order deterministic.
+			return s[i] < s[j]
 		}
 
 		// Both are suffix-ish (right-before-ext or trailing): rest first, then

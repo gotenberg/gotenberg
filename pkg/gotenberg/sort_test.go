@@ -38,6 +38,11 @@ func TestAlphanumericSort(t *testing.T) {
 			values:       []string{"RIJNMOND-attach-Opdrachtbevestiging_P0007104.pdf", "Bundle-25029.pdf"},
 			expectedSort: []string{"Bundle-25029.pdf", "RIJNMOND-attach-Opdrachtbevestiging_P0007104.pdf"},
 		},
+		{
+			scenario:     "same numeric prefix with leading zeros",
+			values:       []string{"1.pdf", "001.pdf", "01.pdf"},
+			expectedSort: []string{"001.pdf", "01.pdf", "1.pdf"},
+		},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			sort.Sort(AlphanumericSort(tc.values))
