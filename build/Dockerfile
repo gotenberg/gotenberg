@@ -1,7 +1,7 @@
 # ARG instructions do not create additional layers. Instead, next layers will
 # concatenate them. Also, we have to repeat ARG instructions in each build
 # stage that uses them.
-ARG GOLANG_VERSION=1.27.4
+ARG GOLANG_VERSION=1.27.5
 
 # ----------------------------------------------
 # lok binary stage
@@ -12,7 +12,7 @@ ARG GOLANG_VERSION=1.27.4
 FROM debian:13-slim AS lok-binary-stage
 
 # See https://github.com/gotenberg/lok/releases.
-ARG LOK_VERSION=v0.0.10
+ARG LOK_VERSION=v0.0.11
 
 RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl \
