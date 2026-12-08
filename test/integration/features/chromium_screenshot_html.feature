@@ -99,6 +99,18 @@ Feature: /forms/chromium/screenshot/html
     # white spacer above it, i.e. the page offset was applied.
     Then the "foo.png" image pixel at 150,100 should be "#ff0000"
 
+  Scenario: POST /forms/chromium/screenshot/html (Viewport at Load)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/screenshot-viewport-at-load-html/index.html | file   |
+      | width                     | 1200                                                 | field  |
+      | height                    | 1000                                                 | field  |
+      | selector                  | #target                                              | field  |
+      | Gotenberg-Output-Filename | foo                                                  | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "image/png"
+    Then the "foo.png" image should be 300x250 pixels
+
   Scenario: POST /forms/chromium/screenshot/html (Selector Not Found)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
