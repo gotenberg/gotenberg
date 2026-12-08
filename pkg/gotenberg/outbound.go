@@ -107,8 +107,16 @@ func refuse(rule, format string, args ...any) error {
 	return &refusalError{rule: rule, message: fmt.Sprintf(format, args...)}
 }
 
+// RefuseOutbound returns the refusal of an outbound URL by a rule of the
+// caller's own, which [FilterRule] names and [LogOutboundRefusal] logs. It
+// matches [ErrFiltered].
+func RefuseOutbound(rule, message string) error {
+	return &refusalError{rule: rule, message: message}
+}
+
 // FilterRule names the rule that refused an outbound URL, one of the
-// FilterRule constants, or returns "" when err is no refusal.
+// FilterRule constants or a rule given to [RefuseOutbound], or returns ""
+// when err is no refusal.
 func FilterRule(err error) string {
 	var (
 		refusal      *refusalError

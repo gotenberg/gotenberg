@@ -510,9 +510,10 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	}
 
 	// The requests LibreOffice sends meanwhile are this conversion's: the
-	// proxy logs a refusal with the client request's context.
+	// proxy refuses them when the document has no reason to send any, and
+	// logs a refusal with the client request's context.
 	if proxy != nil {
-		detach := proxy.attach(ctx, logger)
+		detach := proxy.attach(ctx, logger, mayRequest(inputPath, p.arguments.enableMacros))
 		defer detach()
 	}
 

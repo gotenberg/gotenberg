@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -24,6 +25,12 @@ import (
 // --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs them. Without a
 // filtering proxy in the path those requests would bypass every Go-side SSRF
 // guard, because they originate inside the lok subprocess.
+//
+// The profile is not enough on its own: LibreOffice loads the HTML a DOCX
+// embeds (w:altChunk) without the document as referer, so the images that
+// HTML links load as if a trusted document linked them. The proxy therefore
+// refuses every request of a conversion that has no reason to send one: see
+// [mayRequest].
 type libreOfficeProxy struct {
 	outbound *gotenberg.OutboundProxy
 	logger   *slog.Logger
@@ -38,7 +45,16 @@ type libreOfficeProxy struct {
 type proxyConversion struct {
 	ctx    context.Context
 	logger *slog.Logger
+
+	// mayRequest lets the conversion's requests through to the filters. See
+	// [mayRequest].
+	mayRequest bool
 }
+
+// ruleDocumentType names, in the logs, the refusal of a request sent while
+// LibreOffice converts a document that has no reason to send one. See
+// [mayRequest].
+const ruleDocumentType = "document-type"
 
 // newLibreOfficeProxy returns a proxy that applies opts to every request
 // LibreOffice sends. Callers must call [libreOfficeProxy.Start] before
@@ -48,6 +64,7 @@ func newLibreOfficeProxy(logger *slog.Logger, opts gotenberg.OutboundProxyOption
 		logger: logger.With(slog.String("logger", "libreoffice-proxy")),
 	}
 	opts.LogRefusal = p.logRefusal
+	opts.Refuse = p.refuse
 	p.outbound = gotenberg.NewOutboundProxy(opts)
 
 	return p
@@ -72,18 +89,49 @@ func (p *libreOfficeProxy) Addr() string {
 // attach makes the proxy log its refusals with ctx and logger, the client
 // request's, so that the records carry its correlation ID and trace, until
 // the returned function runs. lok converts one document at a time, so the
-// requests the proxy sees meanwhile are that conversion's.
-func (p *libreOfficeProxy) attach(ctx context.Context, logger *slog.Logger) func() {
+// requests the proxy sees meanwhile are that conversion's. Unless mayRequest,
+// the proxy refuses them all.
+func (p *libreOfficeProxy) attach(ctx context.Context, logger *slog.Logger, mayRequest bool) func() {
 	p.conversionMu.Lock()
 	defer p.conversionMu.Unlock()
 
-	p.conversion = &proxyConversion{ctx: ctx, logger: logger}
+	p.conversion = &proxyConversion{ctx: ctx, logger: logger, mayRequest: mayRequest}
 
 	return func() {
 		p.conversionMu.Lock()
 		defer p.conversionMu.Unlock()
 
 		p.conversion = nil
+	}
+}
+
+// refuse refuses every request but those of a conversion that may send some,
+// whatever the filters would decide. Outside a conversion, LibreOffice has no
+// request to send.
+func (p *libreOfficeProxy) refuse(string) error {
+	p.conversionMu.Lock()
+	defer p.conversionMu.Unlock()
+
+	if p.conversion != nil && p.conversion.mayRequest {
+		return nil
+	}
+
+	return gotenberg.RefuseOutbound(ruleDocumentType, "LibreOffice sends no request for this document")
+}
+
+// mayRequest reports whether converting inputPath may send requests: the
+// style sheets an HTML document links, and what a document's macros open
+// when enableMacros. LibreOffice has nothing else to request.
+func mayRequest(inputPath string, enableMacros bool) bool {
+	if enableMacros {
+		return true
+	}
+
+	switch strings.ToLower(filepath.Ext(inputPath)) {
+	case ".htm", ".html", ".xhtml":
+		return true
+	default:
+		return false
 	}
 }
 

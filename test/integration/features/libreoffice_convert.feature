@@ -1471,6 +1471,35 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
 
+  # LibreOffice loads the HTML a DOCX embeds (w:altChunk) without the document
+  # as referer, so the profile's untrusted-referer block does not stop the
+  # image it links. A DOCX has no reason to send requests: the proxy refuses
+  # them all.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary in a DOCX's embedded HTML never leaves)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom              | [{"url":"{helper}/canary-altchunk/altchunk.docx"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the helper server should NOT have received a canary request
+
+  # Control for the scenario above: once macros run, a document may send
+  # requests, and LibreOffice requests what the embedded HTML links. Without
+  # it, a canary that stays silent could mean LibreOffice never tried.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary in a DOCX's embedded HTML loads once macros run)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_ENABLE_MACROS | true |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-altchunk/altchunk.docx"}] | field |
+    Then the response status code should be 200
+    Then the helper server should have received the following canary request(s):
+      | altchunk/img.png |
+
   # The workbook was saved scrolled down to row 37. Without the topLeftCell
   # reset, singlePage would start the page there and drop the header rows,
   # so the "Meteor" column header only appears when the whole sheet is rendered.

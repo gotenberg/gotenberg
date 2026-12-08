@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +48,11 @@ func startProxy(t *testing.T, opts gotenberg.OutboundProxyOptions) *libreOfficeP
 		defer cancel()
 		_ = p.Stop(ctx)
 	})
+
+	// A conversion that may send requests, so that the filters decide.
+	detach := p.attach(context.Background(), slog.New(slog.DiscardHandler), true)
+	t.Cleanup(detach)
+
 	return p
 }
 
@@ -282,7 +288,7 @@ func TestLibreOfficeProxy_ConnectDenyListMatchesTheRootURL(t *testing.T) {
 	var records []map[string]string
 	logger := slog.New(recordingHandler{records: &records}).With(slog.String("correlation_id", "foo"))
 
-	detach := p.attach(context.Background(), logger)
+	detach := p.attach(context.Background(), logger, true)
 	defer detach()
 
 	conn, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
@@ -460,7 +466,7 @@ func TestLibreOfficeProxy_LogsRefusalsWithTheConversion(t *testing.T) {
 	var records []map[string]string
 	logger := slog.New(recordingHandler{records: &records}).With(slog.String("correlation_id", "foo"))
 
-	detach := p.attach(context.Background(), logger)
+	detach := p.attach(context.Background(), logger, true)
 	defer detach()
 
 	proxyURL, _ := url.Parse("http://" + p.Addr())
@@ -488,5 +494,107 @@ func TestLibreOfficeProxy_LogsRefusalsWithTheConversion(t *testing.T) {
 	}
 	if len(records) != 1 || fmt.Sprint(records[0]) != fmt.Sprint(want) {
 		t.Fatalf("records = %v, want %v", records, want)
+	}
+}
+
+// A conversion with no reason to send requests, such as a DOCX whose embedded
+// HTML links an image, gets every request refused, whatever the filters
+// would decide, and so does LibreOffice outside a conversion.
+func TestLibreOfficeProxy_RefusesTheRequestsOfADocumentThatSendsNone(t *testing.T) {
+	var hits atomic.Int64
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+
+	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+
+	proxyURL, _ := url.Parse("http://" + p.Addr())
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Timeout:   5 * time.Second,
+	}
+
+	get := func() int {
+		t.Helper()
+		resp, err := client.Get(origin.URL + "/img.png")
+		if err != nil {
+			t.Fatalf("client.Get: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	var records []map[string]string
+	logger := slog.New(recordingHandler{records: &records}).With(slog.String("correlation_id", "foo"))
+	detach := p.attach(context.Background(), logger, false)
+
+	if got := get(); got != http.StatusForbidden {
+		t.Fatalf("status during the conversion: got %d, want %d", got, http.StatusForbidden)
+	}
+	if len(records) != 1 || records[0]["correlation_id"] != "foo" || records[0]["rule"] != ruleDocumentType {
+		t.Fatalf("records = %v, want one %s refusal with the conversion's correlation ID", records, ruleDocumentType)
+	}
+
+	detach()
+
+	if got := get(); got != http.StatusForbidden {
+		t.Fatalf("status outside a conversion: got %d, want %d", got, http.StatusForbidden)
+	}
+
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("origin received %d request(s), want none", got)
+	}
+}
+
+func TestLibreOfficeProxy_RefusesTheTunnelsOfADocumentThatSendsNone(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+	detach := p.attach(context.Background(), slog.New(slog.DiscardHandler), false)
+	defer detach()
+
+	conn, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+
+	target := listener.Addr().String()
+	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	if err != nil {
+		t.Fatalf("write CONNECT: %v", err)
+	}
+
+	statusLine, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if !strings.Contains(statusLine, "403") {
+		t.Fatalf("CONNECT status: got %q, want 403", statusLine)
+	}
+}
+
+func TestMayRequest(t *testing.T) {
+	for _, tc := range []struct {
+		inputPath    string
+		enableMacros bool
+		expect       bool
+	}{
+		{inputPath: "/tmp/foo/page.html", expect: true},
+		{inputPath: "/tmp/foo/page.HTM", expect: true},
+		{inputPath: "/tmp/foo/page.xhtml", expect: true},
+		{inputPath: "/tmp/foo/document.docx", expect: false},
+		{inputPath: "/tmp/foo/document.odt", expect: false},
+		{inputPath: "/tmp/foo/document.docx", enableMacros: true, expect: true},
+	} {
+		if got := mayRequest(tc.inputPath, tc.enableMacros); got != tc.expect {
+			t.Errorf("mayRequest(%q, %t) = %t, want %t", tc.inputPath, tc.enableMacros, got, tc.expect)
+		}
 	}
 }

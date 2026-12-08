@@ -3,6 +3,7 @@ package gotenberg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -1099,5 +1100,19 @@ func TestDecideOutbound_HostMapping(t *testing.T) {
 				t.Errorf("expected pinned [%s], got %v", tc.expectPinned, decision.Pinned)
 			}
 		})
+	}
+}
+
+func TestRefuseOutbound(t *testing.T) {
+	err := RefuseOutbound("document-type", "no request expected")
+
+	if !errors.Is(err, ErrFiltered) {
+		t.Fatalf("expected %v to match ErrFiltered", err)
+	}
+	if got := FilterRule(err); got != "document-type" {
+		t.Fatalf("FilterRule = %q, want %q", got, "document-type")
+	}
+	if got := FilterRule(fmt.Errorf("wrapped: %w", err)); got != "document-type" {
+		t.Fatalf("FilterRule of a wrapped refusal = %q, want %q", got, "document-type")
 	}
 }

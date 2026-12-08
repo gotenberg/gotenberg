@@ -58,6 +58,10 @@ type OutboundProxy struct {
 	// logRefusal records a request the filters refused.
 	logRefusal func(ctx context.Context, rawURL string, err error)
 
+	// refuse refuses a request before the filters see it, or is nil. See
+	// [OutboundProxyOptions.Refuse].
+	refuse func(rawURL string) error
+
 	listener net.Listener
 	server   *http.Server
 	wg       sync.WaitGroup
@@ -106,6 +110,12 @@ type OutboundProxyOptions struct {
 	// filters saw. When nil, the proxy logs it through [LogOutboundRefusal]
 	// with its own logger.
 	LogRefusal func(ctx context.Context, rawURL string, err error)
+
+	// Refuse returns why the proxy refuses a request to rawURL whatever the
+	// filters decide, as [RefuseOutbound] does, or nil to let the filters
+	// decide. For a CONNECT tunnel, rawURL is the tunnel's root URL. It may
+	// be nil.
+	Refuse func(rawURL string) error
 }
 
 // NewOutboundProxy returns a proxy that applies opts to every request it
@@ -129,6 +139,7 @@ func NewOutboundProxy(opts OutboundProxyOptions) *OutboundProxy {
 			return dialer.DialContext(ctx, network, addr)
 		},
 		logRefusal: opts.LogRefusal,
+		refuse:     opts.Refuse,
 		maxTunnels: maxConcurrentTunnels,
 	}
 
@@ -409,7 +420,20 @@ func (p *OutboundProxy) DecideTunnel(ctx context.Context, hostport string, deadl
 		}
 	}
 
-	return p.decide(ctx, httpsRoot, p.allowList, p.denyList, deadline)
+	return p.decideURL(ctx, httpsRoot, deadline)
+}
+
+// decideURL refuses rawURL when [OutboundProxyOptions.Refuse] does, and
+// otherwise lets the filters decide.
+func (p *OutboundProxy) decideURL(ctx context.Context, rawURL string, deadline time.Time) (OutboundDecision, error) {
+	if p.refuse != nil {
+		err := p.refuse(rawURL)
+		if err != nil {
+			return OutboundDecision{}, err
+		}
+	}
+
+	return p.decide(ctx, rawURL, p.allowList, p.denyList, deadline)
 }
 
 // maxConcurrentTunnels is the default for [OutboundProxy.maxTunnels]. See
@@ -557,7 +581,7 @@ func (p *OutboundProxy) handleForward(w http.ResponseWriter, req *http.Request) 
 		deadline = time.Now().Add(30 * time.Second)
 	}
 
-	decision, err := p.decide(req.Context(), req.URL.String(), p.allowList, p.denyList, deadline)
+	decision, err := p.decideURL(req.Context(), req.URL.String(), deadline)
 	if err != nil {
 		switch {
 		case isClientCancellation(req.Context(), err):
