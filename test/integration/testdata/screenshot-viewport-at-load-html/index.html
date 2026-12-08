@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Viewport at load</title>
+    <style>
+      body {
+        margin: 0;
+        background: #ffffff;
+      }
+      #target {
+        background: #ff0000;
+        color: #ffffff;
+        font: 16px sans-serif;
+        white-space: pre-line;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="target"></div>
+    <script>
+      // The target takes a quarter of the viewport once, as the page loads,
+      // and never resizes. It only comes out at a quarter of the requested
+      // width and height if they were set before the navigation.
+      //
+      // For a 1200x1000 screenshot, expected: 300x250.
+      const target = document.getElementById("target");
+      target.style.width = window.innerWidth / 4 + "px";
+      target.style.height = window.innerHeight / 4 + "px";
+      const box = target.getBoundingClientRect();
+      target.textContent =
+        `viewport: ${window.innerWidth}x${window.innerHeight}\n` +
+        `target: ${Math.round(box.width)}x${Math.round(box.height)}`;
+    </script>
+  </body>
+</html>
