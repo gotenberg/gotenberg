@@ -1,6 +1,6 @@
 {
   "devDependencies": {
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "prettier-plugin-gherkin": "^4.0.0",
     "prettier-plugin-sh": "^0.20.2"
   }
