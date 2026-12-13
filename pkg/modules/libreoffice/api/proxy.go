@@ -151,7 +151,7 @@ func (p *libreOfficeProxy) logRefusal(fallback context.Context, rawURL string, e
 }
 
 // profileConfigTmpl is the registrymodifications.xcu LibreOffice loads at
-// startup, in the lok process. It does three things:
+// startup, in the lok process. It does four things:
 //
 //   - Routes every HTTP and HTTPS fetch through proxyHost:proxyPort so
 //     LibreOffice's own libcurl fetches hit the in-process SSRF proxy.
@@ -160,6 +160,11 @@ func (p *libreOfficeProxy) logRefusal(fallback context.Context, rawURL string, e
 //   - Never updates a document's links on load, in Writer (Link 2) and Calc
 //     (Link 1, as Calc numbers the choices differently). LibreOfficeKit cannot
 //     set the load-time update mode itself, so the profile does.
+//   - Turns off the document lock files. Each request converts its own copy
+//     in its own working directory, so a lock protects nothing. A lock left by
+//     a crashed lok names a profile the restarted lok does not have, and
+//     LibreOffice then refuses to load the document the conversion retries.
+//     See https://github.com/gotenberg/gotenberg/issues/1763.
 //
 // The second and third settings close the local-read and direct-fetch vectors
 // the proxy cannot see. A document that links an absolute path
@@ -178,6 +183,7 @@ const profileConfigTmpl = `<?xml version="1.0" encoding="UTF-8"?>
   <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
   <item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
   <item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseDocumentOOoLockFile" oor:op="fuse"><value>false</value></prop></item>
   <item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetProxyType" oor:op="fuse"><value>1</value></prop></item>
   <item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyName" oor:op="fuse"><value>%s</value></prop></item>
   <item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyPort" oor:op="fuse"><value>%s</value></prop></item>
@@ -189,8 +195,9 @@ const profileConfigTmpl = `<?xml version="1.0" encoding="UTF-8"?>
 
 // writeProfileConfig drops a registrymodifications.xcu file into
 // userProfileDirPath/user/ that points LibreOffice's UCB layer at proxyAddr
-// for both HTTP and HTTPS, blocks linked content from untrusted locations and
-// never updates links on load. proxyAddr must be a host:port pair.
+// for both HTTP and HTTPS, blocks linked content from untrusted locations,
+// never updates links on load and turns off document lock files. proxyAddr
+// must be a host:port pair.
 func writeProfileConfig(userProfileDirPath, proxyAddr string) error {
 	host, port, err := net.SplitHostPort(proxyAddr)
 	if err != nil {
