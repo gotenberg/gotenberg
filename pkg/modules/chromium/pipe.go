@@ -238,9 +238,20 @@ func (b *devToolsBridge) serve() {
 // messages to conn as text frames, until either side ends. It then closes
 // both, so that chromedp sees a lost connection once Chromium is gone, and
 // Chromium exits once chromedp is gone.
+//
+// Chromium may still report targets after [devToolsPipe.initialPage]. Sent
+// right after the upgrade, such a message can reach chromedp in the same read
+// as the handshake response, and chromedp's dial panics on it. chromedp sends
+// its first frame only once its dial has returned, so the pipe's messages wait
+// for that frame. See https://github.com/gotenberg/gotenberg/issues/1764.
 func (b *devToolsBridge) relay(conn net.Conn) {
 	defer b.pipe.close()
 	defer func() { _ = conn.Close() }()
+
+	clientSpoke := make(chan struct{})
+	markClientSpoke := sync.OnceFunc(func() { close(clientSpoke) })
+	relayEnded := make(chan struct{})
+	defer close(relayEnded)
 
 	go func() {
 		// Closing the connection also ends the read loop below.
@@ -250,6 +261,12 @@ func (b *devToolsBridge) relay(conn net.Conn) {
 		for {
 			message, err := b.pipe.receive()
 			if err != nil {
+				return
+			}
+
+			select {
+			case <-clientSpoke:
+			case <-relayEnded:
 				return
 			}
 
@@ -278,6 +295,7 @@ func (b *devToolsBridge) relay(conn net.Conn) {
 		if err != nil {
 			return
 		}
+		markClientSpoke()
 
 		switch {
 		case header.OpCode == ws.OpClose:

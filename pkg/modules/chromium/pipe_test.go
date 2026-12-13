@@ -152,6 +152,71 @@ func TestDevToolsBridge_relaysMessages(t *testing.T) {
 	}
 }
 
+// lateReadConn waits before its first read.
+type lateReadConn struct {
+	net.Conn
+	waited bool
+}
+
+func (c *lateReadConn) Read(p []byte) (int, error) {
+	if !c.waited {
+		c.waited = true
+		time.Sleep(200 * time.Millisecond)
+	}
+	return c.Conn.Read(p)
+}
+
+func TestDevToolsBridge_holdsMessagesUntilChromedpSpeaks(t *testing.T) {
+	pipe, chromium := newFakeChromium(t)
+	bridge := newTestBridge(t, pipe)
+
+	// Chromium reports a target before chromedp has dialed.
+	early := []byte(`{"method":"Target.targetInfoChanged","params":{}}`)
+	chromium.writeMessage(t, early)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// chromedp reads the handshake response late, once an early message has
+	// reached the socket.
+	dialer := ws.Dialer{
+		NetDial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &lateReadConn{Conn: conn}, nil
+		},
+	}
+	conn, br, _, err := dialer.Dial(ctx, bridge.url())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// chromedp panics on a non-nil reader.
+	if br != nil {
+		t.Fatalf("expected no bytes after the handshake response, got %d", br.Buffered())
+	}
+
+	command := []byte(`{"id":1,"method":"Target.attachToTarget"}`)
+	err = wsutil.WriteClientText(conn, command)
+	if err != nil {
+		t.Fatalf("write client text: %v", err)
+	}
+	if got := chromium.readCommand(t); !bytes.Equal(got, command) {
+		t.Fatalf("expected Chromium to read %q, got %q", command, got)
+	}
+
+	got, err := readServerText(conn)
+	if err != nil {
+		t.Fatalf("read server text: %v", err)
+	}
+	if !bytes.Equal(got, early) {
+		t.Fatalf("expected chromedp to read %q, got %q", early, got)
+	}
+}
+
 func TestDevToolsBridge_singleConnection(t *testing.T) {
 	pipe, _ := newFakeChromium(t)
 	bridge := newTestBridge(t, pipe)
