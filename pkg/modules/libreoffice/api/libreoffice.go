@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -502,11 +504,27 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 
 	p.cfgMu.RLock()
 	cmd, stdin, stdout, exited, proxy := p.cmd, p.stdin, p.stdout, p.exited, p.proxy
+	profileDir := p.userProfileDirPath
 	p.cfgMu.RUnlock()
 
 	// A stop may have run between the isStarted check and the lock.
 	if cmd == nil || stdin == nil {
 		return errors.New("LibreOffice not started, cannot handle PDF conversion")
+	}
+
+	crashed := func(cause error) error {
+		// The read can fail before the process is reaped, while lok still
+		// reports healthy.
+		terminate(ctx, logger, cmd, exited)
+		select {
+		case <-exited:
+			if err := removeDocumentLock(inputPath, profileDir); err != nil {
+				logger.WarnContext(ctx, fmt.Sprintf("remove crashed LibreOffice's document lock: %s", err))
+			}
+		default:
+		}
+
+		return fmt.Errorf("%w: %w", ErrCrashed, cause)
 	}
 
 	// The requests LibreOffice sends meanwhile are this conversion's: the
@@ -579,12 +597,7 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 		// lok exited mid-conversion: LibreOffice crashed. The same
 		// conversion often succeeds once restarted.
 		// See https://github.com/gotenberg/gotenberg/issues/639.
-		//
-		// The read can fail before the process is reaped, while lok still
-		// reports healthy.
-		terminate(ctx, logger, cmd, exited)
-
-		return fmt.Errorf("%w: %w", ErrCrashed, err)
+		return crashed(err)
 	}
 
 	if resp.Success {
@@ -604,12 +617,46 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	if resp.Code == lokCodeOfficeDestroyed || resp.Code == lokCodePanic {
 		// lok survived, but its LibreOffice instance is gone or in an unknown
 		// state: every later conversion would fail the same way.
-		terminate(ctx, logger, cmd, exited)
-
-		return fmt.Errorf("%w: %w", ErrCrashed, lokError(resp))
+		return crashed(lokError(resp))
 	}
 
 	return lokError(resp)
+}
+
+// removeDocumentLock clears the lock left beside the input by a crashed lok.
+// LibreOffice records its profile URL in the final field of the lock. A new
+// lok has a different profile and cannot reopen the document with that lock
+// in place. Leave locks owned by other profiles alone.
+func removeDocumentLock(inputPath, profileDir string) error {
+	lockPath := filepath.Join(filepath.Dir(inputPath), ".~lock."+filepath.Base(inputPath)+"#")
+	info, err := os.Lstat(lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat document lock: %w", err)
+	}
+	const maxLockSize = 8 << 10
+	if !info.Mode().IsRegular() || info.Size() > maxLockSize {
+		return nil
+	}
+
+	content, err := os.ReadFile(lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read document lock: %w", err)
+	}
+	profileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(profileDir)}
+	if !bytes.HasSuffix(bytes.TrimSpace(content), []byte(","+profileURL.String()+";")) {
+		return nil
+	}
+	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete document lock: %w", err)
+	}
+
+	return nil
 }
 
 // terminate kills lok and waits for it to be reaped, so that the supervisor

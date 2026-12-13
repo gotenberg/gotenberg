@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -409,6 +410,41 @@ func TestLibreOfficeProcess_Crash(t *testing.T) {
 
 	if p.Healthy(logger) {
 		t.Fatal("a crashed lok reports healthy")
+	}
+}
+
+func TestLibreOfficeProcess_CrashCleansUpItsDocumentLock(t *testing.T) {
+	for _, ownLock := range []bool{true, false} {
+		t.Run(fmt.Sprintf("own lock = %t", ownLock), func(t *testing.T) {
+			p := startFakeLok(t)
+			logger := slog.New(slog.DiscardHandler)
+			dir := t.TempDir()
+			profileDir := t.TempDir()
+			if ownLock {
+				profileDir = p.userProfileDirPath
+			}
+			profileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(profileDir)}
+			lock := []byte(",gotenberg,host,13.12.2026 14:46," + profileURL.String() + ";")
+			lockPath := filepath.Join(dir, ".~lock.crash.docx#")
+			if err := os.WriteFile(lockPath, lock, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := p.pdf(t.Context(), logger, filepath.Join(dir, "crash.docx"), filepath.Join(dir, "out.pdf"), DefaultOptions())
+			if !errors.Is(err, ErrCrashed) {
+				t.Fatalf("pdf = %v, want %v", err, ErrCrashed)
+			}
+			remaining, readErr := os.ReadFile(lockPath)
+			if ownLock {
+				if !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("read lock after crash = %v, want missing lock", readErr)
+				}
+				return
+			}
+			if readErr != nil || !bytes.Equal(remaining, lock) {
+				t.Errorf("another profile's lock changed: contents = %q, err = %v", remaining, readErr)
+			}
+		})
 	}
 }
 
