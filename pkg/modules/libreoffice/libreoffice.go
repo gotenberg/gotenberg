@@ -21,6 +21,7 @@ type LibreOffice struct {
 	api           libreofficeapi.Converter
 	processor     *pdf.Processor
 	disableRoutes bool
+	defaults      libreofficeapi.Options
 }
 
 // Descriptor returns a [LibreOffice]'s module descriptor.
@@ -30,6 +31,7 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("libreoffice", flag.ExitOnError)
 			fs.Bool("libreoffice-disable-routes", false, "Disable the routes")
+			fs.Int("libreoffice-downscale-images-to", 0, "Set the default of the downscaleImagesTo form field: the JPEG and PNG pictures of an OOXML or ODF document shrink to that many pixels on their longest side before LibreOffice reads them, which bounds the memory a conversion needs. 0 keeps them as they are")
 
 			return fs
 		}(),
@@ -41,6 +43,8 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 func (mod *LibreOffice) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
 	mod.disableRoutes = flags.MustBool("libreoffice-disable-routes")
+	mod.defaults = libreofficeapi.DefaultOptions()
+	mod.defaults.DownscaleImagesTo = flags.MustInt("libreoffice-downscale-images-to")
 
 	provider, err := ctx.Module(new(libreofficeapi.Provider))
 	if err != nil {
@@ -64,6 +68,15 @@ func (mod *LibreOffice) Provision(ctx *gotenberg.Context) error {
 	return nil
 }
 
+// Validate checks the module properties.
+func (mod *LibreOffice) Validate() error {
+	if mod.defaults.DownscaleImagesTo < 0 {
+		return fmt.Errorf("the pixels pictures downscale to must be 0 or more, got %d; set --libreoffice-downscale-images-to (env LIBREOFFICE_DOWNSCALE_IMAGES_TO)", mod.defaults.DownscaleImagesTo)
+	}
+
+	return nil
+}
+
 // Routes returns the HTTP routes.
 func (mod *LibreOffice) Routes() ([]api.Route, error) {
 	if mod.disableRoutes {
@@ -71,7 +84,7 @@ func (mod *LibreOffice) Routes() ([]api.Route, error) {
 	}
 
 	return []api.Route{
-		convertRoute(mod.api, mod.processor),
+		convertRoute(mod.api, mod.processor, mod.defaults),
 	}, nil
 }
 
@@ -79,5 +92,6 @@ func (mod *LibreOffice) Routes() ([]api.Route, error) {
 var (
 	_ gotenberg.Module      = (*LibreOffice)(nil)
 	_ gotenberg.Provisioner = (*LibreOffice)(nil)
+	_ gotenberg.Validator   = (*LibreOffice)(nil)
 	_ api.Router            = (*LibreOffice)(nil)
 )

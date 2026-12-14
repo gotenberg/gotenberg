@@ -24,7 +24,7 @@ const unattributableFailureMessage = "LibreOffice failed to convert the document
 // convertRoute returns an [api.Route] which can convert LibreOffice documents
 // to PDF. When the stages extract the text as Markdown, LibreOffice exports a
 // tagged PDF whatever nativeTaggedPdf says.
-func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor) api.Route {
+func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor, defaults libreofficeapi.Options) api.Route {
 	return api.Route{
 		Method:      http.MethodPost,
 		Path:        "/forms/libreoffice/convert",
@@ -38,7 +38,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 			}
 
 			var inputPaths []string
-			options := libreofficeapi.DefaultOptions()
+			options := defaults
 
 			// A paper size sets the width and height, which paperWidth and
 			// paperHeight then override one at a time. Without any, each
@@ -95,6 +95,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Int("nativeQuality", &options.Quality, api.Min(1), api.Max(100)).
 				Bool("nativeReduceImageResolution", &options.ReduceImageResolution).
 				Int("nativeMaxImageResolution", &options.MaxImageResolution, api.OneOf(75, 150, 300, 600, 1200)).
+				Int("downscaleImagesTo", &options.DownscaleImagesTo, api.Min(0)).
 				String("nativeWatermarkText", &options.NativeWatermarkText).
 				Custom("nativeWatermarkColor", into(&options.NativeWatermarkColor, parseColor)).
 				Int("nativeWatermarkFontSize", &options.NativeWatermarkFontHeight, api.Min(0)).

@@ -96,6 +96,7 @@ Available tags:
 - `the "<name>" PDF first page should be <width>x<height> points` (one point of tolerance)
 - `the "<name>" PDF (should|should NOT) have a document outline`
 - `the "<name>" PDF should have <N> image(s)`
+- `the "<name>" PDF images should be <width>x<height> pixels` (every image of every page)
 - `the "<name>" PDF should reuse <N> image XObject(s) across <P> page(s)` (checks image appearances on every page and distinct PDF object IDs)
 - `the Gotenberg container (should|should NOT) log the following entries:` (table of log substrings)
 - `all concurrent response status codes should be <code>`

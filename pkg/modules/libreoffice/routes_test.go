@@ -188,7 +188,7 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			)
 			c.Set("context", ctx.Context)
 
-			err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 			if err == nil {
 				t.Fatal("expected an error, got none")
 			}
@@ -245,7 +245,7 @@ func TestConvertRoute_Stages(t *testing.T) {
 	)
 	c.Set("context", ctx.Context)
 
-	err = convertRoute(converter, new(pdf.Processor)).Handler(c)
+	err = convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -303,7 +303,7 @@ func TestConvertRoute_PaperNeedsBothSides(t *testing.T) {
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 			c.Set("context", ctx.Context)
 
-			err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 			if tc.wantErr {
 				status, message := api.ParseError(err)
 				if status != http.StatusBadRequest || !strings.Contains(message, "'paperWidth' and 'paperHeight'") {
@@ -344,7 +344,7 @@ func TestConvertRoute_InvalidNativePdfa(t *testing.T) {
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 	c.Set("context", ctx.Context)
 
-	err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+	err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 	status, message := api.ParseError(err)
 	if status != http.StatusBadRequest || !strings.Contains(message, "'nativePdfa'") {
 		t.Fatalf("got %d %q, want a 400 naming 'nativePdfa'", status, message)
@@ -385,7 +385,7 @@ func TestConvertRoute_NativePdfa4AndPdfua(t *testing.T) {
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 			c.Set("context", ctx.Context)
 
-			err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 			if tc.wantErr == "" {
 				if !ran {
 					t.Fatalf("LibreOffice did not run: %v", err)
@@ -445,7 +445,7 @@ func TestConvertRoute_Watermark(t *testing.T) {
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 			c.Set("context", ctx.Context)
 
-			err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 			if tc.wantErr != "" {
 				status, message := api.ParseError(err)
 				if status != http.StatusBadRequest || message != tc.wantErr {
@@ -549,7 +549,7 @@ func TestConvertRoute_UnknownFields(t *testing.T) {
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 			c.Set("context", ctx.Context)
 
-			status, message := api.ParseError(convertRoute(converter, new(pdf.Processor)).Handler(c))
+			status, message := api.ParseError(convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c))
 			if status != http.StatusBadRequest || message != tc.wantBody {
 				t.Fatalf("got %d %q, want 400 %q", status, message, tc.wantBody)
 			}
@@ -592,7 +592,7 @@ func TestConvertRoute_Locale(t *testing.T) {
 			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
 			c.Set("context", ctx.Context)
 
-			err := convertRoute(converter, new(pdf.Processor)).Handler(c)
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
 			if tc.want == "400" {
 				status, message := api.ParseError(err)
 				if status != http.StatusBadRequest || !strings.Contains(message, "'locale'") {

@@ -453,6 +453,7 @@ Feature: /forms/libreoffice/convert
       | nativeQuality                   | -1    | field |
       | nativeReduceImageResolution     | foo   | field |
       | nativeMaxImageResolution        | 10    | field |
+      | downscaleImagesTo               | -1    | field |
     Then the response status code should be 400
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response header "Gotenberg-Version" should be "{version}"
@@ -497,6 +498,7 @@ Feature: /forms/libreoffice/convert
       form field 'nativeQuality' is invalid (got '-1', want 1 or more)
       form field 'nativeReduceImageResolution' is invalid (got 'foo', want true or false)
       form field 'nativeMaxImageResolution' is invalid (got '10', want 75, 150, 300, 600 or 1200)
+      form field 'downscaleImagesTo' is invalid (got '-1', want 0 or more)
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files       | testdata/page_1.docx | file  |
@@ -1526,6 +1528,50 @@ Feature: /forms/libreoffice/convert
       """
       Invalid form data: form field 'stages' is disabled on this instance; send the request without it
       """
+
+  # LibreOffice decodes every picture at its full size, so shrinking them first
+  # bounds the memory a conversion needs. Off by default.
+  Scenario: POST /forms/libreoffice/convert (Downscale Images)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                           | header |
+      | files                     | testdata/picture_800x600.docx | file   |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF images should be 800x600 pixels
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                           | header |
+      | files                     | testdata/picture_800x600.docx | file   |
+      | downscaleImagesTo         | 400                           | field  |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF images should be 400x300 pixels
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                          | header |
+      | files                     | testdata/picture_800x600.odt | file   |
+      | downscaleImagesTo         | 400                          | field  |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF images should be 400x300 pixels
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                           | header |
+      | files                     | testdata/picture_800x600.docx | file   |
+      | downscaleImagesTo         | 1000                          | field  |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF images should be 800x600 pixels
+
+  Scenario: POST /forms/libreoffice/convert (Downscale Images Default)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_DOWNSCALE_IMAGES_TO | 400 |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                           | header |
+      | files                     | testdata/picture_800x600.docx | file   |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF images should be 400x300 pixels
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | Gotenberg-Output-Filename | foo                           | header |
+      | files                     | testdata/picture_800x600.docx | file   |
+      | downscaleImagesTo         | 0                             | field  |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF images should be 800x600 pixels
 
   # A conversion over --libreoffice-max-memory fails alone with a 422, which
   # tells the client not to retry it as is, and LibreOffice restarts for the

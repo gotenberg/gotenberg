@@ -222,6 +222,29 @@ func (s *scenario) thePdfShouldHaveImages(ctx context.Context, name string, imag
 	return nil
 }
 
+func (s *scenario) thePdfImagesShouldBePixels(ctx context.Context, name string, width, height int) error {
+	perPage, err := s.pdfImages(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	var count int
+	for page, pageImages := range perPage {
+		for _, image := range pageImages {
+			if image.Width != width || image.Height != height {
+				return fmt.Errorf("expected every image to be %dx%d pixels, but image %s of page %d is %dx%d", width, height, image.Filename, page+1, image.Width, image.Height)
+			}
+			count++
+		}
+	}
+
+	if count == 0 {
+		return errors.New("expected images, but the PDF has none")
+	}
+
+	return nil
+}
+
 func (s *scenario) thePdfShouldReuseImageXObjects(ctx context.Context, name string, images, pages int) error {
 	perPage, err := s.pdfImages(ctx, name)
 	if err != nil {

@@ -1,0 +1,534 @@
+package api
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// LibreOffice decodes every picture of the pages it exports at its full size,
+// so the memory a conversion needs follows the pixels of its pictures rather
+// than the size of the document: a deck of camera photos runs out of memory
+// long before any body limit. Shrinking the pictures before LibreOffice reads
+// them bounds it. The formats that keep their pictures as files of a zip
+// package, OOXML and ODF, size each picture in document units, so a picture
+// with fewer pixels keeps its place and size on the page.
+// See https://github.com/gotenberg/gotenberg/issues/1760.
+
+// pictureFolders are the folders of a zip package that hold its pictures:
+// Word, PowerPoint and Excel's media folders, and ODF's Pictures folder.
+var pictureFolders = []string{"word/media/", "ppt/media/", "xl/media/", "Pictures/"}
+
+// maxPicturePixels bounds the pictures [downscalePictures] decodes, about 400
+// MB once decoded: a larger one stays as it is.
+const maxPicturePixels = 100_000_000
+
+// downscalePictures writes to dst a copy of the zip package at src whose JPEG
+// and PNG pictures are at most edge pixels on their longest side, and reports
+// whether it wrote one. It writes none when src is not a zip package or none
+// of its pictures is larger. A picture it cannot read, a CMYK JPEG, whose
+// colors Go converts without color management, or one of more than
+// [maxPicturePixels] stays as it is. Every other entry is copied as it is, in
+// its order, so that ODF's mimetype stays first and uncompressed.
+func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string, edge int) (bool, error) {
+	if edge < 1 {
+		return false, nil
+	}
+
+	r, err := zip.OpenReader(src)
+	if err != nil {
+		// Not a zip package: a legacy binary document, an encrypted OOXML
+		// one, or any other format, which LibreOffice reads as it is.
+		return false, nil
+	}
+	defer func() {
+		_ = r.Close()
+	}()
+
+	larger := make(map[*zip.File]bool)
+	for _, f := range r.File {
+		if isLargerPicture(f, edge) {
+			larger[f] = true
+		}
+	}
+	if len(larger) == 0 {
+		return false, nil
+	}
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return false, fmt.Errorf("create the downscaled document: %w", err)
+	}
+
+	written, err := writeDownscaled(ctx, logger, r.File, larger, out, edge)
+	closeErr := out.Close()
+	if err == nil && closeErr != nil {
+		err = fmt.Errorf("close the downscaled document: %w", closeErr)
+	}
+	if err != nil || written == 0 {
+		_ = os.Remove(dst)
+		return false, err
+	}
+
+	logger.DebugContext(ctx, fmt.Sprintf("downscaled %d of %d pictures to %d pixels on their longest side", written, len(larger), edge))
+
+	return true, nil
+}
+
+// isLargerPicture reports whether f is a JPEG or PNG picture of a picture
+// folder larger than edge pixels on its longest side, from its header alone.
+func isLargerPicture(f *zip.File, edge int) bool {
+	if f.Flags&0x1 != 0 || !f.Mode().IsRegular() {
+		// Encrypted, as ODF's entries are under a password.
+		return false
+	}
+
+	inFolder := false
+	for _, folder := range pictureFolders {
+		if strings.HasPrefix(f.Name, folder) {
+			inFolder = true
+			break
+		}
+	}
+	if !inFolder {
+		return false
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		return false
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	cfg, format, err := image.DecodeConfig(rc)
+	if err != nil || (format != "jpeg" && format != "png") {
+		return false
+	}
+
+	if format == "jpeg" && cfg.ColorModel == color.CMYKModel {
+		return false
+	}
+
+	return max(cfg.Width, cfg.Height) > edge && int64(cfg.Width)*int64(cfg.Height) <= maxPicturePixels
+}
+
+// writeDownscaled writes the zip package of files to out, the larger pictures
+// downscaled, and returns how many it downscaled. A picture that fails to
+// downscale is copied as it is.
+func writeDownscaled(ctx context.Context, logger *slog.Logger, files []*zip.File, larger map[*zip.File]bool, out io.Writer, edge int) (int, error) {
+	w := zip.NewWriter(out)
+
+	var written int
+	for _, f := range files {
+		// The request's deadline stops the rewrite between entries.
+		err := ctx.Err()
+		if err != nil {
+			return 0, err
+		}
+
+		if larger[f] {
+			picture, err := downscaleEntry(f, edge)
+			if err == nil {
+				err = writeStored(w, f, picture)
+				if err != nil {
+					return 0, err
+				}
+				written++
+				continue
+			}
+
+			logger.DebugContext(ctx, fmt.Sprintf("keep the picture '%s' as it is: %s", f.Name, err))
+		}
+
+		err = w.Copy(f)
+		if err != nil {
+			return 0, fmt.Errorf("copy '%s': %w", f.Name, err)
+		}
+	}
+
+	err := w.Close()
+	if err != nil {
+		return 0, fmt.Errorf("close the zip package: %w", err)
+	}
+
+	return written, nil
+}
+
+// writeStored writes content as the entry of f, uncompressed: a JPEG or PNG
+// picture is compressed already. The sizes and checksum come first, in the
+// local header, with no data descriptor after the content: LibreOffice refuses
+// an uncompressed entry with one.
+func writeStored(w *zip.Writer, f *zip.File, content []byte) error {
+	header := &zip.FileHeader{
+		Name:               f.Name,
+		Method:             zip.Store,
+		Modified:           f.Modified,
+		CRC32:              crc32.ChecksumIEEE(content),
+		CompressedSize64:   uint64(len(content)),
+		UncompressedSize64: uint64(len(content)),
+	}
+
+	entry, err := w.CreateRaw(header)
+	if err != nil {
+		return fmt.Errorf("create '%s': %w", f.Name, err)
+	}
+
+	_, err = entry.Write(content)
+	if err != nil {
+		return fmt.Errorf("write '%s': %w", f.Name, err)
+	}
+
+	return nil
+}
+
+// downscaleEntry reads the picture f and returns it downscaled to edge pixels
+// on its longest side, in its own format.
+func downscaleEntry(f *zip.File, edge int) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	// The header bounds the pixels, not the bytes: an encoded picture is
+	// smaller than its pixels, unless crafted.
+	original, err := io.ReadAll(io.LimitReader(rc, 4*maxPicturePixels+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(original) > 4*maxPicturePixels {
+		return nil, errors.New("larger than its pixels")
+	}
+
+	return downscalePicture(original, edge)
+}
+
+// downscalePicture returns the JPEG or PNG picture original downscaled to edge
+// pixels on its longest side, in its own format. A JPEG keeps its EXIF data,
+// which holds its orientation, and its color profile; a PNG keeps its color
+// chunks. Either keeps its physical size: its density shrinks with its pixels.
+func downscalePicture(original []byte, edge int) ([]byte, error) {
+	img, format, err := image.Decode(bytes.NewReader(original))
+	if err != nil {
+		return nil, err
+	}
+
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	w2, h2 := targetSize(w, h, edge)
+
+	var small image.Image
+	if gray, ok := img.(*image.Gray); ok {
+		small = &image.Gray{Pix: shrink(gray.Pix, gray.Stride, w, h, 1, w2, h2), Stride: w2, Rect: image.Rect(0, 0, w2, h2)}
+	} else {
+		// RGBA is premultiplied: averaging it weighs each color by its
+		// opacity, as compositing does.
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
+		small = &image.RGBA{Pix: shrink(rgba.Pix, rgba.Stride, w, h, 4, w2, h2), Stride: 4 * w2, Rect: image.Rect(0, 0, w2, h2)}
+	}
+
+	var buf bytes.Buffer
+	switch format {
+	case "jpeg":
+		err = jpeg.Encode(&buf, small, &jpeg.Options{Quality: 90})
+		if err != nil {
+			return nil, err
+		}
+		return withJpegSegments(buf.Bytes(), original, w, h, w2, h2), nil
+	case "png":
+		err = png.Encode(&buf, small)
+		if err != nil {
+			return nil, err
+		}
+		return withPngChunks(buf.Bytes(), original, w, h, w2, h2)
+	default:
+		return nil, fmt.Errorf("unsupported format %s", format)
+	}
+}
+
+// targetSize returns w x h scaled down to edge pixels on its longest side.
+func targetSize(w, h, edge int) (int, int) {
+	if w >= h {
+		return edge, max(1, (h*edge+w/2)/w)
+	}
+
+	return max(1, (w*edge+h/2)/h), edge
+}
+
+// shrink averages pix, h rows of w pixels of c 8-bit channels, stride bytes
+// apart, down to w2 x h2 pixels: each target pixel is the mean of the source
+// area it covers, every source pixel weighted by the share of it that the
+// target pixel covers. In units of 1/w2 of a source pixel across and 1/h2
+// down, a target pixel covers w x h units and a source pixel w2 x h2, so every
+// weight is a whole number. It reads one source row at a time.
+func shrink(pix []byte, stride, w, h, c, w2, h2 int) []byte {
+	out := make([]byte, w2*h2*c)
+	row := make([]uint64, w2*c)
+	acc := make([]uint64, w2*c)
+	// #nosec: G115 -- w and h are positive.
+	area := uint64(w) * uint64(h)
+
+	y2 := 0
+	for y := range h {
+		shrinkRow(pix[y*stride:y*stride+w*c], w, c, w2, row)
+
+		// Source row y spans [y*h2, (y+1)*h2), target row y2 [y2*h, (y2+1)*h).
+		lo, hi := y*h2, (y+1)*h2
+		for lo < hi {
+			end := (y2 + 1) * h
+			// #nosec: G115 -- end > lo: the weight is positive.
+			weight := uint64(min(hi, end) - lo)
+			for i, sum := range row {
+				acc[i] += sum * weight
+			}
+			lo = min(hi, end)
+
+			if lo == end {
+				line := out[y2*w2*c : (y2+1)*w2*c]
+				for i, sum := range acc {
+					// #nosec: G115 -- a mean of bytes fits a byte.
+					line[i] = byte((sum + area/2) / area)
+					acc[i] = 0
+				}
+				y2++
+			}
+		}
+	}
+
+	return out
+}
+
+// shrinkRow sums row, w pixels of c channels, into the w2 pixels of sums, each
+// source pixel weighted by the units of it each target pixel covers.
+func shrinkRow(row []byte, w, c, w2 int, sums []uint64) {
+	clear(sums)
+
+	x2 := 0
+	for x := range w {
+		// Source pixel x spans [x*w2, (x+1)*w2), target pixel x2 [x2*w, (x2+1)*w).
+		lo, hi := x*w2, (x+1)*w2
+		for lo < hi {
+			end := (x2 + 1) * w
+			// #nosec: G115 -- end > lo: the weight is positive.
+			weight := uint64(min(hi, end) - lo)
+			for k := range c {
+				sums[x2*c+k] += uint64(row[x*c+k]) * weight
+			}
+			lo = min(hi, end)
+
+			if lo == end {
+				x2++
+			}
+		}
+	}
+}
+
+// defaultDensity is the density, in dots per inch, LibreOffice gives a picture
+// that declares none: ODF crops a picture by lengths, which a picture of fewer
+// pixels at that density would no longer match.
+const defaultDensity = 96
+
+// withJpegSegments returns the JPEG encoded with the EXIF and color profile
+// segments of original, and a JFIF segment whose densities keep the physical
+// size of original's w x h pixels at w2 x h2. Go's encoder writes none of
+// them.
+func withJpegSegments(encoded, original []byte, w, h, w2, h2 int) []byte {
+	// Dots per inch, unless the original counts them per centimeter.
+	units, densityX, densityY := byte(1), uint32(defaultDensity), uint32(defaultDensity)
+
+	var segments bytes.Buffer
+	for marker, payload := range jpegSegments(original) {
+		switch {
+		case marker == 0xe0 && len(payload) >= 14 && bytes.HasPrefix(payload, []byte("JFIF\x00")):
+			// Units of 0 give the aspect ratio of the pixels alone, which
+			// LibreOffice reads as no density.
+			if payload[7] == 1 || payload[7] == 2 {
+				x, y := binary.BigEndian.Uint16(payload[8:]), binary.BigEndian.Uint16(payload[10:])
+				if x > 0 && y > 0 {
+					units, densityX, densityY = payload[7], uint32(x), uint32(y)
+				}
+			}
+		case marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")),
+			marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")):
+			writeJpegSegment(&segments, marker, payload)
+		}
+	}
+
+	// Per JFIF 1.02, its segment comes first, after the start of image:
+	// version 1.02, the units, the densities, and no thumbnail, which would
+	// show the original.
+	jfif := []byte("JFIF\x00\x01\x02\x00\x00\x00\x00\x00\x00\x00")
+	jfif[7] = units
+	// #nosec: G115 -- a density shrinks with its side, and the original fit 16 bits.
+	binary.BigEndian.PutUint16(jfif[8:], uint16(scaleDensity(densityX, w2, w)))
+	// #nosec: G115 -- as above.
+	binary.BigEndian.PutUint16(jfif[10:], uint16(scaleDensity(densityY, h2, h)))
+
+	var result bytes.Buffer
+	result.Grow(len(encoded) + segments.Len() + 18)
+	result.Write(encoded[:2])
+	writeJpegSegment(&result, 0xe0, jfif)
+	result.Write(segments.Bytes())
+	result.Write(encoded[2:])
+
+	return result.Bytes()
+}
+
+// jpegSegments yields the marker and payload of each segment of the JPEG data
+// before its image data.
+func jpegSegments(data []byte) func(yield func(byte, []byte) bool) {
+	return func(yield func(byte, []byte) bool) {
+		if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
+			return
+		}
+
+		for i := 2; i+4 <= len(data); {
+			if data[i] != 0xff {
+				return
+			}
+
+			marker := data[i+1]
+			if marker == 0xda || marker == 0xd9 {
+				// Start of scan or end of image: the segments are over.
+				return
+			}
+
+			length := int(binary.BigEndian.Uint16(data[i+2:]))
+			if length < 2 || i+2+length > len(data) {
+				return
+			}
+
+			if !yield(marker, data[i+4:i+2+length]) {
+				return
+			}
+			i += 2 + length
+		}
+	}
+}
+
+// writeJpegSegment writes a segment of marker with payload.
+func writeJpegSegment(buf *bytes.Buffer, marker byte, payload []byte) {
+	buf.Write([]byte{0xff, marker})
+	// #nosec: G115 -- a payload read from a segment fits its 16-bit length.
+	_ = binary.Write(buf, binary.BigEndian, uint16(len(payload)+2))
+	buf.Write(payload)
+}
+
+// pngColorChunks are the chunks of a PNG that tell its colors.
+var pngColorChunks = map[string]bool{"iCCP": true, "sRGB": true, "gAMA": true, "cHRM": true}
+
+// withPngChunks returns the PNG encoded with the color chunks of original, and
+// a pHYs chunk whose densities keep the physical size of original's w x h
+// pixels at w2 x h2. Go's encoder writes neither.
+func withPngChunks(encoded, original []byte, w, h, w2, h2 int) ([]byte, error) {
+	const signature = 8
+	if len(encoded) < signature+25 {
+		return nil, errors.New("encoded PNG too short")
+	}
+
+	// Pixels per meter, 96 dots per inch unless the original says.
+	densityX, densityY := uint32(defaultDensity*10000/254), uint32(defaultDensity*10000/254)
+
+	var chunks bytes.Buffer
+	for kind, data := range pngChunks(original) {
+		switch {
+		case pngColorChunks[kind]:
+			writePngChunk(&chunks, kind, data)
+		case kind == "pHYs" && len(data) == 9 && data[8] == 1:
+			// Pixels per meter across, then down, then the unit, 1 for the
+			// meter; 0 gives the aspect ratio of the pixels alone, which
+			// LibreOffice reads as no density.
+			x, y := binary.BigEndian.Uint32(data[0:]), binary.BigEndian.Uint32(data[4:])
+			if x > 0 && y > 0 {
+				densityX, densityY = x, y
+			}
+		}
+	}
+
+	phys := make([]byte, 9)
+	binary.BigEndian.PutUint32(phys[0:], scaleDensity(densityX, w2, w))
+	binary.BigEndian.PutUint32(phys[4:], scaleDensity(densityY, h2, h))
+	phys[8] = 1
+	writePngChunk(&chunks, "pHYs", phys)
+
+	// After the signature and the 25 bytes of IHDR, before any palette or
+	// image data, as the color chunks must be.
+	at := signature + 25
+	result := make([]byte, 0, len(encoded)+chunks.Len())
+	result = append(result, encoded[:at]...)
+	result = append(result, chunks.Bytes()...)
+
+	return append(result, encoded[at:]...), nil
+}
+
+// pngChunks yields the type and data of each chunk of the PNG data.
+func pngChunks(data []byte) func(yield func(string, []byte) bool) {
+	return func(yield func(string, []byte) bool) {
+		if len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+			return
+		}
+
+		for i := 8; i+12 <= len(data); {
+			length := int(binary.BigEndian.Uint32(data[i:]))
+			if length < 0 || i+12+length > len(data) {
+				return
+			}
+
+			kind := string(data[i+4 : i+8])
+			if !yield(kind, data[i+8:i+8+length]) || kind == "IDAT" {
+				return
+			}
+			i += 12 + length
+		}
+	}
+}
+
+// writePngChunk writes a chunk of kind with data.
+func writePngChunk(buf *bytes.Buffer, kind string, data []byte) {
+	// #nosec: G115 -- a chunk read from a PNG fits its 32-bit length.
+	_ = binary.Write(buf, binary.BigEndian, uint32(len(data)))
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte(kind))
+	_, _ = crc.Write(data)
+	buf.WriteString(kind)
+	buf.Write(data)
+	_ = binary.Write(buf, binary.BigEndian, crc.Sum32())
+}
+
+// scaleDensity returns density scaled by n2/n, at least 1: a side of n pixels
+// that becomes n2 keeps its physical length.
+func scaleDensity(density uint32, n2, n int) uint32 {
+	// #nosec: G115 -- n2 <= n: the density shrinks, and the original fit 32 bits.
+	return uint32(max(1, (int64(density)*int64(n2)+int64(n)/2)/int64(n)))
+}
+
+// downscaledPath returns where the downscaled copy of inputPath goes: a new
+// folder beside it, under the same name, which LibreOffice may read as the
+// document's title.
+func downscaledPath(inputPath string) (string, error) {
+	dir, err := os.MkdirTemp(filepath.Dir(inputPath), "downscaled-")
+	if err != nil {
+		return "", fmt.Errorf("create the folder of the downscaled document: %w", err)
+	}
+
+	return filepath.Join(dir, filepath.Base(inputPath)), nil
+}

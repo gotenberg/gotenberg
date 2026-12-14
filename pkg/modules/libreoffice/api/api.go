@@ -293,6 +293,12 @@ type Options struct {
 	// Possible values are: 75, 150, 300, 600 and 1200.
 	MaxImageResolution int
 
+	// DownscaleImagesTo, when positive, shrinks the JPEG and PNG pictures of an
+	// OOXML or ODF document to that many pixels on their longest side before
+	// LibreOffice reads them, which bounds the memory a conversion needs. 0
+	// keeps them as they are.
+	DownscaleImagesTo int
+
 	// NativeWatermarkText specifies the text for a watermark to be drawn on
 	// every page of the exported PDF file.
 	// See https://help.libreoffice.org/latest/en-US/text/shared/guide/pdf_params.html.
@@ -728,6 +734,11 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	// document cannot loop forever. The supervisor measures each attempt.
 	const maxCrashRetries = 10
 
+	// Once, before the retries: a crash does not change the pictures.
+	if options.DownscaleImagesTo > 0 {
+		inputPath = downscaledInput(ctx, logger, inputPath, options.DownscaleImagesTo)
+	}
+
 	var err error
 	for attempt := 0; ; attempt++ {
 		err = a.supervisor.Run(ctx, logger, func() error {
@@ -755,6 +766,29 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	}
 
 	return gotenberg.SetSpanStatus(span, nil, "")
+}
+
+// downscaledInput returns the path of a copy of inputPath whose pictures are
+// at most edge pixels on their longest side, or inputPath when it has no
+// larger picture or the copy fails: LibreOffice then reads the document as it
+// is.
+func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string, edge int) string {
+	dst, err := downscaledPath(inputPath)
+	if err != nil {
+		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
+		return inputPath
+	}
+
+	written, err := downscalePictures(ctx, logger, inputPath, dst, edge)
+	if err != nil {
+		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
+		return inputPath
+	}
+	if !written {
+		return inputPath
+	}
+
+	return dst
 }
 
 // conversionRequestAttributes derives low-cardinality attributes describing the

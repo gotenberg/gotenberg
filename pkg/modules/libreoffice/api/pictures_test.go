@@ -1,0 +1,427 @@
+package api
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+)
+
+// testJpeg returns a w x h JPEG with a JFIF density of 300 dots per inch, an
+// EXIF segment and a color profile segment.
+func testJpeg(t *testing.T, w, h int) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, color.RGBA{uint8(x), uint8(y), 128, 255})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var segments bytes.Buffer
+	writeJpegSegment(&segments, 0xe0, []byte("JFIF\x00\x01\x02\x01\x01\x2c\x01\x2c\x00\x00"))
+	writeJpegSegment(&segments, 0xe1, []byte("Exif\x00\x00orientation 6"))
+	writeJpegSegment(&segments, 0xe2, []byte("ICC_PROFILE\x00\x01\x01profile"))
+
+	encoded := buf.Bytes()
+	return slices.Concat(encoded[:2], segments.Bytes(), encoded[2:])
+}
+
+// testPng returns a w x h PNG with transparency, a density of 11811 pixels per
+// meter and an sRGB chunk.
+func testPng(t *testing.T, w, h int) []byte {
+	t.Helper()
+
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetNRGBA(x, y, color.NRGBA{255, 0, 0, uint8(x % 256)})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	var chunks bytes.Buffer
+	phys := make([]byte, 9)
+	binary.BigEndian.PutUint32(phys[0:], 11811)
+	binary.BigEndian.PutUint32(phys[4:], 11811)
+	phys[8] = 1
+	writePngChunk(&chunks, "pHYs", phys)
+	writePngChunk(&chunks, "sRGB", []byte{0})
+
+	encoded := buf.Bytes()
+	return slices.Concat(encoded[:33], chunks.Bytes(), encoded[33:])
+}
+
+type testEntry struct {
+	name    string
+	method  uint16
+	content []byte
+}
+
+// testPackage writes a zip package of entries, each written with its sizes
+// first, and returns its path.
+func testPackage(t *testing.T, entries []testEntry) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "document.odp")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := zip.NewWriter(f)
+	for _, e := range entries {
+		entry, err := w.CreateHeader(&zip.FileHeader{Name: e.name, Method: e.method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(e.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func rawEntry(t *testing.T, f *zip.File) []byte {
+	t.Helper()
+
+	r, err := f.OpenRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return content
+}
+
+func readEntry(t *testing.T, f *zip.File) []byte {
+	t.Helper()
+
+	r, err := f.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+
+	content, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read %s: %v", f.Name, err)
+	}
+
+	return content
+}
+
+func TestDownscalePictures(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	large := testJpeg(t, 400, 200)
+	tall := testPng(t, 100, 300)
+	small := testJpeg(t, 80, 60)
+
+	src := testPackage(t, []testEntry{
+		{name: "mimetype", method: zip.Store, content: []byte("application/vnd.oasis.opendocument.presentation")},
+		{name: "content.xml", method: zip.Deflate, content: []byte("<office:document-content/>")},
+		{name: "Pictures/large.jpg", method: zip.Store, content: large},
+		{name: "Pictures/tall.png", method: zip.Deflate, content: tall},
+		{name: "Pictures/small.jpg", method: zip.Store, content: small},
+		{name: "Thumbnails/thumbnail.jpg", method: zip.Store, content: large},
+	})
+	dst := filepath.Join(t.TempDir(), "document.odp")
+
+	written, err := downscalePictures(context.Background(), logger, src, dst, 100)
+	if err != nil || !written {
+		t.Fatalf("downscalePictures = %t, %v, want true, nil", written, err)
+	}
+
+	in, err := zip.OpenReader(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	out, err := zip.OpenReader(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+
+	var names []string
+	for _, f := range out.File {
+		names = append(names, f.Name)
+	}
+	want := []string{"mimetype", "content.xml", "Pictures/large.jpg", "Pictures/tall.png", "Pictures/small.jpg", "Thumbnails/thumbnail.jpg"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("entries = %v, want %v, in their order", names, want)
+	}
+
+	if out.File[0].Method != zip.Store {
+		t.Error("mimetype is compressed: ODF wants it stored")
+	}
+
+	// Entries other than the larger pictures of a picture folder are copied
+	// byte for byte.
+	for _, i := range []int{0, 1, 4, 5} {
+		if !bytes.Equal(rawEntry(t, in.File[i]), rawEntry(t, out.File[i])) {
+			t.Errorf("%s changed", in.File[i].Name)
+		}
+	}
+
+	for _, i := range []int{2, 3} {
+		f := out.File[i]
+		if f.Flags&0x8 != 0 {
+			t.Errorf("%s has a data descriptor, which LibreOffice refuses on a stored entry", f.Name)
+		}
+		if f.Method != zip.Store {
+			t.Errorf("%s is compressed, want stored", f.Name)
+		}
+	}
+
+	jpg := readEntry(t, out.File[2])
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(jpg))
+	if err != nil || format != "jpeg" || cfg.Width != 100 || cfg.Height != 50 {
+		t.Errorf("large.jpg = %s %dx%d (%v), want jpeg 100x50", format, cfg.Width, cfg.Height, err)
+	}
+
+	segments := maps.Collect(jpegSegments(jpg))
+	if string(segments[0xe1]) != "Exif\x00\x00orientation 6" {
+		t.Errorf("EXIF segment = %q, want the original one, which holds the orientation", segments[0xe1])
+	}
+	if string(segments[0xe2]) != "ICC_PROFILE\x00\x01\x01profile" {
+		t.Errorf("color profile segment = %q, want the original one", segments[0xe2])
+	}
+	if jfif := segments[0xe0]; len(jfif) != 14 || binary.BigEndian.Uint16(jfif[8:]) != 75 || binary.BigEndian.Uint16(jfif[10:]) != 75 {
+		t.Errorf("JFIF segment = %v, want a density of 75, a quarter of 300 for a quarter of the pixels", jfif)
+	}
+
+	pngData := readEntry(t, out.File[3])
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(pngData))
+	if err != nil || format != "png" || cfg.Width != 33 || cfg.Height != 100 {
+		t.Errorf("tall.png = %s %dx%d (%v), want png 33x100", format, cfg.Width, cfg.Height, err)
+	}
+
+	chunks := maps.Collect(pngChunks(pngData))
+	if !bytes.Equal(chunks["sRGB"], []byte{0}) {
+		t.Errorf("sRGB chunk = %v, want the original one", chunks["sRGB"])
+	}
+	// Each axis scales by its own ratio: 33/100 across, 100/300 down.
+	if phys := chunks["pHYs"]; len(phys) != 9 || binary.BigEndian.Uint32(phys[0:]) != 3898 || binary.BigEndian.Uint32(phys[4:]) != 3937 {
+		t.Errorf("pHYs chunk = %v, want densities of 3898 across and 3937 down", phys)
+	}
+
+	img, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, a := img.At(0, 0).RGBA(); a == 0xffff {
+		t.Error("tall.png lost its transparency")
+	}
+}
+
+func TestDownscalePictures_NothingToWrite(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	// 16 x 8 pixels, an Adobe CMYK JPEG.
+	cmyk, err := os.ReadFile("testdata/cmyk.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A header that claims a large picture, then nothing.
+	truncated := testJpeg(t, 400, 400)[:400]
+
+	for _, tc := range []struct {
+		name string
+		src  func(t *testing.T) string
+	}{
+		{name: "not a zip package", src: func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "document.doc")
+			if err := os.WriteFile(path, []byte("\xd0\xcf\x11\xe0 a compound file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}},
+		{name: "no larger picture", src: func(t *testing.T) string {
+			return testPackage(t, []testEntry{{name: "word/media/image1.jpeg", content: testJpeg(t, 10, 5)}})
+		}},
+		{name: "CMYK picture", src: func(t *testing.T) string {
+			return testPackage(t, []testEntry{{name: "word/media/image1.jpeg", content: cmyk}})
+		}},
+		{name: "unreadable picture", src: func(t *testing.T) string {
+			return testPackage(t, []testEntry{{name: "word/media/image1.jpeg", content: truncated}})
+		}},
+		{name: "larger picture out of a picture folder", src: func(t *testing.T) string {
+			return testPackage(t, []testEntry{{name: "word/embeddings/image1.jpeg", content: testJpeg(t, 400, 400)}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "out")
+
+			written, err := downscalePictures(context.Background(), logger, tc.src(t), dst, 10)
+			if err != nil || written {
+				t.Fatalf("downscalePictures = %t, %v, want false, nil", written, err)
+			}
+
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Errorf("a document was left at %s", dst)
+			}
+		})
+	}
+}
+
+func TestShrink(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		pix          []byte
+		w, h, w2, h2 int
+		want         []byte
+	}{
+		{name: "whole factor", pix: []byte{0, 100, 200, 100, 50, 50, 50, 50}, w: 4, h: 2, w2: 2, h2: 1, want: []byte{50, 100}},
+		// The middle pixel is shared: a third of it goes to each side.
+		{name: "fractional factor", pix: []byte{0, 90, 180}, w: 3, h: 1, w2: 2, h2: 1, want: []byte{30, 150}},
+		{name: "same size", pix: []byte{1, 2, 3, 4}, w: 2, h: 2, w2: 2, h2: 2, want: []byte{1, 2, 3, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shrink(tc.pix, tc.w, tc.w, tc.h, 1, tc.w2, tc.h2)
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("shrink = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTargetSize(t *testing.T) {
+	for _, tc := range []struct {
+		w, h, edge, w2, h2 int
+	}{
+		{w: 4000, h: 3000, edge: 3072, w2: 3072, h2: 2304},
+		{w: 3000, h: 4000, edge: 3072, w2: 2304, h2: 3072},
+		{w: 10000, h: 1, edge: 100, w2: 100, h2: 1},
+	} {
+		if w2, h2 := targetSize(tc.w, tc.h, tc.edge); w2 != tc.w2 || h2 != tc.h2 {
+			t.Errorf("targetSize(%d, %d, %d) = %d, %d, want %d, %d", tc.w, tc.h, tc.edge, w2, h2, tc.w2, tc.h2)
+		}
+	}
+}
+
+// LibreOffice reads the downscaled copy, under the document's own name, and
+// the original when nothing is downscaled.
+func TestApi_Pdf_DownscaleImagesTo(t *testing.T) {
+	src := testPackage(t, []testEntry{{name: "ppt/media/image1.jpeg", content: testJpeg(t, 400, 200)}})
+
+	for _, tc := range []struct {
+		name       string
+		edge       int
+		downscaled bool
+	}{
+		{name: "downscaled", edge: 100, downscaled: true},
+		{name: "already small enough", edge: 400},
+		{name: "off", edge: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			a := &Api{
+				supervisor: &gotenberg.ProcessSupervisorMock{
+					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
+				},
+				libreOffice: &libreOfficeMock{
+					pdfMock: func(_ context.Context, _ *slog.Logger, inputPath, _ string, _ Options) error {
+						got = inputPath
+						return nil
+					},
+				},
+			}
+			meter := gotenberg.Meter()
+			a.pdfOutputSizeCounter, _ = meter.Int64Histogram("gotenberg.libreoffice.pdf.output.size")
+			a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
+
+			options := DefaultOptions()
+			options.DownscaleImagesTo = tc.edge
+			err := a.Pdf(context.Background(), slog.New(slog.DiscardHandler), src, filepath.Join(t.TempDir(), "out.pdf"), options)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if (got != src) != tc.downscaled {
+				t.Fatalf("LibreOffice read %s, want the downscaled copy: %t", got, tc.downscaled)
+			}
+			if filepath.Base(got) != filepath.Base(src) {
+				t.Errorf("LibreOffice read %s, want the document's own name", got)
+			}
+		})
+	}
+}
+
+// A picture that declares no density gets LibreOffice's, scaled: ODF crops by
+// lengths, which follow the density.
+func TestDownscalePicture_DefaultDensity(t *testing.T) {
+	plainJpeg := new(bytes.Buffer)
+	if err := jpeg.Encode(plainJpeg, image.NewRGBA(image.Rect(0, 0, 400, 200)), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := downscalePicture(plainJpeg.Bytes(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var jfif []byte
+	for marker, payload := range jpegSegments(got) {
+		if marker == 0xe0 {
+			jfif = payload
+		}
+	}
+	if len(jfif) != 14 || jfif[7] != 1 || binary.BigEndian.Uint16(jfif[8:]) != 24 || binary.BigEndian.Uint16(jfif[10:]) != 24 {
+		t.Errorf("JFIF segment = %v, want 24 dots per inch, a quarter of 96", jfif)
+	}
+
+	plainPng := new(bytes.Buffer)
+	if err := png.Encode(plainPng, image.NewRGBA(image.Rect(0, 0, 400, 200))); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = downscalePicture(plainPng.Bytes(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var phys []byte
+	for kind, data := range pngChunks(got) {
+		if kind == "pHYs" {
+			phys = data
+		}
+	}
+	if len(phys) != 9 || phys[8] != 1 || binary.BigEndian.Uint32(phys[0:]) != 945 || binary.BigEndian.Uint32(phys[4:]) != 945 {
+		t.Errorf("pHYs chunk = %v, want 945 pixels per meter, a quarter of 96 dots per inch", phys)
+	}
+}

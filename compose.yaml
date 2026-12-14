@@ -83,6 +83,7 @@ services:
       - "--libreoffice-enable-macros=${LIBREOFFICE_ENABLE_MACROS}"
       - "--libreoffice-enable-environment-proxy=${LIBREOFFICE_ENABLE_ENVIRONMENT_PROXY}"
       - "--libreoffice-disable-routes=${LIBREOFFICE_DISABLE_ROUTES}"
+      - "--libreoffice-downscale-images-to=${LIBREOFFICE_DOWNSCALE_IMAGES_TO}"
       - "--log-level=${LOG_LEVEL}"
       - "--log-fields-prefix=${LOG_FIELDS_PREFIX}"
       - "--log-std-format=${LOG_STD_FORMAT}"
