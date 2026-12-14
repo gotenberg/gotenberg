@@ -12,7 +12,7 @@ require (
 	github.com/gobwas/ws v1.5.0
 	github.com/gomarkdown/markdown v0.0.0-20261206212324-bf64957bfb2a
 	github.com/google/uuid v1.6.0
-	github.com/gotenberg/litho v0.0.24
+	github.com/gotenberg/litho v0.0.25
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/labstack/echo/v5 v5.4.7
 	github.com/labstack/gommon v0.5.0
@@ -37,7 +37,7 @@ require (
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
