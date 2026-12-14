@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -458,4 +459,101 @@ func TestLibreOfficeProcess_MemoryLimitWatchesConversionsOnly(t *testing.T) {
 	if !p.Healthy(logger) {
 		t.Fatal("an idle lok was killed")
 	}
+}
+
+// fakeOOMEvents makes the container's out-of-memory counter go up after the
+// first read, as when the container runs out of memory during a conversion.
+func fakeOOMEvents(t *testing.T) {
+	t.Helper()
+
+	var reads atomic.Int64
+	previous := containerOOMEvents
+	containerOOMEvents = func() (uint64, bool) {
+		if reads.Add(1) == 1 {
+			return 0, true
+		}
+		return 1, true
+	}
+	t.Cleanup(func() { containerOOMEvents = previous })
+}
+
+// A lok the kernel kills for the container's memory is not a crash: a retry
+// would run out again.
+func TestLibreOfficeProcess_OutOfMemoryKill(t *testing.T) {
+	fakeOOMEvents(t)
+	p := startFakeLok(t)
+	logger := slog.New(slog.DiscardHandler)
+
+	err := p.pdf(context.Background(), logger, "crash.docx", "out.pdf", DefaultOptions())
+	if !errors.Is(err, ErrMemoryLimitExceeded) || errors.Is(err, ErrCrashed) {
+		t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded and not ErrCrashed", err)
+	}
+
+	if p.Healthy(logger) {
+		t.Fatal("a lok killed for the container's memory reports healthy")
+	}
+}
+
+// A document LibreOffice gives up on while the container runs out of memory
+// is not unreadable, and LibreOffice is not trusted with the next one.
+func TestLibreOfficeProcess_OutOfMemoryLoadFailure(t *testing.T) {
+	fakeOOMEvents(t)
+	p := startFakeLok(t)
+	logger := slog.New(slog.DiscardHandler)
+
+	err := p.pdf(context.Background(), logger, "unreadable.docx", "out.pdf", DefaultOptions())
+	if !errors.Is(err, ErrMemoryLimitExceeded) || errors.Is(err, ErrLoadFailed) {
+		t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded and not ErrLoadFailed", err)
+	}
+
+	if p.Healthy(logger) {
+		t.Fatal("a lok that ran out of memory reports healthy")
+	}
+}
+
+// Without --libreoffice-max-memory, the container's memory limit guards the
+// conversion; with it, the flag does.
+func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
+	var guarded atomic.Bool
+	previous := watchContainerMemory
+	watchContainerMemory = func(ctx context.Context, _ *slog.Logger, _ int, exceeded func(gotenberg.ContainerPressure)) {
+		guarded.Store(true)
+		exceeded(gotenberg.ContainerPressure{Held: 1800 << 20, Used: 1950 << 20, Limit: 2 << 30})
+	}
+	t.Cleanup(func() { watchContainerMemory = previous })
+
+	logger := slog.New(slog.DiscardHandler)
+
+	t.Run("no flag", func(t *testing.T) {
+		guarded.Store(false)
+		p := startFakeLok(t)
+
+		err := p.pdf(context.Background(), logger, "hang.docx", "out.pdf", DefaultOptions())
+		if !errors.Is(err, ErrMemoryLimitExceeded) {
+			t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded", err)
+		}
+
+		if want := "the container holds 1950 MiB of the 2048 MiB of memory and swap it may use, LibreOffice 1800 MiB of it"; !strings.Contains(err.Error(), want) {
+			t.Errorf("pdf = %v, want it to say %q", err, want)
+		}
+
+		if p.Healthy(logger) {
+			t.Fatal("a lok killed for the container's memory reports healthy")
+		}
+	})
+
+	t.Run("flag", func(t *testing.T) {
+		guarded.Store(false)
+		p := startFakeLok(t)
+		p.arguments.maxMemory = 1 << 40
+
+		err := p.pdf(context.Background(), logger, "ok.docx", t.TempDir()+"/out.pdf", DefaultOptions())
+		if err != nil {
+			t.Fatalf("pdf = %v", err)
+		}
+
+		if guarded.Load() {
+			t.Error("the container's memory limit was watched despite --libreoffice-max-memory")
+		}
+	})
 }

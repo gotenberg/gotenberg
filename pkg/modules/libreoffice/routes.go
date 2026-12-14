@@ -208,9 +208,9 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					case errors.As(err, &missingFonts):
 						sentinel = api.NewSentinelHttpError(http.StatusConflict, fmt.Sprintf("The document '%s' uses fonts that are not installed: %s. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.", filename, strings.Join(missingFonts.Fonts, ", ")))
 					case errors.Is(err, libreofficeapi.ErrMemoryLimitExceeded):
-						// The same document exceeds the limit again: a 4xx
-						// tells the client not to retry it as is.
-						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice exceeded its memory limit converting the document '%s'. Reduce the document, or raise --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY) on the server.", filename))
+						// The same document runs out again: a 4xx tells the
+						// client not to retry it as is.
+						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice ran out of memory converting the document '%s'. Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).", filename))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed), errors.Is(err, libreofficeapi.ErrCrashed):
 						sentinel = api.NewSentinelHttpError(http.StatusInternalServerError, fmt.Sprintf(unattributableFailureMessage, filename))
 					default:

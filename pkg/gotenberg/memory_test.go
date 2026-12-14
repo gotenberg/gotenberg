@@ -139,3 +139,192 @@ func TestFormatMemory(t *testing.T) {
 		t.Errorf("FormatMemory = %q, want 900 MiB", got)
 	}
 }
+
+// fakeCgroup writes a cgroup v2 directory with the given files.
+func fakeCgroup(t *testing.T, files map[string]string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	previous := cgroupDir
+	cgroupDir = dir
+	t.Cleanup(func() { cgroupDir = previous })
+}
+
+func TestContainerMemoryLimit(t *testing.T) {
+	const gib = 1 << 30
+
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		swapKiB int
+		want    uint64
+		wantOk  bool
+	}{
+		{name: "limit", files: map[string]string{"memory.max": "2147483648\n"}, want: 2 * gib, wantOk: true},
+		{name: "limit without swap", files: map[string]string{"memory.max": "2147483648\n", "memory.swap.max": "0\n"}, swapKiB: 8 << 20, want: 2 * gib, wantOk: true},
+		{name: "limit and swap", files: map[string]string{"memory.max": "2147483648\n", "memory.swap.max": "2147483648\n"}, swapKiB: 8 << 20, want: 4 * gib, wantOk: true},
+		{name: "limit and the host's swap", files: map[string]string{"memory.max": "2147483648\n", "memory.swap.max": "max\n"}, swapKiB: 1 << 20, want: 3 * gib, wantOk: true},
+		{name: "limit and swap the host lacks", files: map[string]string{"memory.max": "2147483648\n", "memory.swap.max": "2147483648\n"}, want: 2 * gib, wantOk: true},
+		{name: "no limit", files: map[string]string{"memory.max": "max\n"}},
+		{name: "zero", files: map[string]string{"memory.max": "0\n"}},
+		{name: "no cgroup v2", files: map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeProc(t, map[int]fakeProcess{})
+			meminfo := "MemTotal:       16000000 kB\nSwapTotal:      " + strconv.Itoa(tc.swapKiB) + " kB\nSwapFree:       0 kB\n"
+			if err := os.WriteFile(filepath.Join(procDir, "meminfo"), []byte(meminfo), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fakeCgroup(t, tc.files)
+
+			got, ok := ContainerMemoryLimit()
+			if got != tc.want || ok != tc.wantOk {
+				t.Errorf("ContainerMemoryLimit() = %d, %t, want %d, %t", got, ok, tc.want, tc.wantOk)
+			}
+		})
+	}
+}
+
+func TestContainerHeadroom(t *testing.T) {
+	const mib, gib = 1 << 20, 1 << 30
+
+	for _, tc := range []struct {
+		limit, want uint64
+	}{
+		{limit: 512 * mib, want: 128 * mib},
+		{limit: 2 * gib, want: 128 * mib},
+		{limit: 4 * gib, want: 4 * gib / 24},
+		{limit: 8 * gib, want: 8 * gib / 24},
+		{limit: 12 * gib, want: 512 * mib},
+		{limit: 64 * gib, want: 512 * mib},
+	} {
+		if got := ContainerHeadroom(tc.limit); got != tc.want {
+			t.Errorf("ContainerHeadroom(%s) = %s, want %s", FormatMemory(tc.limit), FormatMemory(got), FormatMemory(tc.want))
+		}
+	}
+}
+
+func TestContainerMemoryUsed(t *testing.T) {
+	fakeCgroup(t, map[string]string{"memory.stat": "anon 1000\nfile 99999\nkernel 5\nshmem 300\nanon_thp 0\n"})
+
+	anon, used, err := ContainerMemoryUsed()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if anon != 1000 || used != 1300 {
+		t.Errorf("ContainerMemoryUsed() = %d, %d, want 1000, 1300: anonymous and shared memory, not the page cache", anon, used)
+	}
+
+	fakeCgroup(t, map[string]string{"memory.stat": "anon 1000\nshmem 300\n", "memory.swap.current": "50\n"})
+
+	_, used, err = ContainerMemoryUsed()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if used != 1350 {
+		t.Errorf("ContainerMemoryUsed() used = %d, want 1350: what the container swapped out counts", used)
+	}
+
+	fakeCgroup(t, map[string]string{"memory.stat": "anon 1000\n"})
+
+	_, _, err = ContainerMemoryUsed()
+	if err == nil {
+		t.Error("ContainerMemoryUsed without shmem succeeded")
+	}
+}
+
+func TestContainerOOMEvents(t *testing.T) {
+	fakeCgroup(t, map[string]string{"memory.events": "low 0\nhigh 0\nmax 1043\noom 2\noom_kill 1\noom_group_kill 0\n"})
+
+	got, ok := ContainerOOMEvents()
+	if got != 2 || !ok {
+		t.Errorf("ContainerOOMEvents() = %d, %t, want 2, true: the oom counter, not max or oom_kill", got, ok)
+	}
+
+	fakeCgroup(t, map[string]string{})
+
+	_, ok = ContainerOOMEvents()
+	if ok {
+		t.Error("ContainerOOMEvents without memory.events reports a counter")
+	}
+}
+
+func TestWatchContainerMemory(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	const mib = 1 << 20
+
+	// A 1 GiB container acts over 896 MiB.
+	limit := "1073741824\n"
+
+	t.Run("close to the limit, the tree holding most of it", func(t *testing.T) {
+		fakeProc(t, map[int]fakeProcess{10: {parent: 1, kb: 800 * 1024}})
+		fakeCgroup(t, map[string]string{
+			"memory.max":  limit,
+			"memory.stat": "anon " + strconv.Itoa(850*mib) + "\nshmem " + strconv.Itoa(100*mib) + "\n",
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var got []ContainerPressure
+		WatchContainerMemory(ctx, logger, 10, func(p ContainerPressure) { got = append(got, p) })
+
+		want := ContainerPressure{Held: 800 * mib, Used: 950 * mib, Limit: 1 << 30}
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("exceeded calls = %+v, want one with %+v", got, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		kb   int
+		stat string
+	}{
+		{name: "under the limit", kb: 800 * 1024, stat: "anon " + strconv.Itoa(850*mib) + "\nshmem 0\n"},
+		{name: "close to the limit, the tree holding little of it", kb: 100 * 1024, stat: "anon " + strconv.Itoa(950*mib) + "\nshmem 0\n"},
+	} {
+		t.Run(tc.name+" until the process exits", func(t *testing.T) {
+			fakeProc(t, map[int]fakeProcess{10: {parent: 1, kb: tc.kb}})
+			fakeCgroup(t, map[string]string{"memory.max": limit, "memory.stat": tc.stat})
+
+			gone := filepath.Join(procDir, "10")
+			removed := make(chan struct{})
+			go func() {
+				defer close(removed)
+				time.Sleep(3 * MemoryWatchInterval)
+				_ = os.RemoveAll(gone)
+			}()
+			defer func() { <-removed }()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			WatchContainerMemory(ctx, logger, 10, func(ContainerPressure) { t.Error("exceeded was called") })
+
+			if ctx.Err() != nil {
+				t.Fatal("WatchContainerMemory outlived the process")
+			}
+		})
+	}
+
+	t.Run("no limit", func(t *testing.T) {
+		fakeCgroup(t, map[string]string{"memory.max": "max\n"})
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		WatchContainerMemory(ctx, logger, 10, func(ContainerPressure) { t.Error("exceeded was called without a limit") })
+
+		if ctx.Err() != nil {
+			t.Fatal("WatchContainerMemory waited without a limit")
+		}
+	})
+}

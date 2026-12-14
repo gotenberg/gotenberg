@@ -31,7 +31,8 @@ type libreOfficeArguments struct {
 	lokBinPath   string
 	startTimeout time.Duration
 	// maxMemory is the anonymous resident memory, in bytes, lok may hold
-	// during a conversion, 0 for no limit (see --libreoffice-max-memory).
+	// during a conversion, 0 to guard the container's memory limit instead
+	// (see --libreoffice-max-memory).
 	maxMemory uint64
 	// enableMacros lets lok run the documents' macros. Off by default: a
 	// macro runs code inside the container.
@@ -528,10 +529,22 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 
 	// A conversion that never stops allocating would get the container
 	// OOM-killed, Gotenberg with it: on cgroup v2, Kubernetes kills every
-	// process of the container together. Killing lok first fails this
+	// process of the container together, and the kernel may pick any process
+	// of the container, its first one included. Killing lok first fails this
 	// conversion alone. Only a conversion is watched, so that a limit under
 	// lok's idle memory fails conversions rather than restarting lok forever.
-	var exceeded atomic.Uint64
+	// Without --libreoffice-max-memory, the container's own memory limit, if
+	// any, is the limit.
+	var exceeded atomic.Pointer[string]
+	kill := func(detail string) {
+		exceeded.Store(&detail)
+		logger.WarnContext(ctx, fmt.Sprintf("%s: kill LibreOffice", detail))
+
+		killErr := cmd.Kill()
+		if killErr != nil {
+			logger.ErrorContext(ctx, fmt.Sprintf("kill lok: %s", killErr))
+		}
+	}
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	// Waiting for the watch to end means a kill it decided reads as the
@@ -543,24 +556,37 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	defer cancelWatch()
 	go func() {
 		defer close(watched)
-		gotenberg.WatchMemory(watchCtx, logger, cmd.Pid(), p.arguments.maxMemory, func(used uint64) {
-			exceeded.Store(used)
-			logger.WarnContext(ctx, fmt.Sprintf("LibreOffice holds %s of memory, over the %s of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY): kill it", gotenberg.FormatMemory(used), gotenberg.FormatMemory(p.arguments.maxMemory)))
 
-			killErr := cmd.Kill()
-			if killErr != nil {
-				logger.ErrorContext(ctx, fmt.Sprintf("kill lok: %s", killErr))
-			}
+		if p.arguments.maxMemory > 0 {
+			gotenberg.WatchMemory(watchCtx, logger, cmd.Pid(), p.arguments.maxMemory, func(used uint64) {
+				kill(fmt.Sprintf("LibreOffice holds %s of memory, over the %s of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY)", gotenberg.FormatMemory(used), gotenberg.FormatMemory(p.arguments.maxMemory)))
+			})
+
+			return
+		}
+
+		watchContainerMemory(watchCtx, logger, cmd.Pid(), func(pressure gotenberg.ContainerPressure) {
+			kill(fmt.Sprintf("the container holds %s of the %s of memory and swap it may use, LibreOffice %s of it", gotenberg.FormatMemory(pressure.Used), gotenberg.FormatMemory(pressure.Limit), gotenberg.FormatMemory(pressure.Held)))
 		})
 	}()
+
+	// The kernel may still act first, or LibreOffice fail an allocation and
+	// give up on the document: the container's out-of-memory events tell
+	// such a failure from a crash, which is retried, or from an unreadable
+	// document.
+	oomBefore, oomCounted := containerOOMEvents()
+	ranOutOfMemory := func() bool {
+		oomAfter, ok := containerOOMEvents()
+		return oomCounted && ok && oomAfter > oomBefore
+	}
 
 	resp, err := exchange(ctx, stdin, stdout, exited, req)
 	stopWatching()
 
-	if used := exceeded.Load(); used > 0 {
+	if detail := exceeded.Load(); detail != nil {
 		terminate(ctx, logger, cmd, exited)
 
-		return fmt.Errorf("%w: %s held, %s allowed", ErrMemoryLimitExceeded, gotenberg.FormatMemory(used), gotenberg.FormatMemory(p.arguments.maxMemory))
+		return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, *detail)
 	}
 
 	if err != nil {
@@ -574,6 +600,12 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 			terminate(ctx, logger, cmd, exited)
 
 			return ctx.Err()
+		}
+
+		if ranOutOfMemory() {
+			terminate(ctx, logger, cmd, exited)
+
+			return fmt.Errorf("%w: the container ran out of memory, and lok exited: %w", ErrMemoryLimitExceeded, err)
 		}
 
 		// lok exited mid-conversion: LibreOffice crashed. The same
@@ -601,6 +633,15 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 		return nil
 	}
 
+	// LibreOffice may survive a failed allocation in a state no later
+	// conversion should trust.
+	if ranOutOfMemory() {
+		terminate(ctx, logger, cmd, exited)
+
+		// Only the detail: the document is not to blame.
+		return fmt.Errorf("%w: the container ran out of memory: %s", ErrMemoryLimitExceeded, resp.Error)
+	}
+
 	if resp.Code == lokCodeOfficeDestroyed || resp.Code == lokCodePanic {
 		// lok survived, but its LibreOffice instance is gone or in an unknown
 		// state: every later conversion would fail the same way.
@@ -626,6 +667,13 @@ func terminate(ctx context.Context, logger *slog.Logger, cmd *gotenberg.Cmd, exi
 		logger.ErrorContext(ctx, "lok not reaped after being killed")
 	}
 }
+
+// watchContainerMemory and containerOOMEvents read the container's memory.
+// Tests replace them.
+var (
+	watchContainerMemory = gotenberg.WatchContainerMemory
+	containerOOMEvents   = gotenberg.ContainerOOMEvents
+)
 
 // reapTimeout bounds the wait for a killed lok process to be reaped.
 const reapTimeout = 5 * time.Second

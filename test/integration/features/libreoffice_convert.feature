@@ -1539,7 +1539,7 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 422
     Then the response body should match string:
       """
-      LibreOffice exceeded its memory limit converting the document 'page_1.docx'. Reduce the document, or raise --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY) on the server.
+      LibreOffice ran out of memory converting the document 'page_1.docx'. Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |

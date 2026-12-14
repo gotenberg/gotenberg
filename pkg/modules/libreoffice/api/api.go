@@ -51,9 +51,11 @@ var (
 	// See https://github.com/gotenberg/gotenberg/issues/639.
 	ErrCrashed = errors.New("LibreOffice crashed")
 
-	// ErrMemoryLimitExceeded happens when LibreOffice holds more memory than
-	// --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY) allows during a
-	// conversion. Gotenberg kills it, and a retry would exceed it again.
+	// ErrMemoryLimitExceeded happens when a conversion runs out of memory:
+	// LibreOffice holds more than --libreoffice-max-memory (env
+	// LIBREOFFICE_MAX_MEMORY) allows or, without it, brings the container
+	// close to its memory limit, or the container ran out of memory meanwhile.
+	// Gotenberg kills LibreOffice, and a retry would run out again.
 	ErrMemoryLimitExceeded = errors.New("LibreOffice exceeded its memory limit")
 )
 
@@ -430,7 +432,7 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 			fs := flag.NewFlagSet("api", flag.ExitOnError)
 			fs.Int64("libreoffice-restart-after", 10, "Number of conversions after which LibreOffice will automatically restart. 0 never restarts it")
 			fs.Int64("libreoffice-max-queue-size", 0, "Maximum request queue size for LibreOffice. 0 means no limit")
-			fs.String("libreoffice-max-memory", "", "Set the anonymous resident memory LibreOffice may hold during a conversion - it accepts values like 900MB, 1GB, etc. Over it, Gotenberg kills LibreOffice, answers 422 and restarts it. Keep it under the container's memory limit, so that a runaway conversion fails alone rather than getting the container OOM-killed. Empty disables this feature")
+			fs.String("libreoffice-max-memory", "", "Set the anonymous resident memory LibreOffice may hold during a conversion - it accepts values like 900MB, 1GB, etc. Over it, Gotenberg kills LibreOffice, answers 422 and restarts it. Empty guards the container's memory limit instead, on cgroup v2: Gotenberg kills LibreOffice when the container comes within a 24th (128 MiB to 512 MiB) of the memory and swap it may use, so that a runaway conversion fails alone rather than getting the container OOM-killed")
 			fs.Duration("libreoffice-idle-shutdown-timeout", 0, "Shutdown LibreOffice after being idle for the given duration. 0 keeps it running")
 			fs.Bool("libreoffice-auto-start", false, "Automatically launch LibreOffice upon initialization if set to true; otherwise, LibreOffice will start at the time of the first conversion")
 			fs.Duration("libreoffice-start-timeout", time.Duration(20)*time.Second, "Maximum duration to wait for LibreOffice to start or restart")
