@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -571,6 +572,29 @@ func (s *scenario) thePdfShouldHavePageLayout(_ context.Context, name, should, l
 	}
 
 	return nil
+}
+
+// thePdfShouldHaveAnnotation checks whether a page of the named PDF has an
+// annotation of the given /Subtype, such as "Text" or "Link".
+func (s *scenario) thePdfShouldHaveAnnotation(ctx context.Context, name, should, subtype string, page int) error {
+	return s.withNamedPdf(ctx, name, func(r *litho.Reader) error {
+		annotations, err := r.ExtractAnnotations(ctx, page)
+		if err != nil {
+			return fmt.Errorf("extract the annotations of page %d: %w", page, err)
+		}
+
+		found := slices.ContainsFunc(annotations, func(a models.Annotation) bool { return a.Subtype == subtype })
+
+		if should == "should" && !found {
+			return fmt.Errorf("expected a %q annotation at page %d, but there is none", subtype, page)
+		}
+
+		if should == "should NOT" && found {
+			return fmt.Errorf("expected no %q annotation at page %d", subtype, page)
+		}
+
+		return nil
+	})
 }
 
 // thePdfTextShouldRunAt checks the direction text advances along on a page,

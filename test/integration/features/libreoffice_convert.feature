@@ -244,6 +244,38 @@ Feature: /forms/libreoffice/convert
       | oneColumn      | should     | OneColumn      |
       | twoColumnRight | should     | TwoColumnRight |
 
+  # LibreOffice exports comments and skips the blank pages Writer inserts unless
+  # told otherwise, so false must reach it.
+  Scenario Outline: POST /forms/libreoffice/convert (Export Notes <exportNotes>)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-comment.fodt | file   |
+      | exportNotes               | <exportNotes>                     | field  |
+      | Gotenberg-Output-Filename | foo                               | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the "foo.pdf" PDF <should> have a "Text" annotation at page 1
+
+    Examples:
+      | exportNotes | should     |
+      | false       | should NOT |
+      | true        | should     |
+
+  Scenario Outline: POST /forms/libreoffice/convert (Skip Empty Pages <skipEmptyPages>)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-odd-page.fodt | file   |
+      | skipEmptyPages            | <skipEmptyPages>                   | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the "foo.pdf" PDF should have <pages> page(s)
+
+    Examples:
+      | skipEmptyPages | pages |
+      | false          | 3     |
+      | true           | 2     |
+
   Scenario: POST /forms/libreoffice/convert (Native Page Ranges - Single Document)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

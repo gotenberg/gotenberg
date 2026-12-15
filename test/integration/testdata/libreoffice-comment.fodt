@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body>
+    <office:text>
+      <text:p>A sentence with <office:annotation office:name="c1"><dc:creator>Reviewer</dc:creator><text:p>Please check.</text:p></office:annotation>a comment<office:annotation-end office:name="c1"/>.</text:p>
+    </office:text>
+  </office:body>
+</office:document>
