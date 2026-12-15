@@ -941,6 +941,23 @@ Feature: /forms/libreoffice/convert
       Page 12
       """
 
+  # Each part lays out the whole document again: a document whose pictures fit
+  # the memory converts in one export.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export Within Memory)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_MAX_MEMORY | 4GB   |
+      | LOG_LEVEL              | debug |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_12.docx | file   |
+      | pagesPerExport            | 5                      | field  |
+      | Gotenberg-Output-Filename | foo                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 12 page(s)
+    Then the Gotenberg container should log the following entries:
+      | convert in one export: LibreOffice needs about |
+    Then the Gotenberg container should NOT log the following entries:
+      | export the document in |
+
   Scenario: POST /forms/libreoffice/convert (Pages Per Export With Native PDF/A-2b)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

@@ -425,3 +425,43 @@ func TestDownscalePicture_DefaultDensity(t *testing.T) {
 		t.Errorf("pHYs chunk = %v, want 945 pixels per meter, a quarter of 96 dots per inch", phys)
 	}
 }
+
+func TestPicturePixels(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []testEntry
+		want    int64
+		wantOk  bool
+	}{
+		{name: "no pictures", entries: []testEntry{{name: "content.xml", content: []byte("<x/>")}}, wantOk: true},
+		{
+			name: "raster pictures add up",
+			entries: []testEntry{
+				{name: "word/media/image1.jpeg", content: testJpeg(t, 400, 200)},
+				{name: "ppt/media/image2.png", content: testPng(t, 100, 100)},
+				{name: "other/image3.png", content: testPng(t, 1000, 1000)},
+			},
+			want:   400*200 + 100*100,
+			wantOk: true,
+		},
+		{name: "vector pictures skipped", entries: []testEntry{{name: "Pictures/logo.svg", content: []byte("<svg/>")}, {name: "Pictures/a.png", content: testPng(t, 10, 10)}}, want: 100, wantOk: true},
+		{name: "unmeasurable picture", entries: []testEntry{{name: "word/media/image1.tiff", content: []byte("II*\x00")}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := picturePixels(testPackage(t, tt.entries))
+			if got != tt.want || ok != tt.wantOk {
+				t.Errorf("picturePixels = %d, %t, want %d, %t", got, ok, tt.want, tt.wantOk)
+			}
+		})
+	}
+
+	notZip := filepath.Join(t.TempDir(), "document.doc")
+	if err := os.WriteFile(notZip, []byte("not a zip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := picturePixels(notZip); ok {
+		t.Error("picturePixels measured a document that is not a zip package")
+	}
+}

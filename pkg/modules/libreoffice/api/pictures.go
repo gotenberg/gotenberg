@@ -11,12 +11,14 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	_ "image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -89,6 +91,73 @@ func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string
 	return true, nil
 }
 
+// vectorPictures are the extensions of the vector pictures a zip package may
+// hold: LibreOffice draws them, it does not decode them to pixels.
+var vectorPictures = []string{".emf", ".emz", ".wmf", ".wmz", ".svg", ".svgz", ".svm", ".eps", ".pdf"}
+
+// picturePixels returns the pixels of the raster pictures of the zip package
+// at path, from their headers alone. It reports false when path is not a zip
+// package, as a legacy binary document, or holds a picture it cannot measure,
+// such as an encrypted one or a TIFF.
+func picturePixels(path string) (int64, bool) {
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return 0, false
+	}
+	defer func() {
+		_ = r.Close()
+	}()
+
+	var pixels int64
+	for _, f := range r.File {
+		if !isInPictureFolder(f.Name) || f.Mode().IsDir() || slices.Contains(vectorPictures, strings.ToLower(filepath.Ext(f.Name))) {
+			continue
+		}
+
+		if f.Flags&0x1 != 0 {
+			return 0, false
+		}
+
+		cfg, ok := pictureConfig(f)
+		if !ok {
+			return 0, false
+		}
+
+		pixels += int64(cfg.Width) * int64(cfg.Height)
+	}
+
+	return pixels, true
+}
+
+// pictureConfig reads the header of the picture f.
+func pictureConfig(f *zip.File) (image.Config, bool) {
+	rc, err := f.Open()
+	if err != nil {
+		return image.Config{}, false
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	cfg, _, err := image.DecodeConfig(rc)
+	if err != nil {
+		return image.Config{}, false
+	}
+
+	return cfg, true
+}
+
+// isInPictureFolder reports whether name is in one of [pictureFolders].
+func isInPictureFolder(name string) bool {
+	for _, folder := range pictureFolders {
+		if strings.HasPrefix(name, folder) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // isLargerPicture reports whether f is a JPEG or PNG picture of a picture
 // folder larger than edge pixels on its longest side, from its header alone.
 func isLargerPicture(f *zip.File, edge int) bool {
@@ -97,14 +166,7 @@ func isLargerPicture(f *zip.File, edge int) bool {
 		return false
 	}
 
-	inFolder := false
-	for _, folder := range pictureFolders {
-		if strings.HasPrefix(f.Name, folder) {
-			inFolder = true
-			break
-		}
-	}
-	if !inFolder {
+	if !isInPictureFolder(f.Name) {
 		return false
 	}
 

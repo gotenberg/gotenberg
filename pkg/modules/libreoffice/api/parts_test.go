@@ -13,6 +13,60 @@ import (
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
+// A document whose pictures fit --libreoffice-max-memory converts in one
+// export: each part would lay it out again.
+func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
+	onePage, err := os.ReadFile("../../../../test/integration/testdata/page_1.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1000x1000 pixels need about 512 MiB + 4 MB.
+	src := testPackage(t, []testEntry{{name: "word/media/image1.png", content: testPng(t, 1000, 1000)}})
+
+	for _, tt := range []struct {
+		name      string
+		maxMemory uint64
+		want      int
+	}{
+		{name: "within", maxMemory: 600 << 20, want: 1},
+		{name: "over", maxMemory: 513 << 20, want: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exports := 0
+			a := &Api{
+				args: libreOfficeArguments{maxMemory: tt.maxMemory},
+				supervisor: &gotenberg.ProcessSupervisorMock{
+					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
+				},
+				libreOffice: &libreOfficeMock{
+					pdfMock: func(_ context.Context, _ *slog.Logger, _, outputPath string, _ Options) error {
+						exports++
+						return os.WriteFile(outputPath, onePage, 0o600)
+					},
+					pagesMock: func(context.Context, *slog.Logger, string, Options) (documentPages, error) {
+						return documentPages{count: 12}, nil
+					},
+				},
+			}
+			meter := gotenberg.Meter()
+			a.pdfOutputSizeCounter, _ = meter.Int64Histogram("gotenberg.libreoffice.pdf.output.size")
+			a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
+
+			options := DefaultOptions()
+			options.PagesPerExport = 5
+			err := a.Pdf(context.Background(), slog.New(slog.DiscardHandler), src, filepath.Join(t.TempDir(), "out.pdf"), options)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if exports != tt.want {
+				t.Errorf("%d exports, want %d", exports, tt.want)
+			}
+		})
+	}
+}
+
 func TestApi_Pdf_Parts(t *testing.T) {
 	onePage, err := os.ReadFile("../../../../test/integration/testdata/page_1.pdf")
 	if err != nil {

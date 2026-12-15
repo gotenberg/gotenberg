@@ -32,7 +32,7 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 			fs := flag.NewFlagSet("libreoffice", flag.ExitOnError)
 			fs.Bool("libreoffice-disable-routes", false, "Disable the routes")
 			fs.Int("libreoffice-downscale-images-to", 0, "Set the default of the downscaleImagesTo form field: the JPEG and PNG pictures of an OOXML or ODF document shrink to that many pixels on their longest side before LibreOffice reads them, which bounds the memory a conversion needs. 0 keeps them as they are")
-			fs.Int("libreoffice-pages-per-export", 0, "Set the default of the pagesPerExport form field: a document of more pages exports in parts of that many pages, each from a fresh load, merged into one PDF, which bounds the memory LibreOffice holds for pictures to one part. 0 exports in one part")
+			fs.Int("libreoffice-pages-per-export", 0, "Set the default of the pagesPerExport form field: a document of more pages exports in parts of that many pages, each from a fresh load, merged into one PDF, which bounds the memory LibreOffice holds for pictures to one part. A document whose pictures fit --libreoffice-max-memory, or else the container's memory, exports in one part. 0 exports in one part")
 
 			return fs
 		}(),

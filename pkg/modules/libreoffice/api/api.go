@@ -304,9 +304,11 @@ type Options struct {
 	// PagesPerExport, when positive, exports a document of more pages in
 	// parts of that many pages, each from a fresh load, then merges them.
 	// LibreOffice keeps every picture it decodes until an export ends, so a
-	// part bounds its memory to the pictures of its pages. Links to a page of
-	// another part are lost. A spreadsheet, and a text document with
-	// SkipEmptyPages, convert in one export. 0 converts in one export.
+	// part bounds its memory to the pictures of its pages. Each part lays out
+	// the whole document again, so a document whose pictures fit the memory
+	// limit converts in one export, as do a spreadsheet and a text document
+	// with SkipEmptyPages. Links to a page of another part are lost. 0
+	// converts in one export.
 	PagesPerExport int
 
 	// NativeWatermarkText specifies the text for a watermark to be drawn on
@@ -810,10 +812,10 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 }
 
 // parts returns the PageRanges value of each export when options.PagesPerExport
-// splits the document, or nil when one export converts it: the document has
-// no more pages than a part, LibreOffice does not tell its page count, as for
-// a spreadsheet, or options.PageRanges is a value LibreOffice reads only in
-// part. Each part holds the pages options.PageRanges selects, in its order,
+// splits the document, or nil when one export converts it: its pictures fit
+// [Api.memoryBudget], it has no more pages than a part, LibreOffice does not
+// tell its page count, as for a spreadsheet, or options.PageRanges is a value
+// LibreOffice reads only in part. Each part holds the pages options.PageRanges selects, in its order,
 // but the hidden slides the export leaves out: a part of hidden slides only
 // fails.
 func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath string, options Options) ([]string, error) {
@@ -826,6 +828,17 @@ func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, i
 	// interleave them.
 	if options.ExportNotesPages && !options.ExportOnlyNotesPages {
 		return nil, nil
+	}
+
+	// Each part lays out the whole document again: a document whose pictures
+	// fit the memory converts in one export.
+	if pixels, ok := picturePixels(inputPath); ok {
+		budget, limited := a.memoryBudget()
+		if limited && fitsOneExport(pixels, budget) {
+			logger.DebugContext(ctx, fmt.Sprintf("convert in one export: LibreOffice needs about %s for %d megapixels of pictures, within %s", gotenberg.FormatMemory(exportMemory(pixels)), pixels/1_000_000, gotenberg.FormatMemory(budget)))
+
+			return nil, nil
+		}
 	}
 
 	var pages documentPages
@@ -865,6 +878,46 @@ func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, i
 	}
 
 	return parts, nil
+}
+
+// exportMemory estimates the memory LibreOffice holds to export a document
+// with pixels of raster pictures: about 512 MiB of its own, and 4 bytes per
+// pixel, as it keeps every picture it decodes until the export ends.
+func exportMemory(pixels int64) uint64 {
+	return 512<<20 + 4*uint64(max(pixels, 0))
+}
+
+// fitsOneExport reports whether a document with pixels of raster pictures
+// converts in one export within budget.
+func fitsOneExport(pixels int64, budget uint64) bool {
+	return exportMemory(pixels) <= budget
+}
+
+// memoryBudget returns the memory a conversion may hold: the
+// --libreoffice-max-memory limit or, without it, what the container has left
+// before its memory guard kills LibreOffice. It reports false when no limit
+// is known.
+func (a *Api) memoryBudget() (uint64, bool) {
+	if a.args.maxMemory > 0 {
+		return a.args.maxMemory, true
+	}
+
+	limit, ok := gotenberg.ContainerMemoryLimit()
+	if !ok {
+		return 0, false
+	}
+
+	_, used, err := gotenberg.ContainerMemoryUsed()
+	if err != nil {
+		return 0, false
+	}
+
+	room := limit - min(gotenberg.ContainerHeadroom(limit), limit)
+	if used >= room {
+		return 0, true
+	}
+
+	return room - used, true
 }
 
 // supervised runs task under the supervisor. LibreOffice crashes randomly
