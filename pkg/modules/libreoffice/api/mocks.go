@@ -39,7 +39,8 @@ type libreOfficeMock struct {
 	errCrashedCount int
 
 	gotenberg.ProcessMock
-	pdfMock func(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
+	pdfMock   func(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
+	pagesMock func(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error)
 }
 
 func (b *libreOfficeMock) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error {
@@ -51,6 +52,10 @@ func (b *libreOfficeMock) pdf(ctx context.Context, logger *slog.Logger, inputPat
 		return nil
 	}
 	return err
+}
+
+func (b *libreOfficeMock) pages(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error) {
+	return b.pagesMock(ctx, logger, inputPath, options)
 }
 
 // Interface guards.

@@ -22,6 +22,15 @@ import (
 type libreOffice interface {
 	gotenberg.Process
 	pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
+	pages(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error)
+}
+
+// documentPages describes the pages a PageRanges value numbers: their count,
+// 0 when LibreOffice does not tell it, and the 1-based numbers of the hidden
+// slides, which the export leaves out unless ExportHiddenSlides.
+type documentPages struct {
+	count  int
+	hidden []int
 }
 
 type libreOfficeArguments struct {
@@ -78,6 +87,8 @@ func newLibreOfficeProcess(arguments libreOfficeArguments) libreOffice {
 type lokRequest struct {
 	InputPath  string `json:"inputPath"`
 	OutputPath string `json:"outputPath"`
+	// CountPages asks for the page count without exporting.
+	CountPages bool   `json:"countPages,omitempty"`
 	Password   string `json:"password,omitempty"` //nolint:gosec // document open password, sent to the local lok process only
 	Locale     string `json:"locale,omitempty"`
 	// EnableMacros is always sent, so lok's own default never applies. See
@@ -142,6 +153,8 @@ type lokResponse struct {
 	Code         string   `json:"code"`
 	Error        string   `json:"error"`
 	FontsMissing []string `json:"fontsMissing"`
+	PageCount    int      `json:"pageCount"`
+	HiddenSlides []int    `json:"hiddenSlides"`
 }
 
 // lok's paper formats: unset keeps the document's size, user takes the width
@@ -486,14 +499,56 @@ func (p *libreOfficeProcess) Healthy(_ *slog.Logger) bool {
 }
 
 func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error {
-	if !p.isStarted.Load() {
-		return errors.New("LibreOffice not started, cannot handle PDF conversion")
-	}
-
 	req, err := newLokRequest(inputPath, outputPath, options)
 	if err != nil {
 		return err
 	}
+
+	logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", options))
+
+	resp, err := p.request(ctx, logger, req)
+	if err != nil {
+		return err
+	}
+
+	if len(resp.FontsMissing) == 0 {
+		return nil
+	}
+
+	if options.FailOnMissingFonts {
+		return &MissingFontsError{Fonts: resp.FontsMissing}
+	}
+
+	logger.WarnContext(ctx, fmt.Sprintf("LibreOffice drew these fonts with other fonts, as they are not installed: %s", strings.Join(resp.FontsMissing, ", ")))
+
+	return nil
+}
+
+// pages loads and prepares the document as a conversion with options would,
+// and returns its pages without exporting it.
+func (p *libreOfficeProcess) pages(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error) {
+	req, err := newLokRequest(inputPath, "", options)
+	if err != nil {
+		return documentPages{}, err
+	}
+	req.CountPages = true
+
+	resp, err := p.request(ctx, logger, req)
+	if err != nil {
+		return documentPages{}, err
+	}
+
+	return documentPages{count: resp.PageCount, hidden: resp.HiddenSlides}, nil
+}
+
+// request sends req to lok and returns its successful answer, or the error a
+// failed one maps to.
+func (p *libreOfficeProcess) request(ctx context.Context, logger *slog.Logger, req lokRequest) (lokResponse, error) {
+	if !p.isStarted.Load() {
+		return lokResponse{}, errors.New("LibreOffice not started, cannot handle PDF conversion")
+	}
+
+	inputPath := req.InputPath
 	req.EnableMacros = p.arguments.enableMacros
 
 	// lok converts one document at a time, and a request must read its own
@@ -507,7 +562,7 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 
 	// A stop may have run between the isStarted check and the lock.
 	if cmd == nil || stdin == nil {
-		return errors.New("LibreOffice not started, cannot handle PDF conversion")
+		return lokResponse{}, errors.New("LibreOffice not started, cannot handle PDF conversion")
 	}
 
 	// The requests LibreOffice sends meanwhile are this conversion's: the
@@ -520,12 +575,10 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 
 	// Sending a request on behalf of a request that gave up would only get
 	// lok killed below, for nothing.
-	err = ctx.Err()
+	err := ctx.Err()
 	if err != nil {
-		return err
+		return lokResponse{}, err
 	}
-
-	logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", options))
 
 	// A conversion that never stops allocating would get the container
 	// OOM-killed, Gotenberg with it: on cgroup v2, Kubernetes kills every
@@ -586,7 +639,7 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	if detail := exceeded.Load(); detail != nil {
 		terminate(ctx, logger, cmd, exited)
 
-		return fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, *detail)
+		return lokResponse{}, fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, *detail)
 	}
 
 	if err != nil {
@@ -599,13 +652,13 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 			// See https://github.com/gotenberg/gotenberg/issues/1726.
 			terminate(ctx, logger, cmd, exited)
 
-			return ctx.Err()
+			return lokResponse{}, ctx.Err()
 		}
 
 		if ranOutOfMemory() {
 			terminate(ctx, logger, cmd, exited)
 
-			return fmt.Errorf("%w: the container ran out of memory, and lok exited: %w", ErrMemoryLimitExceeded, err)
+			return lokResponse{}, fmt.Errorf("%w: the container ran out of memory, and lok exited: %w", ErrMemoryLimitExceeded, err)
 		}
 
 		// lok exited mid-conversion: LibreOffice crashed. The same
@@ -616,21 +669,11 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 		// reports healthy.
 		terminate(ctx, logger, cmd, exited)
 
-		return fmt.Errorf("%w: %w", ErrCrashed, err)
+		return lokResponse{}, fmt.Errorf("%w: %w", ErrCrashed, err)
 	}
 
 	if resp.Success {
-		if len(resp.FontsMissing) == 0 {
-			return nil
-		}
-
-		if options.FailOnMissingFonts {
-			return &MissingFontsError{Fonts: resp.FontsMissing}
-		}
-
-		logger.WarnContext(ctx, fmt.Sprintf("LibreOffice drew these fonts with other fonts, as they are not installed: %s", strings.Join(resp.FontsMissing, ", ")))
-
-		return nil
+		return resp, nil
 	}
 
 	// LibreOffice may survive a failed allocation in a state no later
@@ -639,7 +682,7 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 		terminate(ctx, logger, cmd, exited)
 
 		// Only the detail: the document is not to blame.
-		return fmt.Errorf("%w: the container ran out of memory: %s", ErrMemoryLimitExceeded, resp.Error)
+		return lokResponse{}, fmt.Errorf("%w: the container ran out of memory: %s", ErrMemoryLimitExceeded, resp.Error)
 	}
 
 	if resp.Code == lokCodeOfficeDestroyed || resp.Code == lokCodePanic {
@@ -647,10 +690,10 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 		// state: every later conversion would fail the same way.
 		terminate(ctx, logger, cmd, exited)
 
-		return fmt.Errorf("%w: %w", ErrCrashed, lokError(resp))
+		return lokResponse{}, fmt.Errorf("%w: %w", ErrCrashed, lokError(resp))
 	}
 
-	return lokError(resp)
+	return lokResponse{}, lokError(resp)
 }
 
 // terminate kills lok and waits for it to be reaped, so that the supervisor

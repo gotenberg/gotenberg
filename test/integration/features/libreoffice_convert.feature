@@ -486,6 +486,7 @@ Feature: /forms/libreoffice/convert
       | nativeReduceImageResolution     | foo   | field |
       | nativeMaxImageResolution        | 10    | field |
       | downscaleImagesTo               | -1    | field |
+      | pagesPerExport                  | -1    | field |
     Then the response status code should be 400
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response header "Gotenberg-Version" should be "{version}"
@@ -531,6 +532,7 @@ Feature: /forms/libreoffice/convert
       form field 'nativeReduceImageResolution' is invalid (got 'foo', want true or false)
       form field 'nativeMaxImageResolution' is invalid (got '10', want 75, 150, 300, 600 or 1200)
       form field 'downscaleImagesTo' is invalid (got '-1', want 0 or more)
+      form field 'pagesPerExport' is invalid (got '-1', want 0 or more)
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files       | testdata/page_1.docx | file  |
@@ -837,6 +839,117 @@ Feature: /forms/libreoffice/convert
       """
       Page 12
       """
+
+  # Each part of a document is exported from a fresh load, then the parts are
+  # merged, so LibreOffice holds the pictures of one part at a time.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_12.docx | file   |
+      | pagesPerExport            | 5                      | field  |
+      | Gotenberg-Output-Filename | foo                    | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the "foo.pdf" PDF should have 12 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Page 1
+      """
+    Then the "foo.pdf" PDF should have the following content at page 6:
+      """
+      Page 6
+      """
+    Then the "foo.pdf" PDF should have the following content at page 12:
+      """
+      Page 12
+      """
+
+  # The parts follow nativePages, its order included.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export With Native Pages)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_12.docx | file   |
+      | nativePages               | 10-12,3-1              | field  |
+      | pagesPerExport            | 2                      | field  |
+      | Gotenberg-Output-Filename | foo                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 6 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Page 10
+      """
+    Then the "foo.pdf" PDF should have the following content at page 3:
+      """
+      Page 12
+      """
+    Then the "foo.pdf" PDF should have the following content at page 4:
+      """
+      Page 3
+      """
+    Then the "foo.pdf" PDF should have the following content at page 6:
+      """
+      Page 1
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files          | testdata/pages_12.docx | file  |
+      | nativePages    | foo                    | field |
+      | pagesPerExport | 2                      | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      LibreOffice could not apply the pages 'foo' to the document 'pages_12.docx'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.
+      """
+
+  # A part of hidden slides only would fail: the parts skip them.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export With Hidden Slides)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-hidden-slides.fodp | file   |
+      | pagesPerExport            | 1                                       | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Slide 3
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-hidden-slides.fodp | file   |
+      | pagesPerExport            | 1                                       | field  |
+      | exportHiddenSlides        | true                                    | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 4 page(s)
+
+  # LibreOffice does not tell the page count of a spreadsheet: it converts in
+  # one export.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export With A Spreadsheet)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_PAGES_PER_EXPORT | 1 |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/locale.xlsx | file   |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_12.docx | file   |
+      | Gotenberg-Output-Filename | foo                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 12 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 12:
+      """
+      Page 12
+      """
+
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export With Native PDF/A-2b)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files          | testdata/pages_12.docx | file  |
+      | nativePdfa     | PDF/A-2b               | field |
+      | pagesPerExport | 5                      | field |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the response PDF(s) should be valid "PDF/A-2b" with a tolerance of 0 failed rule(s)
 
   Scenario: POST /forms/libreoffice/convert (Native PDF/A-1b & PDF/UA-1)
     Given I have a default Gotenberg container

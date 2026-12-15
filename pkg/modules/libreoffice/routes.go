@@ -96,6 +96,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Bool("nativeReduceImageResolution", &options.ReduceImageResolution).
 				Int("nativeMaxImageResolution", &options.MaxImageResolution, api.OneOf(75, 150, 300, 600, 1200)).
 				Int("downscaleImagesTo", &options.DownscaleImagesTo, api.Min(0)).
+				Int("pagesPerExport", &options.PagesPerExport, api.Min(0)).
 				String("nativeWatermarkText", &options.NativeWatermarkText).
 				Custom("nativeWatermarkColor", into(&options.NativeWatermarkColor, parseColor)).
 				Int("nativeWatermarkFontSize", &options.NativeWatermarkFontHeight, api.Min(0)).

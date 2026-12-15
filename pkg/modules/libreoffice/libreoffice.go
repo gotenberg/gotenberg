@@ -32,6 +32,7 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 			fs := flag.NewFlagSet("libreoffice", flag.ExitOnError)
 			fs.Bool("libreoffice-disable-routes", false, "Disable the routes")
 			fs.Int("libreoffice-downscale-images-to", 0, "Set the default of the downscaleImagesTo form field: the JPEG and PNG pictures of an OOXML or ODF document shrink to that many pixels on their longest side before LibreOffice reads them, which bounds the memory a conversion needs. 0 keeps them as they are")
+			fs.Int("libreoffice-pages-per-export", 0, "Set the default of the pagesPerExport form field: a document of more pages exports in parts of that many pages, each from a fresh load, merged into one PDF, which bounds the memory LibreOffice holds for pictures to one part. 0 exports in one part")
 
 			return fs
 		}(),
@@ -45,6 +46,7 @@ func (mod *LibreOffice) Provision(ctx *gotenberg.Context) error {
 	mod.disableRoutes = flags.MustBool("libreoffice-disable-routes")
 	mod.defaults = libreofficeapi.DefaultOptions()
 	mod.defaults.DownscaleImagesTo = flags.MustInt("libreoffice-downscale-images-to")
+	mod.defaults.PagesPerExport = flags.MustInt("libreoffice-pages-per-export")
 
 	provider, err := ctx.Module(new(libreofficeapi.Provider))
 	if err != nil {
@@ -72,6 +74,10 @@ func (mod *LibreOffice) Provision(ctx *gotenberg.Context) error {
 func (mod *LibreOffice) Validate() error {
 	if mod.defaults.DownscaleImagesTo < 0 {
 		return fmt.Errorf("the pixels pictures downscale to must be 0 or more, got %d; set --libreoffice-downscale-images-to (env LIBREOFFICE_DOWNSCALE_IMAGES_TO)", mod.defaults.DownscaleImagesTo)
+	}
+
+	if mod.defaults.PagesPerExport < 0 {
+		return fmt.Errorf("the pages per export must be 0 or more, got %d; set --libreoffice-pages-per-export (env LIBREOFFICE_PAGES_PER_EXPORT)", mod.defaults.PagesPerExport)
 	}
 
 	return nil

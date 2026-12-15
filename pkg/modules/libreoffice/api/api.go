@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/alexliesenfeld/health"
+	litho "github.com/gotenberg/litho/pkg/pdf"
 	flag "github.com/spf13/pflag"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -298,6 +300,14 @@ type Options struct {
 	// LibreOffice reads them, which bounds the memory a conversion needs. 0
 	// keeps them as they are.
 	DownscaleImagesTo int
+
+	// PagesPerExport, when positive, exports a document of more pages in
+	// parts of that many pages, each from a fresh load, then merges them.
+	// LibreOffice keeps every picture it decodes until an export ends, so a
+	// part bounds its memory to the pictures of its pages. Links to a page of
+	// another part are lost. A spreadsheet, and a text document with
+	// SkipEmptyPages, convert in one export. 0 converts in one export.
+	PagesPerExport int
 
 	// NativeWatermarkText specifies the text for a watermark to be drawn on
 	// every page of the exported PDF file.
@@ -729,21 +739,144 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 
 	span.SetAttributes(conversionRequestAttributes(inputPath, options)...)
 
-	// LibreOffice crashes randomly (https://github.com/gotenberg/gotenberg/issues/639);
-	// retry the conversion, but cap the retries so a permanently failing
-	// document cannot loop forever. The supervisor measures each attempt.
-	const maxCrashRetries = 10
-
 	// Once, before the retries: a crash does not change the pictures.
 	if options.DownscaleImagesTo > 0 {
 		inputPath = downscaledInput(ctx, logger, inputPath, options.DownscaleImagesTo)
 	}
 
-	var err error
-	for attempt := 0; ; attempt++ {
-		err = a.supervisor.Run(ctx, logger, func() error {
+	err := a.convert(ctx, logger, span, inputPath, outputPath, options)
+	if err != nil {
+		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
+	}
+
+	stat, statErr := os.Stat(outputPath)
+	if statErr == nil {
+		a.pdfOutputSizeCounter.Record(ctx, stat.Size())
+		span.SetAttributes(attribute.Int64("gotenberg.conversion.output.size", stat.Size()))
+	}
+
+	return gotenberg.SetSpanStatus(span, nil, "")
+}
+
+// convert exports the document in one go, or in parts of
+// options.PagesPerExport pages merged into outputPath. LibreOffice keeps every
+// picture it decodes until an export ends, and loading the document again for
+// each part bounds its memory to one part's pictures.
+func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath, outputPath string, options Options) error {
+	parts, err := a.parts(ctx, logger, span, inputPath, options)
+	if err != nil {
+		return err
+	}
+
+	if len(parts) == 0 {
+		return a.supervised(ctx, logger, span, func() error {
 			return a.libreOffice.pdf(ctx, logger, inputPath, outputPath, options)
 		})
+	}
+
+	span.SetAttributes(attribute.Int("gotenberg.libreoffice.export.parts", len(parts)))
+	logger.DebugContext(ctx, fmt.Sprintf("export the document in %d parts: %s", len(parts), strings.Join(parts, " ")))
+
+	paths := make([]string, len(parts))
+	defer func() {
+		for _, path := range paths {
+			if path != "" {
+				_ = os.Remove(path)
+			}
+		}
+	}()
+
+	for i, pages := range parts {
+		partOptions := options
+		partOptions.PageRanges = pages
+		// The merged PDF keeps the first part's embedded files only.
+		partOptions.AddOriginalDocumentAsStream = options.AddOriginalDocumentAsStream && i == 0
+
+		paths[i] = fmt.Sprintf("%s.part%d.pdf", outputPath, i)
+		err = a.supervised(ctx, logger, span, func() error {
+			return a.libreOffice.pdf(ctx, logger, inputPath, paths[i], partOptions)
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	err = mergeParts(ctx, paths, outputPath)
+	if err != nil {
+		return fmt.Errorf("merge the %d parts: %w", len(parts), err)
+	}
+
+	return nil
+}
+
+// parts returns the PageRanges value of each export when options.PagesPerExport
+// splits the document, or nil when one export converts it: the document has
+// no more pages than a part, LibreOffice does not tell its page count, as for
+// a spreadsheet, or options.PageRanges is a value LibreOffice reads only in
+// part. Each part holds the pages options.PageRanges selects, in its order,
+// but the hidden slides the export leaves out: a part of hidden slides only
+// fails.
+func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath string, options Options) ([]string, error) {
+	size := options.PagesPerExport
+	if size <= 0 {
+		return nil, nil
+	}
+
+	// LibreOffice exports the slides, then their notes pages: parts would
+	// interleave them.
+	if options.ExportNotesPages && !options.ExportOnlyNotesPages {
+		return nil, nil
+	}
+
+	var pages documentPages
+	err := a.supervised(ctx, logger, span, func() error {
+		var err error
+		pages, err = a.libreOffice.pages(ctx, logger, inputPath, options)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if pages.count == 0 {
+		return nil, nil
+	}
+
+	selection, ok := selectedPages(options.PageRanges, pages.count)
+	if !ok {
+		return nil, nil
+	}
+
+	if !options.ExportHiddenSlides {
+		selection = slices.DeleteFunc(selection, func(page int) bool {
+			return slices.Contains(pages.hidden, page)
+		})
+	}
+
+	// An empty selection goes to LibreOffice as asked, which refuses it.
+	if len(selection) <= size {
+		return nil, nil
+	}
+
+	var parts []string
+	for chunk := range slices.Chunk(selection, size) {
+		parts = append(parts, pageRange(chunk))
+	}
+
+	return parts, nil
+}
+
+// supervised runs task under the supervisor. LibreOffice crashes randomly
+// (https://github.com/gotenberg/gotenberg/issues/639): it retries the task,
+// but caps the retries so a permanently failing document cannot loop forever.
+// The supervisor measures each attempt.
+func (a *Api) supervised(ctx context.Context, logger *slog.Logger, span trace.Span, task func() error) error {
+	const maxCrashRetries = 10
+
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = a.supervisor.Run(ctx, logger, task)
 		if !errors.Is(err, ErrCrashed) || attempt >= maxCrashRetries {
 			break
 		}
@@ -756,16 +889,45 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	}
 
 	if err != nil {
-		return gotenberg.SetSpanStatus(span, fmt.Errorf("supervisor run task: %w", err), libreofficeErrorType(err))
+		return fmt.Errorf("supervisor run task: %w", err)
 	}
 
-	stat, statErr := os.Stat(outputPath)
-	if statErr == nil {
-		a.pdfOutputSizeCounter.Record(ctx, stat.Size())
-		span.SetAttributes(attribute.Int64("gotenberg.conversion.output.size", stat.Size()))
+	return nil
+}
+
+// mergeParts writes the PDFs at paths, in order, into outputPath. litho
+// shifts each part's bookmarks to its pages and joins the structure trees of
+// tagged parts.
+func mergeParts(ctx context.Context, paths []string, outputPath string) (err error) {
+	readers := make([]*litho.Reader, 0, len(paths))
+	defer func() {
+		for _, r := range readers {
+			_ = r.Close()
+		}
+	}()
+
+	for _, path := range paths {
+		r, err := litho.OpenFile(ctx, path)
+		if err != nil {
+			return fmt.Errorf("open '%s': %w", path, err)
+		}
+
+		readers = append(readers, r)
 	}
 
-	return gotenberg.SetSpanStatus(span, nil, "")
+	out, err := os.Create(outputPath)
+	if err != nil {
+		return fmt.Errorf("create '%s': %w", outputPath, err)
+	}
+
+	defer func() {
+		closeErr := out.Close()
+		if err == nil && closeErr != nil {
+			err = fmt.Errorf("close '%s': %w", outputPath, closeErr)
+		}
+	}()
+
+	return litho.Merge(ctx, readers, out)
 }
 
 // downscaledInput returns the path of a copy of inputPath whose pictures are

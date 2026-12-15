@@ -34,7 +34,8 @@ func TestMain(m *testing.M) {
 }
 
 // fakeLok answers each request according to the input filename: "ok" writes
-// the output, "fonts" writes it and reports missing fonts, "badpass", "unreadable", "destroyed" and "panic" fail with lok's
+// the output, "fonts" writes it and reports missing fonts, "slides" answers a
+// countPages request with four slides, two hidden, "badpass", "unreadable", "destroyed" and "panic" fail with lok's
 // codes, "hang" never answers, "hog" allocates until it is killed, and "crash"
 // exits. It records its arguments next to its profile.
 func fakeLok() {
@@ -67,6 +68,12 @@ func fakeLok() {
 		case "ok":
 			_ = os.WriteFile(req.OutputPath, line, 0o600)
 			_ = out.Encode(lokResponse{Success: true})
+		case "slides":
+			if !req.CountPages || req.OutputPath != "" {
+				_ = out.Encode(lokResponse{Code: lokCodeInvalidRequest, Error: "want a countPages request"})
+				continue
+			}
+			_ = out.Encode(lokResponse{Success: true, PageCount: 4, HiddenSlides: []int{2, 4}})
 		case "fonts":
 			_ = os.WriteFile(req.OutputPath, line, 0o600)
 			_ = out.Encode(lokResponse{Success: true, FontsMissing: []string{"Minion Pro", "Zapfino"}})
@@ -359,6 +366,27 @@ func TestLibreOfficeProcess_MissingFonts(t *testing.T) {
 				t.Errorf("no warning naming the missing fonts:\n%s", logs.String())
 			}
 		})
+	}
+}
+
+// pages sends a countPages request and reads the page fields of the answer,
+// or the error a failure maps to.
+func TestLibreOfficeProcess_Pages(t *testing.T) {
+	p := startFakeLok(t)
+	logger := slog.New(slog.DiscardHandler)
+	dir := t.TempDir()
+
+	got, err := p.pages(context.Background(), logger, filepath.Join(dir, "slides.odp"), DefaultOptions())
+	if err != nil {
+		t.Fatalf("pages: %v", err)
+	}
+	if got.count != 4 || !slices.Equal(got.hidden, []int{2, 4}) {
+		t.Errorf("pages = %+v, want 4 pages, 2 and 4 hidden", got)
+	}
+
+	_, err = p.pages(context.Background(), logger, filepath.Join(dir, "badpass.docx"), DefaultOptions())
+	if !errors.Is(err, ErrInvalidPassword) {
+		t.Errorf("pages = %v, want %v", err, ErrInvalidPassword)
 	}
 }
 
