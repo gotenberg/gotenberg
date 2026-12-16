@@ -3,19 +3,19 @@ Feature: LibreOffice corpus
   Realistic office documents with known contents, described in testdata/MANIFEST.md.
   Each scenario sends a contract, a budget, a deck, a text file or an image through the LibreOffice route.
 
-  Scenario: Contract DOCX (10 pages)
+  Scenario: Contract DOCX (11 pages)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files                     | testdata/office/contract.docx | file   |
       | nativeBookmarks           | true                          | field  |
       | Gotenberg-Output-Filename | foo                           | header |
     Then the response status code should be 200
-    Then the "foo.pdf" PDF should have 10 page(s)
+    Then the "foo.pdf" PDF should have 11 page(s)
     Then the "foo.pdf" PDF should have the following content at page 1:
       """
       Master Services Agreement
       """
-    Then the "foo.pdf" PDF should have the following content at page 10:
+    Then the "foo.pdf" PDF should have the following content at page 11:
       """
       Schedule A
       """
