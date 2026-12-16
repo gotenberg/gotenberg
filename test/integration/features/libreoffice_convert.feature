@@ -958,6 +958,31 @@ Feature: /forms/libreoffice/convert
     Then the Gotenberg container should NOT log the following entries:
       | export the document in |
 
+  # Each part loses its links to the pages of another part: Gotenberg adds
+  # them back from an export of the whole document with placeholder pictures.
+  # The page 5 link points at page 1.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export Keeps Links Across Parts)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-links.odt | file   |
+      | pagesPerExport            | 2                              | field  |
+      | Gotenberg-Output-Filename | foo                            | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 6 page(s)
+    Then the "foo.pdf" PDF should have a "Link" annotation at page 5
+
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export Keeps Links Across Parts With Native PDF/UA-1)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-links.odt | file   |
+      | nativePdfua               | PDF/UA-1                       | field  |
+      | pagesPerExport            | 2                              | field  |
+      | Gotenberg-Output-Filename | foo                            | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should be tagged
+    Then the "foo.pdf" PDF should have a "Link" annotation at page 5
+    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 2 failed rule(s)
+
   Scenario: POST /forms/libreoffice/convert (Pages Per Export With Native PDF/A-2b)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

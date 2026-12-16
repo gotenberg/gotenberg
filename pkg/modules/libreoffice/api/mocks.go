@@ -39,19 +39,19 @@ type libreOfficeMock struct {
 	errCrashedCount int
 
 	gotenberg.ProcessMock
-	pdfMock   func(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
+	pdfMock   func(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) (documentPages, error)
 	pagesMock func(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error)
 }
 
-func (b *libreOfficeMock) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error {
-	err := b.pdfMock(ctx, logger, inputPath, outputPath, options)
+func (b *libreOfficeMock) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) (documentPages, error) {
+	pages, err := b.pdfMock(ctx, logger, inputPath, outputPath, options)
 	if errors.Is(err, ErrCrashed) {
 		b.errCrashedCount += 1
 	}
 	if b.errCrashedCount > 1 {
-		return nil
+		return pages, nil
 	}
-	return err
+	return pages, err
 }
 
 func (b *libreOfficeMock) pages(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error) {

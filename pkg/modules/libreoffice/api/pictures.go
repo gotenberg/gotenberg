@@ -76,7 +76,9 @@ func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string
 		return false, fmt.Errorf("create the downscaled document: %w", err)
 	}
 
-	written, err := writeDownscaled(ctx, logger, r.File, larger, out, edge)
+	written, err := writePictures(ctx, logger, r.File, larger, out, func(f *zip.File) ([]byte, error) {
+		return downscaleEntry(f, edge)
+	})
 	closeErr := out.Close()
 	if err == nil && closeErr != nil {
 		err = fmt.Errorf("close the downscaled document: %w", closeErr)
@@ -190,10 +192,10 @@ func isLargerPicture(f *zip.File, edge int) bool {
 	return max(cfg.Width, cfg.Height) > edge && int64(cfg.Width)*int64(cfg.Height) <= maxPicturePixels
 }
 
-// writeDownscaled writes the zip package of files to out, the larger pictures
-// downscaled, and returns how many it downscaled. A picture that fails to
-// downscale is copied as it is.
-func writeDownscaled(ctx context.Context, logger *slog.Logger, files []*zip.File, larger map[*zip.File]bool, out io.Writer, edge int) (int, error) {
+// writePictures writes the zip package of files to out, each picture of
+// pictures as rewrite returns it, and returns how many it rewrote. A picture
+// rewrite fails on is copied as it is.
+func writePictures(ctx context.Context, logger *slog.Logger, files []*zip.File, pictures map[*zip.File]bool, out io.Writer, rewrite func(*zip.File) ([]byte, error)) (int, error) {
 	w := zip.NewWriter(out)
 
 	var written int
@@ -204,8 +206,8 @@ func writeDownscaled(ctx context.Context, logger *slog.Logger, files []*zip.File
 			return 0, err
 		}
 
-		if larger[f] {
-			picture, err := downscaleEntry(f, edge)
+		if pictures[f] {
+			picture, err := rewrite(f)
 			if err == nil {
 				err = writeStored(w, f, picture)
 				if err != nil {
@@ -315,13 +317,13 @@ func downscalePicture(original []byte, edge int) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return withJpegSegments(buf.Bytes(), original, w, h, w2, h2), nil
+		return withJpegSegments(buf.Bytes(), original, w, h, w2, h2, true), nil
 	case "png":
 		err = png.Encode(&buf, small)
 		if err != nil {
 			return nil, err
 		}
-		return withPngChunks(buf.Bytes(), original, w, h, w2, h2)
+		return withPngChunks(buf.Bytes(), original, w, h, w2, h2, true)
 	default:
 		return nil, fmt.Errorf("unsupported format %s", format)
 	}
@@ -409,11 +411,11 @@ func shrinkRow(row []byte, w, c, w2 int, sums []uint64) {
 // pixels at that density would no longer match.
 const defaultDensity = 96
 
-// withJpegSegments returns the JPEG encoded with the EXIF and color profile
-// segments of original, and a JFIF segment whose densities keep the physical
-// size of original's w x h pixels at w2 x h2. Go's encoder writes none of
-// them.
-func withJpegSegments(encoded, original []byte, w, h, w2, h2 int) []byte {
+// withJpegSegments returns the JPEG encoded with the EXIF segment of original,
+// its color profile segments when colors, and a JFIF segment whose densities
+// keep the physical size of original's w x h pixels at w2 x h2. Go's encoder
+// writes none of them.
+func withJpegSegments(encoded, original []byte, w, h, w2, h2 int, colors bool) []byte {
 	// Dots per inch, unless the original counts them per centimeter.
 	units, densityX, densityY := byte(1), uint32(defaultDensity), uint32(defaultDensity)
 
@@ -430,7 +432,7 @@ func withJpegSegments(encoded, original []byte, w, h, w2, h2 int) []byte {
 				}
 			}
 		case marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")),
-			marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")):
+			colors && marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")):
 			writeJpegSegment(&segments, marker, payload)
 		}
 	}
@@ -498,10 +500,10 @@ func writeJpegSegment(buf *bytes.Buffer, marker byte, payload []byte) {
 // pngColorChunks are the chunks of a PNG that tell its colors.
 var pngColorChunks = map[string]bool{"iCCP": true, "sRGB": true, "gAMA": true, "cHRM": true}
 
-// withPngChunks returns the PNG encoded with the color chunks of original, and
-// a pHYs chunk whose densities keep the physical size of original's w x h
-// pixels at w2 x h2. Go's encoder writes neither.
-func withPngChunks(encoded, original []byte, w, h, w2, h2 int) ([]byte, error) {
+// withPngChunks returns the PNG encoded with the color chunks of original when
+// colors, and a pHYs chunk whose densities keep the physical size of
+// original's w x h pixels at w2 x h2. Go's encoder writes neither.
+func withPngChunks(encoded, original []byte, w, h, w2, h2 int, colors bool) ([]byte, error) {
 	const signature = 8
 	if len(encoded) < signature+25 {
 		return nil, errors.New("encoded PNG too short")
@@ -513,7 +515,7 @@ func withPngChunks(encoded, original []byte, w, h, w2, h2 int) ([]byte, error) {
 	var chunks bytes.Buffer
 	for kind, data := range pngChunks(original) {
 		switch {
-		case pngColorChunks[kind]:
+		case colors && pngColorChunks[kind]:
 			writePngChunk(&chunks, kind, data)
 		case kind == "pHYs" && len(data) == 9 && data[8] == 1:
 			// Pixels per meter across, then down, then the unit, 1 for the
@@ -583,14 +585,136 @@ func scaleDensity(density uint32, n2, n int) uint32 {
 	return uint32(max(1, (int64(density)*int64(n2)+int64(n)/2)/int64(n)))
 }
 
-// downscaledPath returns where the downscaled copy of inputPath goes: a new
-// folder beside it, under the same name, which LibreOffice may read as the
+// copyPath returns where a copy of inputPath goes: a new folder beside it
+// named after kind, under the same name, which LibreOffice may read as the
 // document's title.
-func downscaledPath(inputPath string) (string, error) {
-	dir, err := os.MkdirTemp(filepath.Dir(inputPath), "downscaled-")
+func copyPath(inputPath, kind string) (string, error) {
+	dir, err := os.MkdirTemp(filepath.Dir(inputPath), kind+"-")
 	if err != nil {
-		return "", fmt.Errorf("create the folder of the downscaled document: %w", err)
+		return "", fmt.Errorf("create the folder of the %s document: %w", kind, err)
 	}
 
 	return filepath.Join(dir, filepath.Base(inputPath)), nil
+}
+
+// placeholderEdge is the longest side, in pixels, of a placeholder picture.
+const placeholderEdge = 32
+
+// placeholderHeaderBytes bounds what [placeholderEntry] reads of a picture: its
+// segments or chunks before the image data, EXIF data and density included,
+// fit well within it.
+const placeholderHeaderBytes = 1 << 20
+
+// placeholderPictures writes to dst a copy of the zip package at src whose
+// JPEG and PNG pictures larger than [placeholderEdge] pixels are flat
+// placeholders of that size, with their aspect, orientation and physical
+// size, to the precision of their density, and reports whether it wrote one. The copy lays out as the document
+// does, as a document sizes each picture in document units, but LibreOffice
+// decodes a few pixels per picture. It reads each picture's header alone, and
+// writes none when src is not a zip package or has no such picture. Every
+// other entry is copied as it is, in its order.
+func placeholderPictures(ctx context.Context, logger *slog.Logger, src, dst string) (bool, error) {
+	r, err := zip.OpenReader(src)
+	if err != nil {
+		return false, nil
+	}
+	defer func() {
+		_ = r.Close()
+	}()
+
+	pictures := make(map[*zip.File]bool)
+	for _, f := range r.File {
+		if _, _, ok := placeholderConfig(f); ok {
+			pictures[f] = true
+		}
+	}
+	if len(pictures) == 0 {
+		return false, nil
+	}
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return false, fmt.Errorf("create the placeholder document: %w", err)
+	}
+
+	written, err := writePictures(ctx, logger, r.File, pictures, out, placeholderEntry)
+	closeErr := out.Close()
+	if err == nil && closeErr != nil {
+		err = fmt.Errorf("close the placeholder document: %w", closeErr)
+	}
+	if err != nil || written == 0 {
+		_ = os.Remove(dst)
+		return false, err
+	}
+
+	return true, nil
+}
+
+// placeholderConfig returns the header and format of f when it is a JPEG or
+// PNG picture of a picture folder larger than [placeholderEdge] pixels on its
+// longest side.
+func placeholderConfig(f *zip.File) (image.Config, string, bool) {
+	if f.Flags&0x1 != 0 || !f.Mode().IsRegular() || !isInPictureFolder(f.Name) {
+		return image.Config{}, "", false
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		return image.Config{}, "", false
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	cfg, format, err := image.DecodeConfig(rc)
+	if err != nil || (format != "jpeg" && format != "png") || max(cfg.Width, cfg.Height) <= placeholderEdge {
+		return image.Config{}, "", false
+	}
+
+	return cfg, format, true
+}
+
+// placeholderEntry returns the placeholder of the picture f: a flat gray
+// picture of [placeholderEdge] pixels on its longest side, in f's format, with
+// f's EXIF data, which holds its orientation, and densities that keep its
+// physical size.
+func placeholderEntry(f *zip.File) ([]byte, error) {
+	cfg, format, ok := placeholderConfig(f)
+	if !ok {
+		return nil, errors.New("not a picture to replace")
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	header, err := io.ReadAll(io.LimitReader(rc, placeholderHeaderBytes))
+	if err != nil {
+		return nil, err
+	}
+
+	w2, h2 := targetSize(cfg.Width, cfg.Height, placeholderEdge)
+	flat := image.NewGray(image.Rect(0, 0, w2, h2))
+	for i := range flat.Pix {
+		flat.Pix[i] = 0x80
+	}
+
+	var buf bytes.Buffer
+	if format == "jpeg" {
+		err = jpeg.Encode(&buf, flat, nil)
+		if err != nil {
+			return nil, err
+		}
+		return withJpegSegments(buf.Bytes(), header, cfg.Width, cfg.Height, w2, h2, false), nil
+	}
+
+	err = png.Encode(&buf, flat)
+	if err != nil {
+		return nil, err
+	}
+	return withPngChunks(buf.Bytes(), header, cfg.Width, cfg.Height, w2, h2, false)
 }

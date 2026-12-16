@@ -155,7 +155,7 @@ func TestLibreOfficeProcess(t *testing.T) {
 	options.PdfFormats = PdfFormats{PdfA: PdfA2b}
 	options.ShowTrackedChanges = true
 
-	err = p.pdf(context.Background(), logger, filepath.Join(dir, "ok.csv"), output, options)
+	_, err = p.pdf(context.Background(), logger, filepath.Join(dir, "ok.csv"), output, options)
 	if err != nil {
 		t.Fatalf("pdf: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestLibreOfficeProcess(t *testing.T) {
 		{"badpass.docx", ErrInvalidPassword},
 		{"unreadable.docx", ErrLoadFailed},
 	} {
-		err = p.pdf(context.Background(), logger, filepath.Join(dir, tc.input), output, DefaultOptions())
+		_, err = p.pdf(context.Background(), logger, filepath.Join(dir, tc.input), output, DefaultOptions())
 		if !errors.Is(err, tc.want) {
 			t.Errorf("pdf(%s) = %v, want %v", tc.input, err, tc.want)
 		}
@@ -296,7 +296,7 @@ func TestLibreOfficeProcess_UnusableLokIsTerminated(t *testing.T) {
 			logger := slog.New(slog.DiscardHandler)
 			dir := t.TempDir()
 
-			err := p.pdf(context.Background(), logger, filepath.Join(dir, input), filepath.Join(dir, "out.pdf"), DefaultOptions())
+			_, err := p.pdf(context.Background(), logger, filepath.Join(dir, input), filepath.Join(dir, "out.pdf"), DefaultOptions())
 			if !errors.Is(err, ErrCrashed) {
 				t.Fatalf("pdf(%s) = %v, want %v", input, err, ErrCrashed)
 			}
@@ -317,7 +317,7 @@ func TestLibreOfficeProcess_EnableMacros(t *testing.T) {
 			dir := t.TempDir()
 			output := filepath.Join(dir, "out.pdf")
 
-			err := p.pdf(context.Background(), slog.New(slog.DiscardHandler), filepath.Join(dir, "ok.docx"), output, DefaultOptions())
+			_, err := p.pdf(context.Background(), slog.New(slog.DiscardHandler), filepath.Join(dir, "ok.docx"), output, DefaultOptions())
 			if err != nil {
 				t.Fatalf("pdf: %v", err)
 			}
@@ -347,7 +347,7 @@ func TestLibreOfficeProcess_MissingFonts(t *testing.T) {
 			options := DefaultOptions()
 			options.FailOnMissingFonts = fail
 
-			err := p.pdf(context.Background(), logger, filepath.Join(dir, "fonts.docx"), filepath.Join(dir, "out.pdf"), options)
+			_, err := p.pdf(context.Background(), logger, filepath.Join(dir, "fonts.docx"), filepath.Join(dir, "out.pdf"), options)
 
 			var missing *MissingFontsError
 			if fail {
@@ -396,7 +396,7 @@ func TestLibreOfficeProcess_InvalidPdfFormats(t *testing.T) {
 	options := DefaultOptions()
 	options.PdfFormats = PdfFormats{PdfA: "PDF/A-1a"}
 
-	err := p.pdf(context.Background(), slog.New(slog.DiscardHandler), "ok.docx", "out.pdf", options)
+	_, err := p.pdf(context.Background(), slog.New(slog.DiscardHandler), "ok.docx", "out.pdf", options)
 	if !errors.Is(err, ErrInvalidPdfFormats) {
 		t.Fatalf("pdf = %v, want ErrInvalidPdfFormats", err)
 	}
@@ -411,7 +411,7 @@ func TestLibreOfficeProcess_TimeoutKills(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
-	err := p.pdf(ctx, logger, "hang.docx", "out.pdf", DefaultOptions())
+	_, err := p.pdf(ctx, logger, "hang.docx", "out.pdf", DefaultOptions())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("pdf = %v, want DeadlineExceeded", err)
 	}
@@ -431,7 +431,7 @@ func TestLibreOfficeProcess_Crash(t *testing.T) {
 	p := startFakeLok(t)
 	logger := slog.New(slog.DiscardHandler)
 
-	err := p.pdf(context.Background(), logger, "crash.docx", "out.pdf", DefaultOptions())
+	_, err := p.pdf(context.Background(), logger, "crash.docx", "out.pdf", DefaultOptions())
 	if !errors.Is(err, ErrCrashed) {
 		t.Fatalf("pdf = %v, want ErrCrashed", err)
 	}
@@ -453,7 +453,7 @@ func TestLibreOfficeProcess_MemoryLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	err := p.pdf(ctx, logger, "hog.docx", "out.pdf", DefaultOptions())
+	_, err := p.pdf(ctx, logger, "hog.docx", "out.pdf", DefaultOptions())
 	if !errors.Is(err, ErrMemoryLimitExceeded) {
 		t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded", err)
 	}
@@ -512,7 +512,7 @@ func TestLibreOfficeProcess_OutOfMemoryKill(t *testing.T) {
 	p := startFakeLok(t)
 	logger := slog.New(slog.DiscardHandler)
 
-	err := p.pdf(context.Background(), logger, "crash.docx", "out.pdf", DefaultOptions())
+	_, err := p.pdf(context.Background(), logger, "crash.docx", "out.pdf", DefaultOptions())
 	if !errors.Is(err, ErrMemoryLimitExceeded) || errors.Is(err, ErrCrashed) {
 		t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded and not ErrCrashed", err)
 	}
@@ -529,7 +529,7 @@ func TestLibreOfficeProcess_OutOfMemoryLoadFailure(t *testing.T) {
 	p := startFakeLok(t)
 	logger := slog.New(slog.DiscardHandler)
 
-	err := p.pdf(context.Background(), logger, "unreadable.docx", "out.pdf", DefaultOptions())
+	_, err := p.pdf(context.Background(), logger, "unreadable.docx", "out.pdf", DefaultOptions())
 	if !errors.Is(err, ErrMemoryLimitExceeded) || errors.Is(err, ErrLoadFailed) {
 		t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded and not ErrLoadFailed", err)
 	}
@@ -556,7 +556,7 @@ func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
 		guarded.Store(false)
 		p := startFakeLok(t)
 
-		err := p.pdf(context.Background(), logger, "hang.docx", "out.pdf", DefaultOptions())
+		_, err := p.pdf(context.Background(), logger, "hang.docx", "out.pdf", DefaultOptions())
 		if !errors.Is(err, ErrMemoryLimitExceeded) {
 			t.Fatalf("pdf = %v, want ErrMemoryLimitExceeded", err)
 		}
@@ -575,7 +575,7 @@ func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
 		p := startFakeLok(t)
 		p.arguments.maxMemory = 1 << 40
 
-		err := p.pdf(context.Background(), logger, "ok.docx", t.TempDir()+"/out.pdf", DefaultOptions())
+		_, err := p.pdf(context.Background(), logger, "ok.docx", t.TempDir()+"/out.pdf", DefaultOptions())
 		if err != nil {
 			t.Fatalf("pdf = %v", err)
 		}

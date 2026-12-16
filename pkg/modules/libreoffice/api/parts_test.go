@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,7 +15,8 @@ import (
 )
 
 // A document whose pictures fit --libreoffice-max-memory converts in one
-// export: each part would lay it out again.
+// export: each part would lay it out again. Otherwise, an export of the
+// layout counts the pages before the parts.
 func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
 	onePage, err := os.ReadFile("../../../../test/integration/testdata/page_1.pdf")
 	if err != nil {
@@ -30,7 +32,7 @@ func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
 		want      int
 	}{
 		{name: "within", maxMemory: 600 << 20, want: 1},
-		{name: "over", maxMemory: 513 << 20, want: 3},
+		{name: "over", maxMemory: 513 << 20, want: 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			exports := 0
@@ -40,9 +42,9 @@ func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
 					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
 				},
 				libreOffice: &libreOfficeMock{
-					pdfMock: func(_ context.Context, _ *slog.Logger, _, outputPath string, _ Options) error {
+					pdfMock: func(_ context.Context, _ *slog.Logger, _, outputPath string, _ Options) (documentPages, error) {
 						exports++
-						return os.WriteFile(outputPath, onePage, 0o600)
+						return documentPages{count: 12}, os.WriteFile(outputPath, onePage, 0o600)
 					},
 					pagesMock: func(context.Context, *slog.Logger, string, Options) (documentPages, error) {
 						return documentPages{count: 12}, nil
@@ -112,10 +114,10 @@ func TestApi_Pdf_Parts(t *testing.T) {
 					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
 				},
 				libreOffice: &libreOfficeMock{
-					pdfMock: func(_ context.Context, _ *slog.Logger, _, outputPath string, options Options) error {
+					pdfMock: func(_ context.Context, _ *slog.Logger, _, outputPath string, options Options) (documentPages, error) {
 						got = append(got, options.PageRanges)
 						embeds = append(embeds, options.AddOriginalDocumentAsStream)
-						return os.WriteFile(outputPath, onePage, 0o600)
+						return documentPages{}, os.WriteFile(outputPath, onePage, 0o600)
 					},
 					pagesMock: func(context.Context, *slog.Logger, string, Options) (documentPages, error) {
 						counted = true
@@ -171,5 +173,77 @@ func TestApi_Pdf_Parts(t *testing.T) {
 				t.Errorf("the parts were not removed: %v", entries)
 			}
 		})
+	}
+}
+
+// A zip package exports its layout with placeholder pictures and without the
+// original document: it counts the pages, and the parts follow from it.
+func TestApi_Pdf_PartsLayout(t *testing.T) {
+	onePage, err := os.ReadFile("../../../../test/integration/testdata/page_1.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src := testPackage(t, []testEntry{{name: "word/media/image1.png", content: testPng(t, 1000, 500)}})
+
+	type export struct {
+		input  string
+		pages  string
+		embeds bool
+	}
+	var got []export
+	a := &Api{
+		supervisor: &gotenberg.ProcessSupervisorMock{
+			RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
+		},
+		libreOffice: &libreOfficeMock{
+			pdfMock: func(_ context.Context, _ *slog.Logger, inputPath, outputPath string, options Options) (documentPages, error) {
+				got = append(got, export{input: inputPath, pages: options.PageRanges, embeds: options.AddOriginalDocumentAsStream})
+				if inputPath != src {
+					pixels, ok := picturePixels(inputPath)
+					if !ok || pixels != 32*16 {
+						t.Errorf("the layout export reads %d pixels of pictures, want %d", pixels, 32*16)
+					}
+				}
+				return documentPages{count: 3}, os.WriteFile(outputPath, onePage, 0o600)
+			},
+			pagesMock: func(context.Context, *slog.Logger, string, Options) (documentPages, error) {
+				t.Error("the page count asked without exporting")
+				return documentPages{}, nil
+			},
+		},
+	}
+	meter := gotenberg.Meter()
+	a.pdfOutputSizeCounter, _ = meter.Int64Histogram("gotenberg.libreoffice.pdf.output.size")
+	a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
+
+	options := DefaultOptions()
+	options.AddOriginalDocumentAsStream = true
+	options.PagesPerExport = 2
+	dir := t.TempDir()
+	err = a.Pdf(context.Background(), slog.New(slog.DiscardHandler), src, filepath.Join(dir, "out.pdf"), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 3 {
+		t.Fatalf("exports = %+v, want the layout and 2 parts", got)
+	}
+	if got[0].input == src || got[0].embeds || got[0].pages != "" {
+		t.Errorf("layout export = %+v, want the placeholder copy, without the original", got[0])
+	}
+	if got[1] != (export{input: src, pages: "1-2", embeds: true}) || got[2] != (export{input: src, pages: "3"}) {
+		t.Errorf("part exports = %+v", got[1:])
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("the layout or the parts were not removed: %v", entries)
+	}
+	if _, err := os.Stat(filepath.Dir(got[0].input)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the placeholder copy was not removed: %s", got[0].input)
 	}
 }

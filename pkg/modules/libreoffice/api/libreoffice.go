@@ -21,7 +21,7 @@ import (
 
 type libreOffice interface {
 	gotenberg.Process
-	pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
+	pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) (documentPages, error)
 	pages(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (documentPages, error)
 }
 
@@ -498,30 +498,31 @@ func (p *libreOfficeProcess) Healthy(_ *slog.Logger) bool {
 	}
 }
 
-func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error {
+func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) (documentPages, error) {
 	req, err := newLokRequest(inputPath, outputPath, options)
 	if err != nil {
-		return err
+		return documentPages{}, err
 	}
 
 	logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", options))
 
 	resp, err := p.request(ctx, logger, req)
 	if err != nil {
-		return err
+		return documentPages{}, err
 	}
 
+	pages := documentPages{count: resp.PageCount, hidden: resp.HiddenSlides}
 	if len(resp.FontsMissing) == 0 {
-		return nil
+		return pages, nil
 	}
 
 	if options.FailOnMissingFonts {
-		return &MissingFontsError{Fonts: resp.FontsMissing}
+		return documentPages{}, &MissingFontsError{Fonts: resp.FontsMissing}
 	}
 
 	logger.WarnContext(ctx, fmt.Sprintf("LibreOffice drew these fonts with other fonts, as they are not installed: %s", strings.Join(resp.FontsMissing, ", ")))
 
-	return nil
+	return pages, nil
 }
 
 // pages loads and prepares the document as a conversion with options would,

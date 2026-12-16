@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -307,8 +308,10 @@ type Options struct {
 	// part bounds its memory to the pictures of its pages. Each part lays out
 	// the whole document again, so a document whose pictures fit the memory
 	// limit converts in one export, as do a spreadsheet and a text document
-	// with SkipEmptyPages. Links to a page of another part are lost. 0
-	// converts in one export.
+	// with SkipEmptyPages. For an OOXML or ODF document, an export of the
+	// whole document with placeholder pictures counts the pages and gives
+	// back the links from one part to another; in any other format, they are
+	// lost. 0 converts in one export.
 	PagesPerExport int
 
 	// NativeWatermarkText specifies the text for a watermark to be drawn on
@@ -763,16 +766,24 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 // convert exports the document in one go, or in parts of
 // options.PagesPerExport pages merged into outputPath. LibreOffice keeps every
 // picture it decodes until an export ends, and loading the document again for
-// each part bounds its memory to one part's pictures.
+// each part bounds its memory to one part's pictures. A part loses its links
+// to the pages of another part: convert adds them back from the layout export
+// [Api.parts] returns, when it has one.
 func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath, outputPath string, options Options) error {
-	parts, err := a.parts(ctx, logger, span, inputPath, options)
+	parts, layoutPath, err := a.parts(ctx, logger, span, inputPath, outputPath, options)
+	if layoutPath != "" {
+		defer func() {
+			_ = os.Remove(layoutPath)
+		}()
+	}
 	if err != nil {
 		return err
 	}
 
 	if len(parts) == 0 {
 		return a.supervised(ctx, logger, span, func() error {
-			return a.libreOffice.pdf(ctx, logger, inputPath, outputPath, options)
+			_, err := a.libreOffice.pdf(ctx, logger, inputPath, outputPath, options)
+			return err
 		})
 	}
 
@@ -796,16 +807,46 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 
 		paths[i] = fmt.Sprintf("%s.part%d.pdf", outputPath, i)
 		err = a.supervised(ctx, logger, span, func() error {
-			return a.libreOffice.pdf(ctx, logger, inputPath, paths[i], partOptions)
+			_, err := a.libreOffice.pdf(ctx, logger, inputPath, paths[i], partOptions)
+			return err
 		})
 		if err != nil {
 			return err
 		}
 	}
 
-	err = mergeParts(ctx, paths, outputPath)
+	if layoutPath == "" {
+		err = mergeParts(ctx, paths, outputPath)
+		if err != nil {
+			return fmt.Errorf("merge the %d parts: %w", len(parts), err)
+		}
+
+		return nil
+	}
+
+	mergedPath := outputPath + ".merged.pdf"
+	defer func() {
+		_ = os.Remove(mergedPath)
+	}()
+
+	err = mergeParts(ctx, paths, mergedPath)
 	if err != nil {
 		return fmt.Errorf("merge the %d parts: %w", len(parts), err)
+	}
+
+	err = addMissingLinks(ctx, mergedPath, layoutPath, outputPath)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("add the links across parts: %w", err)
+	}
+
+	logger.WarnContext(ctx, fmt.Sprintf("add the links across parts: %s; the PDF lacks the links from one part to another", err))
+
+	err = os.Rename(mergedPath, outputPath)
+	if err != nil {
+		return fmt.Errorf("move the merged PDF: %w", err)
 	}
 
 	return nil
@@ -815,19 +856,22 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 // splits the document, or nil when one export converts it: its pictures fit
 // [Api.memoryBudget], it has no more pages than a part, LibreOffice does not
 // tell its page count, as for a spreadsheet, or options.PageRanges is a value
-// LibreOffice reads only in part. Each part holds the pages options.PageRanges selects, in its order,
-// but the hidden slides the export leaves out: a part of hidden slides only
-// fails.
-func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath string, options Options) ([]string, error) {
+// LibreOffice reads only in part. Each part holds the pages options.PageRanges
+// selects, in its order, but the hidden slides the export leaves out: a part
+// of hidden slides only fails.
+//
+// It also returns the path of the layout export [Api.layout] wrote while
+// counting the pages, if any, for the caller to remove.
+func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath, outputPath string, options Options) ([]string, string, error) {
 	size := options.PagesPerExport
 	if size <= 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	// LibreOffice exports the slides, then their notes pages: parts would
 	// interleave them.
 	if options.ExportNotesPages && !options.ExportOnlyNotesPages {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	// Each part lays out the whole document again: a document whose pictures
@@ -837,28 +881,30 @@ func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, i
 		if limited && fitsOneExport(pixels, budget) {
 			logger.DebugContext(ctx, fmt.Sprintf("convert in one export: LibreOffice needs about %s for %d megapixels of pictures, within %s", gotenberg.FormatMemory(exportMemory(pixels)), pixels/1_000_000, gotenberg.FormatMemory(budget)))
 
-			return nil, nil
+			return nil, "", nil
 		}
 	}
 
-	var pages documentPages
-	err := a.supervised(ctx, logger, span, func() error {
-		var err error
-		pages, err = a.libreOffice.pages(ctx, logger, inputPath, options)
+	pages, layoutPath, ok := a.layout(ctx, logger, span, inputPath, outputPath, options)
+	if !ok {
+		err := a.supervised(ctx, logger, span, func() error {
+			var err error
+			pages, err = a.libreOffice.pages(ctx, logger, inputPath, options)
 
-		return err
-	})
-	if err != nil {
-		return nil, err
+			return err
+		})
+		if err != nil {
+			return nil, layoutPath, err
+		}
 	}
 
 	if pages.count == 0 {
-		return nil, nil
+		return nil, layoutPath, nil
 	}
 
 	selection, ok := selectedPages(options.PageRanges, pages.count)
 	if !ok {
-		return nil, nil
+		return nil, layoutPath, nil
 	}
 
 	if !options.ExportHiddenSlides {
@@ -869,7 +915,7 @@ func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, i
 
 	// An empty selection goes to LibreOffice as asked, which refuses it.
 	if len(selection) <= size {
-		return nil, nil
+		return nil, layoutPath, nil
 	}
 
 	var parts []string
@@ -877,7 +923,121 @@ func (a *Api) parts(ctx context.Context, logger *slog.Logger, span trace.Span, i
 		parts = append(parts, pageRange(chunk))
 	}
 
-	return parts, nil
+	return parts, layoutPath, nil
+}
+
+// maxLayoutPixels bounds the pixels of the pictures a layout export may still
+// decode once [placeholderPictures] replaced the ones it can, about 64 MiB:
+// past it, the layout export would cost the memory the parts save.
+const maxLayoutPixels = 16_000_000
+
+// layout exports the document with options, its pictures replaced by
+// placeholders, to a PDF beside outputPath. The export lays the pages out as
+// the parts do, but LibreOffice decodes a few pixels per picture, and it
+// tells the page count as [libreOffice.pages] does. It returns the pages, the
+// PDF's path, and true on success. It reports false, with no path, for a
+// document that is no zip package, whose pictures it cannot measure or still
+// hold more than [maxLayoutPixels] pixels, or whose export fails: the caller
+// then counts the pages without exporting, and the merged parts keep no link
+// from one part to another.
+func (a *Api) layout(ctx context.Context, logger *slog.Logger, span trace.Span, inputPath, outputPath string, options Options) (documentPages, string, bool) {
+	pixels, ok := picturePixels(inputPath)
+	if !ok {
+		return documentPages{}, "", false
+	}
+
+	input := inputPath
+	if pixels > 0 {
+		dst, err := copyPath(inputPath, "placeholder")
+		if err != nil {
+			logger.DebugContext(ctx, fmt.Sprintf("replace the pictures with placeholders: %s", err))
+			return documentPages{}, "", false
+		}
+		defer func() {
+			_ = os.RemoveAll(filepath.Dir(dst))
+		}()
+
+		written, err := placeholderPictures(ctx, logger, inputPath, dst)
+		if err != nil {
+			logger.DebugContext(ctx, fmt.Sprintf("replace the pictures with placeholders: %s", err))
+			return documentPages{}, "", false
+		}
+		if written {
+			input = dst
+			pixels, ok = picturePixels(dst)
+		}
+	}
+	if !ok || pixels > maxLayoutPixels {
+		return documentPages{}, "", false
+	}
+
+	layoutOptions := options
+	layoutOptions.AddOriginalDocumentAsStream = false
+
+	layoutPath := outputPath + ".layout.pdf"
+	var pages documentPages
+	err := a.supervised(ctx, logger, span, func() error {
+		var err error
+		pages, err = a.libreOffice.pdf(ctx, logger, input, layoutPath, layoutOptions)
+
+		return err
+	})
+	if err != nil {
+		_ = os.Remove(layoutPath)
+		logger.DebugContext(ctx, fmt.Sprintf("export the layout of the document: %s; count its pages instead", err))
+
+		return documentPages{}, "", false
+	}
+
+	return pages, layoutPath, true
+}
+
+// addMissingLinks writes to outputPath the PDF at mergedPath with the links
+// to other pages of the PDF at layoutPath that it lacks.
+func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath string) (err error) {
+	merged, err := litho.OpenFile(ctx, mergedPath)
+	if err != nil {
+		return fmt.Errorf("open '%s': %w", mergedPath, err)
+	}
+	defer func() {
+		_ = merged.Close()
+	}()
+
+	layout, err := litho.OpenFile(ctx, layoutPath)
+	if err != nil {
+		return fmt.Errorf("open '%s': %w", layoutPath, err)
+	}
+	defer func() {
+		_ = layout.Close()
+	}()
+
+	w := litho.NewWriter(merged)
+	defer func() {
+		_ = w.Close()
+	}()
+
+	err = w.AddMissingLinks(layout)
+	if err != nil {
+		return fmt.Errorf("add the missing links: %w", err)
+	}
+
+	out, err := os.Create(outputPath)
+	if err != nil {
+		return fmt.Errorf("create '%s': %w", outputPath, err)
+	}
+	defer func() {
+		closeErr := out.Close()
+		if err == nil && closeErr != nil {
+			err = fmt.Errorf("close '%s': %w", outputPath, closeErr)
+		}
+	}()
+
+	err = w.WriteTo(ctx, out)
+	if err != nil {
+		return fmt.Errorf("write the PDF: %w", err)
+	}
+
+	return nil
 }
 
 // exportMemory estimates the memory LibreOffice holds to export a document
@@ -988,7 +1148,7 @@ func mergeParts(ctx context.Context, paths []string, outputPath string) (err err
 // larger picture or the copy fails: LibreOffice then reads the document as it
 // is.
 func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string, edge int) string {
-	dst, err := downscaledPath(inputPath)
+	dst, err := copyPath(inputPath, "downscaled")
 	if err != nil {
 		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
 		return inputPath

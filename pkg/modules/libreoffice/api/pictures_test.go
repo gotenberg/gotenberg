@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -355,9 +356,9 @@ func TestApi_Pdf_DownscaleImagesTo(t *testing.T) {
 					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
 				},
 				libreOffice: &libreOfficeMock{
-					pdfMock: func(_ context.Context, _ *slog.Logger, inputPath, _ string, _ Options) error {
+					pdfMock: func(_ context.Context, _ *slog.Logger, inputPath, _ string, _ Options) (documentPages, error) {
 						got = inputPath
-						return nil
+						return documentPages{}, nil
 					},
 				},
 			}
@@ -463,5 +464,93 @@ func TestPicturePixels(t *testing.T) {
 	}
 	if _, ok := picturePixels(notZip); ok {
 		t.Error("picturePixels measured a document that is not a zip package")
+	}
+}
+
+// A placeholder keeps its picture's aspect, EXIF data and physical size, and
+// leaves out its colors. Smaller pictures and other entries stay as they are.
+func TestPlaceholderPictures(t *testing.T) {
+	small := testPng(t, 20, 10)
+	src := testPackage(t, []testEntry{
+		{name: "mimetype", content: []byte("application/vnd.oasis.opendocument.presentation")},
+		{name: "Pictures/photo.jpg", content: testJpeg(t, 3000, 1500)},
+		{name: "Pictures/chart.png", content: testPng(t, 1000, 2000)},
+		{name: "Pictures/icon.png", content: small},
+		{name: "content.xml", content: []byte("<content/>")},
+	})
+	dst := filepath.Join(t.TempDir(), "placeholder.odp")
+
+	written, err := placeholderPictures(context.Background(), slog.New(slog.DiscardHandler), src, dst)
+	if err != nil || !written {
+		t.Fatalf("placeholderPictures = %t, %v", written, err)
+	}
+
+	r, err := zip.OpenReader(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	entries := make(map[string][]byte)
+	var names []string
+	for _, f := range r.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[f.Name], err = io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, f.Name)
+	}
+	if want := []string{"mimetype", "Pictures/photo.jpg", "Pictures/chart.png", "Pictures/icon.png", "content.xml"}; !slices.Equal(names, want) {
+		t.Errorf("entries = %v, want %v", names, want)
+	}
+	if !bytes.Equal(entries["Pictures/icon.png"], small) || string(entries["content.xml"]) != "<content/>" {
+		t.Error("an entry that needs no placeholder changed")
+	}
+
+	for name, want := range map[string]image.Point{"Pictures/photo.jpg": {32, 16}, "Pictures/chart.png": {16, 32}} {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(entries[name]))
+		if err != nil || cfg.Width != want.X || cfg.Height != want.Y {
+			t.Errorf("%s: %dx%d (%v), want %dx%d", name, cfg.Width, cfg.Height, err, want.X, want.Y)
+		}
+	}
+
+	photo := entries["Pictures/photo.jpg"]
+	if !bytes.Contains(photo, []byte("Exif\x00\x00orientation 6")) || bytes.Contains(photo, []byte("ICC_PROFILE")) {
+		t.Error("the JPEG placeholder lost its EXIF data or kept its color profile")
+	}
+	for marker, payload := range jpegSegments(photo) {
+		if marker == 0xe0 && (payload[7] != 1 || binary.BigEndian.Uint16(payload[8:]) != 3) {
+			t.Errorf("JFIF segment = %v, want a density of 3, 300 for 32 pixels in 3000", payload)
+		}
+	}
+
+	chunks := make(map[string][]byte)
+	for kind, data := range pngChunks(entries["Pictures/chart.png"]) {
+		chunks[kind] = data
+	}
+	if _, has := chunks["sRGB"]; has {
+		t.Error("the PNG placeholder kept its color chunk")
+	}
+	if phys := chunks["pHYs"]; len(phys) != 9 || binary.BigEndian.Uint32(phys[0:]) != 189 {
+		t.Errorf("pHYs chunk = %v, want 189 pixels per meter, 11811 for 16 pixels in 1000", phys)
+	}
+}
+
+// A package with no picture larger than a placeholder gets no copy.
+func TestPlaceholderPictures_None(t *testing.T) {
+	src := testPackage(t, []testEntry{{name: "Pictures/icon.png", content: testPng(t, 20, 10)}})
+	dst := filepath.Join(t.TempDir(), "placeholder.odp")
+
+	written, err := placeholderPictures(context.Background(), slog.New(slog.DiscardHandler), src, dst)
+	if err != nil || written {
+		t.Fatalf("placeholderPictures = %t, %v, want no copy", written, err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a copy was written: %v", err)
 	}
 }
