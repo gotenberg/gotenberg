@@ -962,7 +962,8 @@ Feature: /forms/libreoffice/convert
   # them back from an export of the whole document with placeholder pictures.
   # The page 5 link points at page 1.
   Scenario: POST /forms/libreoffice/convert (Pages Per Export Keeps Links Across Parts)
-    Given I have a default Gotenberg container
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LOG_LEVEL | debug |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files                     | testdata/libreoffice-links.odt | file   |
       | pagesPerExport            | 2                              | field  |
@@ -970,6 +971,8 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then the "foo.pdf" PDF should have 6 page(s)
     Then the "foo.pdf" PDF should have a "Link" annotation at page 5
+    Then the Gotenberg container should log the following entries:
+      | added 2 links between parts, skipped 0 |
 
   Scenario: POST /forms/libreoffice/convert (Pages Per Export Keeps Links Across Parts With Native PDF/UA-1)
     Given I have a default Gotenberg container

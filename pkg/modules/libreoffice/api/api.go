@@ -834,8 +834,9 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 		return fmt.Errorf("merge the %d parts: %w", len(parts), err)
 	}
 
-	err = addMissingLinks(ctx, mergedPath, layoutPath, outputPath)
+	report, err := addMissingLinks(ctx, mergedPath, layoutPath, outputPath)
 	if err == nil {
+		logger.DebugContext(ctx, fmt.Sprintf("added %d links between parts, skipped %d without a structure element", report.Added, report.Skipped))
 		return nil
 	}
 	if ctx.Err() != nil {
@@ -993,11 +994,11 @@ func (a *Api) layout(ctx context.Context, logger *slog.Logger, span trace.Span, 
 }
 
 // addMissingLinks writes to outputPath the PDF at mergedPath with the links
-// to other pages of the PDF at layoutPath that it lacks.
-func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath string) (err error) {
+// to other pages of the PDF at layoutPath that it lacks, and reports them.
+func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath string) (_ litho.MissingLinksReport, err error) {
 	merged, err := litho.OpenFile(ctx, mergedPath)
 	if err != nil {
-		return fmt.Errorf("open '%s': %w", mergedPath, err)
+		return litho.MissingLinksReport{}, fmt.Errorf("open '%s': %w", mergedPath, err)
 	}
 	defer func() {
 		_ = merged.Close()
@@ -1005,7 +1006,7 @@ func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath str
 
 	layout, err := litho.OpenFile(ctx, layoutPath)
 	if err != nil {
-		return fmt.Errorf("open '%s': %w", layoutPath, err)
+		return litho.MissingLinksReport{}, fmt.Errorf("open '%s': %w", layoutPath, err)
 	}
 	defer func() {
 		_ = layout.Close()
@@ -1016,14 +1017,14 @@ func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath str
 		_ = w.Close()
 	}()
 
-	err = w.AddMissingLinks(layout)
+	report, err := w.AddMissingLinks(layout)
 	if err != nil {
-		return fmt.Errorf("add the missing links: %w", err)
+		return litho.MissingLinksReport{}, fmt.Errorf("add the missing links: %w", err)
 	}
 
 	out, err := os.Create(outputPath)
 	if err != nil {
-		return fmt.Errorf("create '%s': %w", outputPath, err)
+		return litho.MissingLinksReport{}, fmt.Errorf("create '%s': %w", outputPath, err)
 	}
 	defer func() {
 		closeErr := out.Close()
@@ -1034,10 +1035,10 @@ func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath str
 
 	err = w.WriteTo(ctx, out)
 	if err != nil {
-		return fmt.Errorf("write the PDF: %w", err)
+		return litho.MissingLinksReport{}, fmt.Errorf("write the PDF: %w", err)
 	}
 
-	return nil
+	return *report, nil
 }
 
 // exportMemory estimates the memory LibreOffice holds to export a document
