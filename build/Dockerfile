@@ -90,7 +90,6 @@ RUN apt-get update -qq \
         # Install fonts.
         # Essential metric-compatible fonts for LibreOffice layout fidelity (replaces MS Fonts).
         fonts-crosextra-carlito \
-        fonts-crosextra-caladea \
         fonts-liberation \
         fonts-liberation2 \
         # Reliable general-purpose fallback for Chromium.
@@ -124,6 +123,13 @@ RUN usermod -aG root gotenberg \
 # https://github.com/arachnys/athenapdf/issues/69.
 # https://github.com/arachnys/athenapdf/commit/ba25a8d80a25d08d58865519c4cd8756dc9a336d.
 COPY --link build/fonts.conf /etc/fonts/conf.d/100-gotenberg.conf
+
+# Caladea 1.002 (crosextrafonts-20130214), the metric-compatible font for
+# Cambria. Debian's fonts-crosextra-caladea (20200211) is a later redesign
+# with other advances: Cambria text set in it breaks its lines elsewhere than
+# in Microsoft Office.
+COPY --link build/fonts/caladea/*.ttf /usr/share/fonts/truetype/crosextra/
+COPY --link build/fonts/caladea/LICENSE /usr/share/doc/fonts-caladea/LICENSE
 
 # Set default characterset encoding to UTF-8.
 # See:
