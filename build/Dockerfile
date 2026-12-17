@@ -137,7 +137,7 @@ COPY --link build/fonts/caladea/LICENSE /usr/share/doc/fonts-caladea/LICENSE
 # it sets the regular outlines at bold advances. Debian's fonts-wine is left
 # out too: it also installs Wine's Symbol, Wingdings, Webdings and Marlett.
 COPY --link build/fonts/wine-tahoma/tahoma.ttf /usr/share/fonts/truetype/wine-tahoma/
-COPY --link build/fonts/wine-tahoma/COPYING.LIB build/fonts/wine-tahoma/SOURCE /usr/share/doc/fonts-wine-tahoma/
+COPY --link build/fonts/wine-tahoma/COPYING.LIB build/fonts/wine-tahoma/SOURCE build/fonts/wine-tahoma/tahoma.sfd /usr/share/doc/fonts-wine-tahoma/
 
 # Comic Relief 1.300, the metric-compatible font for Comic Sans MS: the same
 # advances in regular and bold, and the same line height. Debian packages no
