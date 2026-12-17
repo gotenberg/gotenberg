@@ -184,6 +184,17 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 		s.recordRequest(&s.page, c.Request())
 		return c.HTML(http.StatusOK, `<html><body><p>Framed</p><iframe src="/missing"></iframe></body></html>`)
 	})
+	// An iframe whose page refuses framing is a resource: Chromium blocks it
+	// with net::ERR_BLOCKED_BY_RESPONSE and leaves it blank.
+	srv.GET("/refuses-framing", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		c.Response().Header().Set("X-Frame-Options", "DENY")
+		return c.HTML(http.StatusOK, "<html><body><p>Refuses framing</p></body></html>")
+	})
+	srv.GET("/iframe-refuses-framing", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		return c.HTML(http.StatusOK, `<html><body><p>Framed</p><iframe src="/refuses-framing"></iframe></body></html>`)
+	})
 	srv.GET("/redirect-to-private", func(c *echo.Context) error {
 		s.recordRequest(&s.page, c.Request())
 		// Redirect the browser to a non-public address so the outbound filter

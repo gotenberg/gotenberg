@@ -285,6 +285,50 @@ func TestIsMainPageResponse(t *testing.T) {
 	}
 }
 
+// TestMainPageRequests pins which failed document loads are the main page's:
+// the requests that load a document into the main frame, whose ID is the
+// target's, file:// ones included. An iframe's document is a resource.
+// See https://github.com/gotenberg/gotenberg/issues/1771.
+func TestMainPageRequests(t *testing.T) {
+	const tab target.ID = "TAB"
+
+	request := func(id network.RequestID, resourceType network.ResourceType, frameID cdp.FrameID, url string) *network.EventRequestWillBeSent {
+		return &network.EventRequestWillBeSent{
+			RequestID: id,
+			Type:      resourceType,
+			FrameID:   frameID,
+			Request:   &network.Request{URL: url},
+		}
+	}
+
+	pages := &mainPageRequests{ids: make(map[network.RequestID]struct{})}
+	pages.sent(request("page", network.ResourceTypeDocument, "TAB", "file:///tmp/abc/index.html"), tab)
+	pages.sent(request("iframe", network.ResourceTypeDocument, "IFRAME", "https://www.google.com/"), tab)
+	pages.sent(request("script", network.ResourceTypeScript, "TAB", "https://example.com/app.js"), tab)
+	pages.sent(request("unknown", network.ResourceTypeDocument, "", "https://example.com/"), "")
+
+	for _, tc := range []struct {
+		id   network.RequestID
+		want bool
+	}{
+		{"page", true},
+		{"iframe", false},
+		{"script", false},
+		{"unknown", false},
+	} {
+		if got := pages.settled(tc.id); got != tc.want {
+			t.Errorf("settled(%q) = %t, want %t", tc.id, got, tc.want)
+		}
+	}
+
+	if pages.settled("page") {
+		t.Error("expected a settled request to be gone")
+	}
+	if len(pages.ids) != 0 {
+		t.Errorf("expected no request left, got %v", pages.ids)
+	}
+}
+
 // TestStatusLine pins the status of a failing response: never a trailing
 // ": ", which an empty reason phrase over HTTP/2 used to leave.
 func TestStatusLine(t *testing.T) {

@@ -412,14 +412,7 @@ func listenForEventResponseReceived(
 
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if ev, ok := ev.(*network.EventResponseReceived); ok {
-			// chromedp sets the target before it dispatches the target's
-			// events, so the target is known here.
-			var targetID target.ID
-			if c := chromedp.FromContext(ctx); c != nil && c.Target != nil {
-				targetID = c.Target.TargetID
-			}
-
-			if isMainPageResponse(ev, targetID) {
+			if isMainPageResponse(ev, tabTargetID(ctx)) {
 				logger.DebugContext(ctx, fmt.Sprintf("event EventResponseReceived fired for main page '%s': %s", gotenberg.RedactURL(ev.Response.URL), statusLine(ev.Response.Status, ev.Response.StatusText)))
 
 				if slices.Contains(options.failOnHttpStatusCodes, ev.Response.Status) {
@@ -498,6 +491,24 @@ func statusLine(code int64, reported string) string {
 // target does.
 func isMainPageResponse(ev *network.EventResponseReceived, targetID target.ID) bool {
 	return ev.Type == network.ResourceTypeDocument && targetID != "" && ev.FrameID == cdp.FrameID(targetID)
+}
+
+// isMainPageRequest reports whether ev requests a document for the main frame
+// of the tab targetID names, as [isMainPageResponse] tells its response. A
+// redirect keeps the request ID of the request it follows.
+func isMainPageRequest(ev *network.EventRequestWillBeSent, targetID target.ID) bool {
+	return ev.Type == network.ResourceTypeDocument && targetID != "" && ev.FrameID == cdp.FrameID(targetID)
+}
+
+// tabTargetID returns the ID of the tab whose events ctx listens to, or "".
+// chromedp sets the target before it dispatches the target's events, so the
+// target is known in a listener.
+func tabTargetID(ctx context.Context) target.ID {
+	if c := chromedp.FromContext(ctx); c != nil && c.Target != nil {
+		return c.Target.TargetID
+	}
+
+	return ""
 }
 
 // isAllowedFileSubResource reports whether a file:// sub-resource URL is
@@ -629,17 +640,54 @@ func (r *requestURLs) settled(id network.RequestID) string {
 	return rawURL
 }
 
+// mainPageRequests remembers the requests in flight that load a document into
+// the main frame, since Network.loadingFailed names its request by ID alone and
+// carries no frame. A request leaves it once it settles.
+type mainPageRequests struct {
+	mu  sync.Mutex
+	ids map[network.RequestID]struct{}
+}
+
+// sent records the request when it loads a document into the main frame of
+// the tab targetID names.
+func (m *mainPageRequests) sent(ev *network.EventRequestWillBeSent, targetID target.ID) {
+	if !isMainPageRequest(ev, targetID) {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.ids[ev.RequestID] = struct{}{}
+}
+
+// settled forgets a request and reports whether it loaded a document into the
+// main frame.
+func (m *mainPageRequests) settled(id network.RequestID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	_, ok := m.ids[id]
+	delete(m.ids, id)
+
+	return ok
+}
+
 // listenForEventLoadingFailed listens for an event indicating that the main
 // page or one or more resources failed to load. A resource whose host is one
 // of the ignored domains, or a subdomain of one, never fails the conversion.
+// An iframe's document is a resource: a page that refuses framing leaves the
+// iframe blank, as in Chrome.
 // See:
 // https://github.com/gotenberg/gotenberg/issues/913.
 // https://github.com/gotenberg/gotenberg/issues/959.
 // https://github.com/gotenberg/gotenberg/issues/1021.
 // https://github.com/gotenberg/gotenberg/issues/1757.
+// https://github.com/gotenberg/gotenberg/issues/1771.
 func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, options eventLoadingFailedOptions) {
 	ignoreDomains := normalizeDomains(options.ignoreResourceLoadingFailedDomains)
 	urls := &requestURLs{byID: make(map[network.RequestID]string)}
+	pages := &mainPageRequests{ids: make(map[network.RequestID]struct{})}
 
 	chromedp.ListenTarget(ctx, func(ev any) {
 		switch ev := ev.(type) {
@@ -647,10 +695,13 @@ func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, optio
 			if ev.Request != nil {
 				urls.sent(ev.RequestID, ev.Request.URL)
 			}
+			pages.sent(ev, tabTargetID(ctx))
 		case *network.EventLoadingFinished:
 			urls.settled(ev.RequestID)
+			pages.settled(ev.RequestID)
 		case *network.EventLoadingFailed:
 			rawURL := urls.settled(ev.RequestID)
+			mainPage := pages.settled(ev.RequestID)
 			logger.DebugContext(ctx, fmt.Sprintf("event EventLoadingFailed fired: %+v", ev.ErrorText))
 
 			// We are looking for common errors.
@@ -676,9 +727,10 @@ func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, optio
 				return
 			}
 
-			if ev.Type == network.ResourceTypeDocument {
-				// Supposition: except iframe, an event loading failed with a
-				// resource type Document is about the main page.
+			// Without a known tab, which the main page's frame is named after,
+			// every document counts as the main page, so that its failure
+			// still fails the conversion.
+			if ev.Type == network.ResourceTypeDocument && (mainPage || tabTargetID(ctx) == "") {
 				logger.DebugContext(ctx, "event EventLoadingFailed fired for main page")
 
 				options.failures.failMainPageLoading(fmt.Errorf("%s", ev.ErrorText))

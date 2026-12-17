@@ -624,6 +624,29 @@ Feature: /forms/chromium/convert/url
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
 
+  # An iframe whose page refuses framing is a resource too: the conversion
+  # leaves it blank, as Chrome does, unless resource loading failures fail it.
+  Scenario: POST /forms/chromium/convert/url (Iframe Refusing Framing)
+    Given I have a default Gotenberg container
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper}/iframe-refuses-framing | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then there should be 1 PDF(s) in the response
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                         | {helper}/iframe-refuses-framing | field |
+      | failOnResourceLoadingFailed | true                            | field |
+    Then the response status code should be 409
+    Then the response body should contain string:
+      """
+      Chromium failed to load resources
+      """
+    Then the response body should contain string:
+      """
+      /refuses-framing: net::ERR_BLOCKED_BY_RESPONSE
+      """
+
   # A field the route does not read answers 400, and a Gotenberg 8 one says what
   # replaced it.
   Scenario: POST /forms/chromium/convert/url (Unknown Form Fields)
