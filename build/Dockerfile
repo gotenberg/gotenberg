@@ -139,6 +139,13 @@ COPY --link build/fonts/caladea/LICENSE /usr/share/doc/fonts-caladea/LICENSE
 COPY --link build/fonts/wine-tahoma/tahoma.ttf /usr/share/fonts/truetype/wine-tahoma/
 COPY --link build/fonts/wine-tahoma/COPYING.LIB build/fonts/wine-tahoma/SOURCE /usr/share/doc/fonts-wine-tahoma/
 
+# Comic Relief 1.300, the metric-compatible font for Comic Sans MS: the same
+# advances in regular and bold, and the same line height. Debian packages no
+# release of it. build/fonts/aliases.conf points LibreOffice to it.
+COPY --link build/fonts/comic-relief/*.ttf /usr/share/fonts/truetype/comic-relief/
+COPY --link build/fonts/comic-relief/OFL.txt /usr/share/doc/fonts-comic-relief/OFL.txt
+COPY --link build/fonts/aliases.conf /etc/fonts/conf.d/29-gotenberg-aliases.conf
+
 # Set default characterset encoding to UTF-8.
 # See:
 # https://github.com/gotenberg/gotenberg/issues/104
