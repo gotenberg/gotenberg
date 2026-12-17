@@ -131,6 +131,14 @@ COPY --link build/fonts.conf /etc/fonts/conf.d/100-gotenberg.conf
 COPY --link build/fonts/caladea/*.ttf /usr/share/fonts/truetype/crosextra/
 COPY --link build/fonts/caladea/LICENSE /usr/share/doc/fonts-caladea/LICENSE
 
+# Wine's Tahoma (wine-10.0), the metric-compatible font for Tahoma regular:
+# the same advances and line height, under the family name Tahoma itself, so
+# LibreOffice and Chromium both draw with it. Wine's tahomabd.ttf is left out:
+# it sets the regular outlines at bold advances. Debian's fonts-wine is left
+# out too: it also installs Wine's Symbol, Wingdings, Webdings and Marlett.
+COPY --link build/fonts/wine-tahoma/tahoma.ttf /usr/share/fonts/truetype/wine-tahoma/
+COPY --link build/fonts/wine-tahoma/COPYING.LIB build/fonts/wine-tahoma/SOURCE /usr/share/doc/fonts-wine-tahoma/
+
 # Set default characterset encoding to UTF-8.
 # See:
 # https://github.com/gotenberg/gotenberg/issues/104

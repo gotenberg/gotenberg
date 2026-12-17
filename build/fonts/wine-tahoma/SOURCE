@@ -1,0 +1,12 @@
+tahoma.ttf is Wine's Tahoma, Copyright (c) 2004 Larry Snyder, based on
+Bitstream Vera Sans. It is the file fonts/tahoma.ttf of the Wine source tree
+at commit b073859675060c9211fcbccfd90e4e87520dc2c2 (tag wine-10.0),
+unmodified.
+
+It is free software: you can redistribute it and/or modify it under the
+terms of the GNU Lesser General Public License, version 2.1 or (at your
+option) any later version. The licence text is in COPYING.LIB.
+
+Its source, in the form preferred for making modifications to it, is
+fonts/tahoma.sfd in the same tree, at the same commit:
+https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/fonts/tahoma.sfd
