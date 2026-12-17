@@ -673,6 +673,17 @@ func (p *libreOfficeProcess) request(ctx context.Context, logger *slog.Logger, r
 		return lokResponse{}, fmt.Errorf("%w: %w", ErrCrashed, err)
 	}
 
+	// lok answers once it has trimmed its memory: what it holds now is what
+	// the next conversion starts from, which a part of a long document
+	// split by pagesPerExport adds to.
+	// See https://github.com/gotenberg/gotenberg/issues/1773.
+	if logger.Enabled(ctx, slog.LevelDebug) {
+		used, memErr := gotenberg.ProcessTreeMemory(cmd.Pid())
+		if memErr == nil {
+			logger.DebugContext(ctx, fmt.Sprintf("LibreOffice holds %s of memory after the conversion", gotenberg.FormatMemory(used)))
+		}
+	}
+
 	if resp.Success {
 		return resp, nil
 	}
