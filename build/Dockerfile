@@ -146,6 +146,14 @@ COPY --link build/fonts/comic-relief/*.ttf /usr/share/fonts/truetype/comic-relie
 COPY --link build/fonts/comic-relief/OFL.txt /usr/share/doc/fonts-comic-relief/OFL.txt
 COPY --link build/fonts/aliases.conf /etc/fonts/conf.d/29-gotenberg-aliases.conf
 
+# Gelasio 1.008, the metric-compatible font for Georgia: the same advances,
+# and a line height closer to Georgia's than the fallback's, though not equal.
+# Debian packages no release of it. Debian's fontconfig already pairs Georgia
+# with it, so LibreOffice draws Georgia text with it; Chromium does not take
+# that pair.
+COPY --link build/fonts/gelasio/*.ttf /usr/share/fonts/truetype/gelasio/
+COPY --link build/fonts/gelasio/OFL.txt /usr/share/doc/fonts-gelasio/OFL.txt
+
 # Set default characterset encoding to UTF-8.
 # See:
 # https://github.com/gotenberg/gotenberg/issues/104
