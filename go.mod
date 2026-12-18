@@ -9,7 +9,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/cucumber/godog v0.16.0
 	github.com/dlclark/regexp2/v2 v2.14.0
-	github.com/gobwas/ws v1.5.0
+	github.com/gobwas/ws v1.6.1
 	github.com/gomarkdown/markdown v0.0.0-20261206212324-bf64957bfb2a
 	github.com/google/uuid v1.6.0
 	github.com/gotenberg/litho v0.0.31
