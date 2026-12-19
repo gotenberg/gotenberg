@@ -203,10 +203,14 @@ LABEL org.opencontainers.image.title="Gotenberg" \
     org.opencontainers.image.documentation="https://gotenberg.dev" \
     org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
 
-# Install Chromium.
+# Install Chromium and its headless shell. The headless shell is the browser
+# of Chromium's old headless mode, built from the same source at the same
+# version, without the browser UI. It converts with less CPU and memory, and
+# ignores the managed policies copied below.
+# CHROMIUM_BIN_PATH=/usr/bin/chromium-headless-shell selects it.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium chromium-headless-shell \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install LibreOffice.
@@ -290,10 +294,14 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
     org.opencontainers.image.documentation="https://gotenberg.dev" \
     org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
 
-# Install Chromium.
+# Install Chromium and its headless shell. The headless shell is the browser
+# of Chromium's old headless mode, built from the same source at the same
+# version, without the browser UI. It converts with less CPU and memory, and
+# ignores the managed policies copied below.
+# CHROMIUM_BIN_PATH=/usr/bin/chromium-headless-shell selects it.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium chromium-headless-shell \
         # Wingdings and Webdings substitute, which LibreOffice brings to the
         # other images.
         fonts-opensymbol \
