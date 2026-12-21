@@ -581,6 +581,9 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		return errors.New("CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable is not set; set it to the absolute path of the Chromium hyphenation data directory (it ships in the Gotenberg image)")
 	}
 
+	// Optional: without it, Chromium keeps the NSS database it finds itself.
+	nssDatabaseDirPath := os.Getenv("CHROMIUM_NSS_DATABASE_DIR_PATH")
+
 	sharedBrowserContext := flags.MustBool("chromium-shared-browser-context")
 
 	mod.args = browserArguments{
@@ -595,6 +598,7 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		wsUrlReadTimeout:         flags.MustDuration("chromium-start-timeout"),
 		maxMemory:                uint64(max(flags.MustHumanReadableBytes("chromium-max-memory"), 0)),
 		hyphenDataDirPath:        hyphenDataDirPath,
+		nssDatabaseDirPath:       nssDatabaseDirPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
 		allowList:            flags.MustRegexpSlice("chromium-allow-list"),
@@ -625,6 +629,13 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 
 	if !mod.args.usesPinningProxy() && mod.args.restrictsNetwork() {
 		mod.logger.WarnContext(context.Background(), "--chromium-proxy-server (env CHROMIUM_PROXY_SERVER) replaces Gotenberg's pinning proxy: a page's WebSocket the outbound policy refuses fails the conversion, but a Web Worker's WebSocket reaches that proxy unchecked; enforce the policy on that proxy")
+	}
+
+	if mod.args.nssDatabaseDirPath != "" {
+		homeDirPath := homeNSSDatabaseDirPath()
+		if homeDirPath != "" {
+			mod.logger.WarnContext(context.Background(), fmt.Sprintf("Chromium reads the NSS database at %q, as that directory exists, in place of the one at CHROMIUM_NSS_DATABASE_DIR_PATH: it trusts the certificates the latter distrusts; add your certificates to the latter instead", homeDirPath))
+		}
 	}
 
 	// Process.
@@ -711,6 +722,13 @@ func (mod *Chromium) Validate() error {
 	_, err = os.Stat(mod.args.hyphenDataDirPath)
 	if os.IsNotExist(err) {
 		return fmt.Errorf("Chromium hyphenation data directory does not exist at %q; check the CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.hyphenDataDirPath, err)
+	}
+
+	if mod.args.nssDatabaseDirPath != "" {
+		_, err = os.Stat(mod.args.nssDatabaseDirPath)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("Chromium NSS database directory does not exist at %q; check the CHROMIUM_NSS_DATABASE_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.nssDatabaseDirPath, err)
+		}
 	}
 
 	return nil

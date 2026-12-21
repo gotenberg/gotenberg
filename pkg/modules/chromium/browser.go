@@ -83,6 +83,9 @@ type browserArguments struct {
 	enableEnvironmentProxy   bool
 	wsUrlReadTimeout         time.Duration
 	hyphenDataDirPath        string
+	// nssDatabaseDirPath is the NSS database every Chromium gets a copy of,
+	// "" for none: see [prepareChromiumDataHome].
+	nssDatabaseDirPath string
 	// debugProtocol logs every DevTools Protocol message, which carries URLs,
 	// cookies and header values whole.
 	debugProtocol bool
@@ -218,6 +221,14 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 	err = os.Symlink(b.arguments.hyphenDataDirPath, fmt.Sprintf("%s/hyphen-data", b.userProfileDirPath))
 	if err != nil {
 		return fmt.Errorf("create symlink to hyphen-data directory: %w", err)
+	}
+
+	dataHomeDirPath := chromiumDataHomeDirPath(b.arguments, b.userProfileDirPath)
+	if dataHomeDirPath != "" {
+		err = prepareChromiumDataHome(dataHomeDirPath, b.arguments.nssDatabaseDirPath)
+		if err != nil {
+			return fmt.Errorf("prepare Chromium's data home: %w", err)
+		}
 	}
 
 	// The pinning proxy starts first, as Chromium's switches name its address.
@@ -382,6 +393,12 @@ func (b *chromiumBrowser) launch(logger *slog.Logger, debug *debugLogger) (*chro
 
 	cmd := exec.Command(b.arguments.binPath, chromiumSwitches(b.arguments, b.userProfileDirPath, proxyServer)...) //nolint:gosec
 	cmd.ExtraFiles = chromiumEnds
+	dataHomeDirPath := chromiumDataHomeDirPath(b.arguments, b.userProfileDirPath)
+	if dataHomeDirPath != "" {
+		// Chromium opens the NSS database of its data home: see
+		// [prepareChromiumDataHome].
+		cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dataHomeDirPath)
+	}
 	cmd.Stdout = chromiumOutput
 	cmd.Stderr = chromiumOutput
 	setParentDeathSignal(cmd)

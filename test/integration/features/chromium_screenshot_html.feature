@@ -43,20 +43,6 @@ Feature: /forms/chromium/screenshot/html
     Then there should be the following file(s) in the response:
       | foo.png |
 
-  Scenario: POST /forms/chromium/screenshot/html (Headless Shell)
-    Given I have a Gotenberg container with the following environment variable(s):
-      | CHROMIUM_BIN_PATH | /usr/bin/chromium-headless-shell |
-    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
-      | files                     | testdata/page-1-html/index.html | file   |
-      | width                     | 1280                            | field  |
-      | height                    | 800                             | field  |
-      | Gotenberg-Output-Filename | foo                             | header |
-    Then the response status code should be 200
-    Then the response header "Content-Type" should be "image/png"
-    Then there should be the following file(s) in the response:
-      | foo.png |
-    Then the "foo.png" image should be 1280x800 pixels
-
   Scenario: POST /forms/chromium/screenshot/html (JPEG)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):

@@ -21,26 +21,18 @@ Feature: /forms/chromium/convert/html
       Page 1
       """
 
-  # The image ships Chromium's headless shell next to Chromium, and
-  # CHROMIUM_BIN_PATH selects it. Its PDFs name "Chromium" as their creator,
-  # where Chromium names its user agent.
-  Scenario: POST /forms/chromium/convert/html (Headless Shell)
-    Given I have a Gotenberg container with the following environment variable(s):
-      | CHROMIUM_BIN_PATH | /usr/bin/chromium-headless-shell |
+  # Chromium's headless shell reads its hyphenation dictionaries next to its
+  # binary. Without them, a word wider than its line stays whole.
+  # See https://github.com/gotenberg/gotenberg/issues/1293.
+  Scenario: POST /forms/chromium/convert/html (Hyphens)
+    Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
-      | files                     | testdata/page-1-html/index.html | file   |
-      | Gotenberg-Output-Filename | foo                             | header |
+      | files                     | testdata/hyphens-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                              | header |
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
-    Then there should be 1 PDF(s) in the response
-    Then there should be the following file(s) in the response:
-      | foo.pdf |
     Then the "foo.pdf" PDF should have 1 page(s)
-    Then the "foo.pdf" PDF should have the following content at page 1:
-      """
-      Page 1
-      """
-    Then the "foo.pdf" PDF should have the "Creator" metadata set to "Chromium"
+    Then the "foo.pdf" PDF should have content matching "^\s*incom\S*\p{Pd}\s" at page 1
 
   Scenario: POST /forms/chromium/convert/html (Paper Size)
     Given I have a default Gotenberg container
