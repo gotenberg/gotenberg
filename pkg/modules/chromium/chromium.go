@@ -594,6 +594,9 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		return errors.New("CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable is not set; set it to the absolute path of the Chromium hyphenation data directory (it ships in the Gotenberg image)")
 	}
 
+	// Optional: without it, Chromium keeps the NSS database it finds itself.
+	nssDatabaseDirPath := os.Getenv("CHROMIUM_NSS_DATABASE_DIR_PATH")
+
 	sharedBrowserContext := flags.MustBool("chromium-shared-browser-context")
 
 	outbound, err := gotenberg.NewOutboundPolicy(&flags, "chromium")
@@ -612,6 +615,7 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		wsUrlReadTimeout:         flags.MustDuration("chromium-start-timeout"),
 		maxMemory:                flags.MustLimit("chromium-max-memory"),
 		hyphenDataDirPath:        hyphenDataDirPath,
+		nssDatabaseDirPath:       nssDatabaseDirPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
 		outbound:             outbound,
@@ -644,6 +648,13 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 	maxQueueSize := flags.MustLimit("chromium-max-queue-size").Value
 	if maxQueueSize > 0 && maxQueueSize < mod.maxConcurrency {
 		mod.logger.WarnContext(context.Background(), fmt.Sprintf("%s is %d, under the %d conversions of %s: the queue counts the running requests, so Chromium never runs more than %d at once and refuses the next one with a 429. Raise the queue size to the concurrency at least", gotenberg.FlagAndEnvVar("chromium-max-queue-size"), maxQueueSize, mod.maxConcurrency, gotenberg.FlagAndEnvVar("chromium-max-concurrency"), maxQueueSize))
+	}
+
+	if mod.args.nssDatabaseDirPath != "" {
+		homeDirPath := homeNSSDatabaseDirPath()
+		if homeDirPath != "" {
+			mod.logger.WarnContext(context.Background(), fmt.Sprintf("Chromium reads the NSS database at %q, as that directory exists, in place of the one at CHROMIUM_NSS_DATABASE_DIR_PATH: it trusts the certificates the latter distrusts; add your certificates to the latter instead", homeDirPath))
+		}
 	}
 
 	// Process.
@@ -723,6 +734,13 @@ func (mod *Chromium) Validate() error {
 	_, err = os.Stat(mod.args.hyphenDataDirPath)
 	if os.IsNotExist(err) {
 		return fmt.Errorf("Chromium hyphenation data directory does not exist at %q; check the CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.hyphenDataDirPath, err)
+	}
+
+	if mod.args.nssDatabaseDirPath != "" {
+		_, err = os.Stat(mod.args.nssDatabaseDirPath)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("Chromium NSS database directory does not exist at %q; check the CHROMIUM_NSS_DATABASE_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.nssDatabaseDirPath, err)
+		}
 	}
 
 	return nil
