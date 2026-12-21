@@ -637,6 +637,18 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 400
     Then the helper server should NOT have received a canary request
 
+  # Chromium's headless shell reads no policy file. Gotenberg hands it the
+  # certificates of the managed policies the image ships, through an NSS
+  # database that certutil fills: a failure there fails the conversion.
+  Scenario: POST /forms/chromium/convert/html (Managed policies)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LOG_LEVEL | debug |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/page-1-html/index.html | file |
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | hand Chromium 3 certificate(s) of the managed policies |
+
   # Gotenberg drives Chromium over --remote-debugging-pipe: Chromium opens no
   # DevTools port a page could reach.
   Scenario: POST /forms/chromium/convert/html (DevTools over a pipe, without a port)

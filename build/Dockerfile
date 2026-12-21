@@ -47,29 +47,6 @@ RUN go build -o gotenberg -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/
     && go build -o gotenberg-libreoffice -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg-libreoffice/main.go
 
 # ----------------------------------------------
-# Chromium NSS database stage
-# ----------------------------------------------
-# Chromium's headless shell reads no managed policy. It learns the
-# certificates to distrust from an NSS database, which certutil builds here
-# from the certificates of build/chromium-distrusted-cas.
-FROM debian:13-slim AS chromium-nss-database-stage
-
-COPY build/chromium-distrusted-cas /home/chromium-distrusted-cas
-
-# The "p,p,p" trust flags distrust a certificate for every usage. certutil
-# creates files only root may read, while any user must be able to copy them.
-RUN apt-get update -qq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libnss3-tools \
-    && rm -rf /var/lib/apt/lists/* \
-    && mkdir /home/chromium-nss-database \
-    && certutil -N -d sql:/home/chromium-nss-database --empty-password \
-    && for certificate in /home/chromium-distrusted-cas/*.pem; do \
-        certutil -A -d sql:/home/chromium-nss-database -n "$(basename "$certificate" .pem)" -t "p,p,p" -a -i "$certificate" || exit 1; \
-    done \
-    && certutil -L -d sql:/home/chromium-nss-database \
-    && chmod 644 /home/chromium-nss-database/*
-
-# ----------------------------------------------
 # Base image stage
 # ----------------------------------------------
 FROM debian:13-slim AS base-image-stage
@@ -218,9 +195,11 @@ LABEL org.opencontainers.image.title="Gotenberg" \
 # converts with less CPU and memory than Chromium.
 # It looks for its hyphenation dictionaries next to its binary, hence the
 # link to the ones copied below.
+# It reads no policy file either: Gotenberg hands it the certificates of the
+# managed policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
     && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
@@ -256,18 +235,20 @@ COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyp
 # Distrust the roots behind the compromised eMudhra intermediates. Chromium's
 # root store still trusts emSign ECC Root CA - G3, and the headless shell has
 # no component updater to fetch the CRLSet that rejects the chains.
-# The NSS database lists, by SHA-256 fingerprint:
+# The policy lists, by SHA-256 fingerprint:
 #   - emSign ECC Root CA - G3 86A1ECBA089C4A8D3BBE2734C612BA341D813E043CF9E8A862CD5C57A36BBE6B
 #   - emSign Root TLS CA - G3 7DD78D5F4F13459A83DFF9ABBBA62EDBAF6F2D102BF257FD712F4D9F2746ED8D
 #   - AAA Certificate Services D7A7A0FB5D7E2731D771E9484EBCDEF71D5F0C3E0A2948782BC83EE0EA699EF4
-# Gotenberg hands every Chromium it starts a copy of that database.
+# Gotenberg reads the managed policies in place of the headless shell, and
+# hands their certificates to every Chromium it starts.
 # See https://emudhra.we-have-a-problem.com.
-COPY --link --from=chromium-nss-database-stage /home/chromium-nss-database /opt/gotenberg/chromium-nss-database
+COPY --link build/chromium-policies /etc/chromium/policies/managed
 
 # Debian's /usr/bin/chromium-headless-shell is a shell script that does not
 # exec the binary, which would leave a shell between Gotenberg and Chromium.
 ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
-ENV CHROMIUM_NSS_DATABASE_DIR_PATH=/opt/gotenberg/chromium-nss-database
+ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
+ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 ENV LIBREOFFICE_BIN_PATH=/usr/lib/libreoffice/program/soffice.bin
 ENV LOK_BIN_PATH=/usr/bin/lok
@@ -307,9 +288,11 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
 # converts with less CPU and memory than Chromium.
 # It looks for its hyphenation dictionaries next to its binary, hence the
 # link to the ones copied below.
+# It reads no policy file either: Gotenberg hands it the certificates of the
+# managed policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
     && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
@@ -325,18 +308,20 @@ COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyp
 # Distrust the roots behind the compromised eMudhra intermediates. Chromium's
 # root store still trusts emSign ECC Root CA - G3, and the headless shell has
 # no component updater to fetch the CRLSet that rejects the chains.
-# The NSS database lists, by SHA-256 fingerprint:
+# The policy lists, by SHA-256 fingerprint:
 #   - emSign ECC Root CA - G3 86A1ECBA089C4A8D3BBE2734C612BA341D813E043CF9E8A862CD5C57A36BBE6B
 #   - emSign Root TLS CA - G3 7DD78D5F4F13459A83DFF9ABBBA62EDBAF6F2D102BF257FD712F4D9F2746ED8D
 #   - AAA Certificate Services D7A7A0FB5D7E2731D771E9484EBCDEF71D5F0C3E0A2948782BC83EE0EA699EF4
-# Gotenberg hands every Chromium it starts a copy of that database.
+# Gotenberg reads the managed policies in place of the headless shell, and
+# hands their certificates to every Chromium it starts.
 # See https://emudhra.we-have-a-problem.com.
-COPY --link --from=chromium-nss-database-stage /home/chromium-nss-database /opt/gotenberg/chromium-nss-database
+COPY --link build/chromium-policies /etc/chromium/policies/managed
 
 # Debian's /usr/bin/chromium-headless-shell is a shell script that does not
 # exec the binary, which would leave a shell between Gotenberg and Chromium.
 ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
-ENV CHROMIUM_NSS_DATABASE_DIR_PATH=/opt/gotenberg/chromium-nss-database
+ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
+ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 
 # Capture the Chromium version now that it is installed.

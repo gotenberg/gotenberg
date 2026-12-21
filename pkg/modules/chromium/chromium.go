@@ -581,8 +581,22 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		return errors.New("CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable is not set; set it to the absolute path of the Chromium hyphenation data directory (it ships in the Gotenberg image)")
 	}
 
-	// Optional: without it, Chromium keeps the NSS database it finds itself.
-	nssDatabaseDirPath := os.Getenv("CHROMIUM_NSS_DATABASE_DIR_PATH")
+	// Optional. Chromium's headless shell reads no policy file, so Gotenberg
+	// applies the policies that list certificates: see [readManagedPolicies].
+	var policies *policySource
+	policiesDirPath := os.Getenv("CHROMIUM_MANAGED_POLICIES_DIR_PATH")
+	certutilBinPath := os.Getenv("CERTUTIL_BIN_PATH")
+	if policiesDirPath != "" {
+		if certutilBinPath == "" {
+			return errors.New("CERTUTIL_BIN_PATH environment variable is not set; set it to the absolute path of the certutil binary, which hands Chromium the certificates of the managed policies at CHROMIUM_MANAGED_POLICIES_DIR_PATH (it ships in the Gotenberg image)")
+		}
+
+		var err error
+		policies, err = newPolicySource(policiesDirPath)
+		if err != nil {
+			return fmt.Errorf("Chromium managed policies directory at %q is not readable; check the CHROMIUM_MANAGED_POLICIES_DIR_PATH environment variable (the Gotenberg image ships that directory): %w", policiesDirPath, err)
+		}
+	}
 
 	sharedBrowserContext := flags.MustBool("chromium-shared-browser-context")
 
@@ -598,7 +612,8 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		wsUrlReadTimeout:         flags.MustDuration("chromium-start-timeout"),
 		maxMemory:                uint64(max(flags.MustHumanReadableBytes("chromium-max-memory"), 0)),
 		hyphenDataDirPath:        hyphenDataDirPath,
-		nssDatabaseDirPath:       nssDatabaseDirPath,
+		policies:                 policies,
+		certutilBinPath:          certutilBinPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
 		allowList:            flags.MustRegexpSlice("chromium-allow-list"),
@@ -631,10 +646,14 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		mod.logger.WarnContext(context.Background(), "--chromium-proxy-server (env CHROMIUM_PROXY_SERVER) replaces Gotenberg's pinning proxy: a page's WebSocket the outbound policy refuses fails the conversion, but a Web Worker's WebSocket reaches that proxy unchecked; enforce the policy on that proxy")
 	}
 
-	if mod.args.nssDatabaseDirPath != "" {
+	if policies != nil {
+		for _, warning := range policies.current().warnings() {
+			mod.logger.WarnContext(context.Background(), warning)
+		}
+
 		homeDirPath := homeNSSDatabaseDirPath()
 		if homeDirPath != "" {
-			mod.logger.WarnContext(context.Background(), fmt.Sprintf("Chromium reads the NSS database at %q, as that directory exists, in place of the one at CHROMIUM_NSS_DATABASE_DIR_PATH: it trusts the certificates the latter distrusts; add your certificates to the latter instead", homeDirPath))
+			mod.logger.WarnContext(context.Background(), fmt.Sprintf("Chromium reads the NSS database at %q, as that directory exists, in place of the one Gotenberg fills from the managed policies: the certificates they distrust stay trusted; list your certificates in a policy file at CHROMIUM_MANAGED_POLICIES_DIR_PATH instead", homeDirPath))
 		}
 	}
 
@@ -724,10 +743,10 @@ func (mod *Chromium) Validate() error {
 		return fmt.Errorf("Chromium hyphenation data directory does not exist at %q; check the CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.hyphenDataDirPath, err)
 	}
 
-	if mod.args.nssDatabaseDirPath != "" {
-		_, err = os.Stat(mod.args.nssDatabaseDirPath)
+	if mod.args.policies != nil {
+		_, err = os.Stat(mod.args.certutilBinPath)
 		if os.IsNotExist(err) {
-			return fmt.Errorf("Chromium NSS database directory does not exist at %q; check the CHROMIUM_NSS_DATABASE_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.nssDatabaseDirPath, err)
+			return fmt.Errorf("certutil binary does not exist at %q; check the CERTUTIL_BIN_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.certutilBinPath, err)
 		}
 	}
 
