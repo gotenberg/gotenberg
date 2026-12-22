@@ -190,10 +190,17 @@ LABEL org.opencontainers.image.title="Gotenberg" \
     org.opencontainers.image.documentation="https://gotenberg.dev" \
     org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
 
-# Install Chromium.
+# Install Chromium's headless shell: the browser of Chromium's old headless
+# mode, built from the same source as Chromium, without the browser UI. It
+# converts with less CPU and memory than Chromium.
+# It looks for its hyphenation dictionaries next to its binary, hence the
+# link to the ones copied below.
+# It reads no policy file either: Gotenberg hands it the certificates of the
+# managed policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
+    && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install LibreOffice.
@@ -225,18 +232,23 @@ COPY --link --from=lok-binary-stage /home/lok /usr/bin/lok
 # See https://github.com/gotenberg/gotenberg/issues/1293.
 COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyphen-data /opt/gotenberg/chromium-hyphen-data
 
-# Distrust the roots behind the compromised eMudhra intermediates from the
-# first request. Chromium's root store still trusts emSign ECC Root CA - G3,
-# and only rejects the chains once its component updater fetches a CRLSet,
-# about two minutes after each start, or never without access to Google.
+# Distrust the roots behind the compromised eMudhra intermediates. Chromium's
+# root store still trusts emSign ECC Root CA - G3, and the headless shell has
+# no component updater to fetch the CRLSet that rejects the chains.
 # The policy lists, by SHA-256 fingerprint:
 #   - emSign ECC Root CA - G3 86A1ECBA089C4A8D3BBE2734C612BA341D813E043CF9E8A862CD5C57A36BBE6B
 #   - emSign Root TLS CA - G3 7DD78D5F4F13459A83DFF9ABBBA62EDBAF6F2D102BF257FD712F4D9F2746ED8D
 #   - AAA Certificate Services D7A7A0FB5D7E2731D771E9484EBCDEF71D5F0C3E0A2948782BC83EE0EA699EF4
+# Gotenberg reads the managed policies in place of the headless shell, and
+# hands their certificates to every Chromium it starts.
 # See https://emudhra.we-have-a-problem.com.
 COPY --link build/chromium-policies /etc/chromium/policies/managed
 
-ENV CHROMIUM_BIN_PATH=/usr/bin/chromium
+# Debian's /usr/bin/chromium-headless-shell is a shell script that does not
+# exec the binary, which would leave a shell between Gotenberg and Chromium.
+ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
+ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
+ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 ENV LIBREOFFICE_BIN_PATH=/usr/lib/libreoffice/program/soffice.bin
 ENV LOK_BIN_PATH=/usr/bin/lok
@@ -271,10 +283,17 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
     org.opencontainers.image.documentation="https://gotenberg.dev" \
     org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
 
-# Install Chromium.
+# Install Chromium's headless shell: the browser of Chromium's old headless
+# mode, built from the same source as Chromium, without the browser UI. It
+# converts with less CPU and memory than Chromium.
+# It looks for its hyphenation dictionaries next to its binary, hence the
+# link to the ones copied below.
+# It reads no policy file either: Gotenberg hands it the certificates of the
+# managed policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
+    && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # COPY instructions last to maximize cache reuse.
@@ -286,18 +305,23 @@ COPY --link --from=gotenberg-binary-stage /home/gotenberg-chromium /usr/bin/gote
 # See https://github.com/gotenberg/gotenberg/issues/1293.
 COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyphen-data /opt/gotenberg/chromium-hyphen-data
 
-# Distrust the roots behind the compromised eMudhra intermediates from the
-# first request. Chromium's root store still trusts emSign ECC Root CA - G3,
-# and only rejects the chains once its component updater fetches a CRLSet,
-# about two minutes after each start, or never without access to Google.
+# Distrust the roots behind the compromised eMudhra intermediates. Chromium's
+# root store still trusts emSign ECC Root CA - G3, and the headless shell has
+# no component updater to fetch the CRLSet that rejects the chains.
 # The policy lists, by SHA-256 fingerprint:
 #   - emSign ECC Root CA - G3 86A1ECBA089C4A8D3BBE2734C612BA341D813E043CF9E8A862CD5C57A36BBE6B
 #   - emSign Root TLS CA - G3 7DD78D5F4F13459A83DFF9ABBBA62EDBAF6F2D102BF257FD712F4D9F2746ED8D
 #   - AAA Certificate Services D7A7A0FB5D7E2731D771E9484EBCDEF71D5F0C3E0A2948782BC83EE0EA699EF4
+# Gotenberg reads the managed policies in place of the headless shell, and
+# hands their certificates to every Chromium it starts.
 # See https://emudhra.we-have-a-problem.com.
 COPY --link build/chromium-policies /etc/chromium/policies/managed
 
-ENV CHROMIUM_BIN_PATH=/usr/bin/chromium
+# Debian's /usr/bin/chromium-headless-shell is a shell script that does not
+# exec the binary, which would leave a shell between Gotenberg and Chromium.
+ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
+ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
+ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 
 # Capture the Chromium version now that it is installed.

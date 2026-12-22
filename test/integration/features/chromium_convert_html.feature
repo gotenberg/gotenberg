@@ -21,6 +21,19 @@ Feature: /forms/chromium/convert/html
       Page 1
       """
 
+  # Chromium's headless shell reads its hyphenation dictionaries next to its
+  # binary. Without them, a word wider than its line stays whole.
+  # See https://github.com/gotenberg/gotenberg/issues/1293.
+  Scenario: POST /forms/chromium/convert/html (Hyphens)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/hyphens-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have content matching "^\s*incom\S*\p{Pd}\s" at page 1
+
   Scenario: POST /forms/chromium/convert/html (Paper Size)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
@@ -623,6 +636,18 @@ Feature: /forms/chromium/convert/html
       | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-header-stylesheet-html/header.html"}] | field |
     Then the response status code should be 400
     Then the helper server should NOT have received a canary request
+
+  # Chromium's headless shell reads no policy file. Gotenberg hands it the
+  # certificates of the managed policies the image ships, through an NSS
+  # database that certutil fills: a failure there fails the conversion.
+  Scenario: POST /forms/chromium/convert/html (Managed policies)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LOG_LEVEL | debug |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/page-1-html/index.html | file |
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | hand Chromium 3 certificate(s) of the managed policies |
 
   # Gotenberg drives Chromium over --remote-debugging-pipe: Chromium opens no
   # DevTools port a page could reach.

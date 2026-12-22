@@ -1596,3 +1596,218 @@ func newTestSupervisor(t *testing.T, logger *slog.Logger, process Process, resta
 
 	return ps.(*processSupervisor)
 }
+
+// staleProcessMock is a [ProcessMock] that is a [StaleProcess] too.
+type staleProcessMock struct {
+	*ProcessMock
+
+	StaleMock func(logger *slog.Logger) bool
+}
+
+// Stale calls StaleMock.
+func (p *staleProcessMock) Stale(logger *slog.Logger) bool {
+	return p.StaleMock(logger)
+}
+
+// TestProcessSupervisor_Run_RestartsStaleProcess verifies that a
+// [StaleProcess] reporting a changed configuration restarts before the next
+// task runs, and once.
+func TestProcessSupervisor_Run_RestartsStaleProcess(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	var (
+		starts atomic.Int64
+		stale  atomic.Bool
+	)
+	process := &staleProcessMock{
+		ProcessMock: &ProcessMock{
+			StartMock: func(_ context.Context, _ *slog.Logger) error {
+				starts.Add(1)
+				stale.Store(false)
+
+				return nil
+			},
+			StopMock:    func(_ *slog.Logger) error { return nil },
+			HealthyMock: func(_ *slog.Logger) bool { return true },
+		},
+		StaleMock: func(_ *slog.Logger) bool { return stale.Load() },
+	}
+
+	ps := newTestSupervisor(t, logger, process, 0, 0, 1, 0)
+
+	// startsAtTask runs a task and returns the number of starts it saw.
+	startsAtTask := func() int64 {
+		t.Helper()
+
+		var seen int64
+		err := ps.Run(context.Background(), logger, func() error {
+			seen = starts.Load()
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("expected no error but got: %v", err)
+		}
+
+		return seen
+	}
+
+	if got := startsAtTask(); got != 1 {
+		t.Fatalf("expected the first task to run on start 1, got %d", got)
+	}
+
+	stale.Store(true)
+
+	if got := startsAtTask(); got != 2 {
+		t.Fatalf("expected the stale process to restart before the task, which then runs on start 2, got %d", got)
+	}
+
+	if got := startsAtTask(); got != 2 {
+		t.Fatalf("expected no restart of a process that is no longer stale, got start %d", got)
+	}
+
+	if got := ps.RestartsCount(); got != 1 {
+		t.Fatalf("expected 1 restart, got %d", got)
+	}
+}
+
+// TestProcessSupervisor_Healthy_StaleRestart verifies that the restart of a
+// stale process is a planned one: the process served until then, so the
+// supervisor keeps reporting healthy.
+func TestProcessSupervisor_Healthy_StaleRestart(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	restarting := make(chan struct{})
+	release := make(chan struct{})
+
+	var (
+		starts    atomic.Int64
+		stale     atomic.Bool
+		signalOne sync.Once
+	)
+	process := &staleProcessMock{
+		ProcessMock: &ProcessMock{
+			StartMock: func(_ context.Context, _ *slog.Logger) error {
+				stale.Store(false)
+
+				// Hold the restart open so the assertions below run inside it.
+				if starts.Add(1) > 1 {
+					signalOne.Do(func() { close(restarting) })
+					<-release
+				}
+
+				return nil
+			},
+			StopMock:    func(_ *slog.Logger) error { return nil },
+			HealthyMock: func(_ *slog.Logger) bool { return true },
+		},
+		StaleMock: func(_ *slog.Logger) bool { return stale.Load() },
+	}
+
+	ps := newTestSupervisor(t, logger, process, 0, 0, 1, 0)
+
+	err := ps.Run(context.Background(), logger, func() error { return nil })
+	if err != nil {
+		t.Fatalf("expected no error but got: %v", err)
+	}
+
+	stale.Store(true)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ps.Run(context.Background(), logger, func() error { return nil })
+	}()
+
+	select {
+	case <-restarting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("expected a restart of the stale process")
+	}
+
+	if !ps.isRestarting.Load() {
+		t.Fatal("expected the supervisor to be restarting")
+	}
+
+	if !ps.restartPlanned.Load() {
+		t.Fatal("expected the restart to be flagged as planned")
+	}
+
+	if !ps.Healthy() {
+		t.Fatal("expected a planned restart to report healthy")
+	}
+
+	close(release)
+
+	select {
+	case err = <-done:
+		if err != nil {
+			t.Fatalf("expected no error but got: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("expected the task to run after the restart")
+	}
+}
+
+// TestProcessSupervisor_Run_RestartsStaleProcessOnce verifies that tasks
+// finding the process stale at the same time restart it once, and that none
+// waits on a slot another one holds.
+func TestProcessSupervisor_Run_RestartsStaleProcessOnce(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	const (
+		maxConcurrency = 6
+		tasks          = 48
+	)
+
+	var (
+		starts atomic.Int64
+		stale  atomic.Bool
+	)
+	process := &staleProcessMock{
+		ProcessMock: &ProcessMock{
+			StartMock: func(_ context.Context, _ *slog.Logger) error {
+				starts.Add(1)
+				// Widen the window in which the other tasks queue again.
+				time.Sleep(20 * time.Millisecond)
+				stale.Store(false)
+
+				return nil
+			},
+			StopMock:    func(_ *slog.Logger) error { return nil },
+			HealthyMock: func(_ *slog.Logger) bool { return true },
+		},
+		StaleMock: func(_ *slog.Logger) bool { return stale.Load() },
+	}
+
+	ps := newTestSupervisor(t, logger, process, 0, 0, maxConcurrency, 0)
+
+	err := ps.Run(context.Background(), logger, func() error { return nil })
+	if err != nil {
+		t.Fatalf("expected no error but got: %v", err)
+	}
+
+	stale.Store(true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	errs := make(chan error, tasks)
+	for range tasks {
+		go func() {
+			errs <- ps.Run(ctx, logger, func() error {
+				time.Sleep(time.Millisecond)
+				return nil
+			})
+		}()
+	}
+
+	for range tasks {
+		err = <-errs
+		if err != nil {
+			t.Fatalf("expected no error but got: %v", err)
+		}
+	}
+
+	if got := starts.Load(); got != 2 {
+		t.Fatalf("expected 2 starts, the first one and 1 restart, got %d", got)
+	}
+}

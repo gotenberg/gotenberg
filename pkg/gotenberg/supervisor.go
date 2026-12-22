@@ -43,6 +43,19 @@ type Process interface {
 	Healthy(logger *slog.Logger) bool
 }
 
+// StaleProcess is a [Process] that can tell its configuration changed since
+// it started, for instance a file it reads once. The supervisor restarts a
+// stale process before it runs the next task: a planned restart, as the
+// process still serves.
+type StaleProcess interface {
+	Process
+
+	// Stale reports whether the process runs with a configuration that
+	// changed since it started. The supervisor calls it before every task,
+	// so it has to be cheap.
+	Stale(logger *slog.Logger) bool
+}
+
 // ProcessSupervisor provides methods to manage a [Process], including
 // starting, stopping, and ensuring its health.
 //
@@ -124,14 +137,16 @@ const healthCheckCacheTTL = 2 * time.Second
 const healthFailureThreshold = 2
 
 // Restart reasons, also reported as the gotenberg.process.start.reason span
-// attribute by [processSupervisor.tracedLaunch]. Only
-// [restartReasonMaxRequests] is a planned restart: it fires on a healthy
-// process that reached its conversion limit, so the node keeps serving
-// traffic throughout. The others signal a process that cannot serve.
+// attribute by [processSupervisor.tracedLaunch]. [restartReasonMaxRequests]
+// and [restartReasonStale] are planned restarts: they fire on a healthy
+// process, which reached its conversion limit or whose configuration changed
+// (see [StaleProcess]), so the node keeps serving traffic throughout. The
+// others signal a process that cannot serve.
 const (
 	restartReasonFirstStart  = "first_start"
 	restartReasonUnhealthy   = "unhealthy"
 	restartReasonMaxRequests = "max_requests"
+	restartReasonStale       = "stale"
 )
 
 // defaultEagerRestartTimeout bounds the restart triggered after the maximum
@@ -166,9 +181,10 @@ type processSupervisor struct {
 	restartsCounter atomic.Int64
 	isRestarting    atomic.Bool
 	// restartPlanned records whether the in-flight restart is a planned one
-	// (see [restartReasonMaxRequests]). Written before isRestarting and never
-	// cleared, so a reader that observed isRestarting always sees the matching
-	// kind. See [processSupervisor.Healthy].
+	// (see [restartReasonMaxRequests] and [restartReasonStale]). Written
+	// before isRestarting and never cleared, so a reader that observed
+	// isRestarting always sees the matching kind. See
+	// [processSupervisor.Healthy].
 	restartPlanned      atomic.Bool
 	activeTasks         atomic.Int64
 	restartMutex        sync.Mutex
@@ -419,6 +435,10 @@ func (s *processSupervisor) Run(ctx context.Context, logger *slog.Logger, task f
 				return err
 			}
 
+			if err := s.ensureFresh(ctx); err != nil {
+				return err
+			}
+
 			if err := s.ensureHealthy(ctx); err != nil {
 				return err
 			}
@@ -618,6 +638,44 @@ func (s *processSupervisor) tracedLaunch(ctx context.Context, reason string, lau
 // ensureHealthy checks the underlying process health and triggers a
 // synchronous restart if the process is unhealthy. Skips the check if a
 // restart is already in progress.
+// ensureFresh restarts a [StaleProcess] that reports a changed configuration,
+// so that no task runs with the old one.
+func (s *processSupervisor) ensureFresh(ctx context.Context) error {
+	process, ok := s.process.(StaleProcess)
+	if !ok {
+		return nil
+	}
+
+	// Read before the check: a restart that lands after it replaced the
+	// process this check found stale.
+	generation := s.restartsCounter.Load()
+
+	if s.isRestarting.Load() || !process.Stale(s.logger) {
+		return nil
+	}
+
+	// Several tasks may find the process stale at once, each holding a slot
+	// that the restart has to drain. One restarts the process. The others
+	// hand their slot back and queue again, as [processSupervisor.Run] does
+	// on this error.
+	if !s.restartMutex.TryLock() {
+		return ErrProcessAlreadyRestarting
+	}
+	defer s.restartMutex.Unlock()
+
+	if s.restartsCounter.Load() != generation {
+		return nil
+	}
+
+	s.logger.DebugContext(context.Background(), "process is stale, restarting before task...")
+
+	if err := s.doRestartLocked(ctx, restartReasonStale); err != nil {
+		return fmt.Errorf("process restart before task: %w", err)
+	}
+
+	return nil
+}
+
 func (s *processSupervisor) ensureHealthy(ctx context.Context) error {
 	// Read before the probe: a restart that lands after it replaced the
 	// process this probe found unhealthy (see [processSupervisor.doRestart]).
@@ -741,7 +799,7 @@ func (s *processSupervisor) doRestartLocked(ctx context.Context, reason string) 
 	// Publish the kind before raising the flag. [processSupervisor.Healthy]
 	// reads restartPlanned only after it observes isRestarting, so this
 	// ordering keeps it from pairing a new restart with a stale kind.
-	s.restartPlanned.Store(reason == restartReasonMaxRequests)
+	s.restartPlanned.Store(reason == restartReasonMaxRequests || reason == restartReasonStale)
 	s.isRestarting.Store(true)
 	defer s.isRestarting.Store(false)
 
