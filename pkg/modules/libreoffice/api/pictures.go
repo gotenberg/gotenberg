@@ -18,8 +18,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // LibreOffice decodes every picture of the pages it exports at its full size,
@@ -39,14 +42,32 @@ var pictureFolders = []string{"word/media/", "ppt/media/", "xl/media/", "Picture
 // MB once decoded: a larger one stays as it is.
 const maxPicturePixels = 100_000_000
 
+// pictureDecodes lets one picture at a time into the memory of the process,
+// whatever the number of requests: a few KB of a flat color decode to
+// [maxPicturePixels], and the guards on memory watch LibreOffice, not
+// Gotenberg itself.
+var pictureDecodes = semaphore.NewWeighted(1)
+
+// largeDecode is the memory a picture takes past which [downscaleEntry] hands
+// it back to the system before the next picture, rather than when the garbage
+// collector sees fit.
+const largeDecode = 64 << 20
+
+// errPictureMemory reports a picture that takes more memory than the container
+// can spare.
+var errPictureMemory = errors.New("not enough memory left to decode it")
+
 // downscalePictures writes to dst a copy of the zip package at src whose JPEG
 // and PNG pictures are at most edge pixels on their longest side, and reports
 // whether it wrote one. It writes none when src is not a zip package or none
 // of its pictures is larger. A picture it cannot read, a CMYK JPEG, whose
 // colors Go converts without color management, or one of more than
-// [maxPicturePixels] stays as it is. Every other entry is copied as it is, in
-// its order, so that ODF's mimetype stays first and uncompressed.
-func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string, edge int) (bool, error) {
+// [maxPicturePixels] stays as it is, and so does one that takes more than half
+// of room, the memory the container has left, when room knows it: the memory
+// guard of the container kills LibreOffice only while it holds the larger
+// half. Every other entry is copied as it is, in its order, so that ODF's
+// mimetype stays first and uncompressed.
+func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string, edge int, room func() (uint64, bool)) (bool, error) {
 	if edge < 1 {
 		return false, nil
 	}
@@ -77,7 +98,7 @@ func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string
 	}
 
 	written, err := writePictures(ctx, logger, r.File, larger, out, func(f *zip.File) ([]byte, error) {
-		return downscaleEntry(f, edge)
+		return downscaleEntry(ctx, f, edge, room)
 	})
 	closeErr := out.Close()
 	if err == nil && closeErr != nil {
@@ -262,8 +283,52 @@ func writeStored(w *zip.Writer, f *zip.File, content []byte) error {
 }
 
 // downscaleEntry reads the picture f and returns it downscaled to edge pixels
-// on its longest side, in its own format.
-func downscaleEntry(f *zip.File, edge int) ([]byte, error) {
+// on its longest side, in its own format. It waits for its turn, see
+// [pictureDecodes], and fails with [errPictureMemory] when the picture takes
+// more than half of room.
+func downscaleEntry(ctx context.Context, f *zip.File, edge int, room func() (uint64, bool)) ([]byte, error) {
+	err := pictureDecodes.Acquire(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer pictureDecodes.Release(1)
+
+	fits := func(need uint64) bool {
+		left, limited := room()
+		return !limited || need <= left/2
+	}
+
+	// The header bounds the pixels, not the bytes: an encoded picture is
+	// smaller than its pixels, unless crafted.
+	if f.UncompressedSize64 > 4*maxPicturePixels {
+		return nil, errors.New("larger than its pixels")
+	}
+	if !fits(f.UncompressedSize64) {
+		return nil, errPictureMemory
+	}
+
+	original, err := entryContent(f)
+	if err != nil {
+		return nil, err
+	}
+
+	need, err := decodeMemory(original, edge)
+	if err != nil {
+		return nil, err
+	}
+	if need > largeDecode {
+		defer debug.FreeOSMemory()
+	}
+	if !fits(need) {
+		return nil, errPictureMemory
+	}
+
+	return downscalePicture(original, edge)
+}
+
+// entryContent returns the content of f, which holds as many bytes as its header
+// tells or fails.
+func entryContent(f *zip.File) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
@@ -272,17 +337,90 @@ func downscaleEntry(f *zip.File, edge int) ([]byte, error) {
 		_ = rc.Close()
 	}()
 
-	// The header bounds the pixels, not the bytes: an encoded picture is
-	// smaller than its pixels, unless crafted.
-	original, err := io.ReadAll(io.LimitReader(rc, 4*maxPicturePixels+1))
+	content := make([]byte, f.UncompressedSize64)
+	_, err = io.ReadFull(rc, content)
 	if err != nil {
 		return nil, err
 	}
-	if len(original) > 4*maxPicturePixels {
-		return nil, errors.New("larger than its pixels")
+
+	// The end of the entry is where its checksum is verified.
+	_, err = io.ReadFull(rc, make([]byte, 1))
+	if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("read past the size of the entry: %w", errors.Join(err, zip.ErrFormat))
 	}
 
-	return downscalePicture(original, edge)
+	return content, nil
+}
+
+// decodeMemory returns the most memory [downscalePicture] holds at once for
+// the picture original: its bytes, its pixels as Go's decoders keep them, and
+// the downscaled picture, both as pixels and encoded.
+func decodeMemory(original []byte, edge int) (uint64, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(original))
+	if err != nil {
+		return 0, err
+	}
+	if cfg.Width < 1 || cfg.Height < 1 {
+		return 0, errors.New("no pixels")
+	}
+
+	perPixel := 4
+	switch model := cfg.ColorModel.(type) {
+	case color.Palette:
+		perPixel = 1
+	default:
+		switch model {
+		case color.GrayModel:
+			perPixel = 1
+		case color.Gray16Model:
+			perPixel = 2
+		case color.YCbCrModel:
+			perPixel = 3
+		case color.RGBA64Model, color.NRGBA64Model:
+			perPixel = 8
+		}
+	}
+
+	switch {
+	case format == "jpeg":
+		channels := 3
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			channels = 1
+		case color.RGBAModel:
+			// The decoder converts its three channels to RGBA.
+			perPixel += channels
+		}
+		if !isBaselineJpeg(original) {
+			// A progressive JPEG keeps a 32-bit coefficient per sample until
+			// its last scan.
+			perPixel += 4 * channels
+		}
+	case len(original) > 28 && original[28] != 0:
+		// The passes of an interlaced PNG hold its pixels once more.
+		perPixel *= 2
+	}
+
+	w2, h2 := targetSize(cfg.Width, cfg.Height, edge)
+
+	// #nosec: G115 -- every factor is positive.
+	return uint64(len(original)) + uint64(perPixel)*uint64(cfg.Width)*uint64(cfg.Height) + 3*4*uint64(w2)*uint64(h2), nil
+}
+
+// isBaselineJpeg reports whether the JPEG data is surely a sequential one. It
+// reports false past a marker that [jpegSegments] and Go's decoder may read
+// differently: a fill byte, or a marker without a segment.
+func isBaselineJpeg(data []byte) bool {
+	for marker := range jpegSegments(data) {
+		switch {
+		case marker == 0xc0, marker == 0xc1:
+			return true
+		case marker == 0xc2, marker <= 0x01, marker == 0xff, marker >= 0xd0 && marker <= 0xd8:
+			return false
+		}
+	}
+
+	return false
 }
 
 // downscalePicture returns the JPEG or PNG picture original downscaled to edge
@@ -301,13 +439,18 @@ func downscalePicture(original []byte, edge int) ([]byte, error) {
 
 	var small image.Image
 	if gray, ok := img.(*image.Gray); ok {
-		small = &image.Gray{Pix: shrink(gray.Pix, gray.Stride, w, h, 1, w2, h2), Stride: w2, Rect: image.Rect(0, 0, w2, h2)}
+		row := func(y int) []byte { return gray.Pix[y*gray.Stride : y*gray.Stride+w] }
+		small = &image.Gray{Pix: shrink(row, w, h, 1, w2, h2), Stride: w2, Rect: image.Rect(0, 0, w2, h2)}
 	} else {
 		// RGBA is premultiplied: averaging it weighs each color by its
-		// opacity, as compositing does.
-		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
-		small = &image.RGBA{Pix: shrink(rgba.Pix, rgba.Stride, w, h, 4, w2, h2), Stride: 4 * w2, Rect: image.Rect(0, 0, w2, h2)}
+		// opacity, as compositing does. One row at a time: the whole picture
+		// would take as much memory again.
+		rgba := image.NewRGBA(image.Rect(0, 0, w, 1))
+		row := func(y int) []byte {
+			draw.Draw(rgba, rgba.Bounds(), img, image.Pt(bounds.Min.X, bounds.Min.Y+y), draw.Src)
+			return rgba.Pix
+		}
+		small = &image.RGBA{Pix: shrink(row, w, h, 4, w2, h2), Stride: 4 * w2, Rect: image.Rect(0, 0, w2, h2)}
 	}
 
 	var buf bytes.Buffer
@@ -338,13 +481,13 @@ func targetSize(w, h, edge int) (int, int) {
 	return max(1, (w*edge+h/2)/h), edge
 }
 
-// shrink averages pix, h rows of w pixels of c 8-bit channels, stride bytes
-// apart, down to w2 x h2 pixels: each target pixel is the mean of the source
+// shrink averages h rows of w pixels of c 8-bit channels, which source returns
+// by their number, down to w2 x h2 pixels: each target pixel is the mean of the source
 // area it covers, every source pixel weighted by the share of it that the
 // target pixel covers. In units of 1/w2 of a source pixel across and 1/h2
 // down, a target pixel covers w x h units and a source pixel w2 x h2, so every
-// weight is a whole number. It reads one source row at a time.
-func shrink(pix []byte, stride, w, h, c, w2, h2 int) []byte {
+// weight is a whole number. It reads each source row once, in order.
+func shrink(source func(y int) []byte, w, h, c, w2, h2 int) []byte {
 	out := make([]byte, w2*h2*c)
 	row := make([]uint64, w2*c)
 	acc := make([]uint64, w2*c)
@@ -353,7 +496,7 @@ func shrink(pix []byte, stride, w, h, c, w2, h2 int) []byte {
 
 	y2 := 0
 	for y := range h {
-		shrinkRow(pix[y*stride:y*stride+w*c], w, c, w2, row)
+		shrinkRow(source(y), w, c, w2, row)
 
 		// Source row y spans [y*h2, (y+1)*h2), target row y2 [y2*h, (y2+1)*h).
 		lo, hi := y*h2, (y+1)*h2

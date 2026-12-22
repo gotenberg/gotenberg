@@ -856,8 +856,8 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 // parts returns the PageRanges value of each export when options.PagesPerExport
 // splits the document, or nil when one export converts it: its pictures fit
 // [Api.memoryBudget], it has no more pages than a part, LibreOffice does not
-// tell its page count, as for a spreadsheet, or options.PageRanges is a value
-// LibreOffice reads only in part. Each part holds the pages options.PageRanges
+// tell its page count, as for a spreadsheet, or [selectedPages] does not list
+// the pages of options.PageRanges. Each part holds the pages options.PageRanges
 // selects, in its order, but the hidden slides the export leaves out: a part
 // of hidden slides only fails.
 //
@@ -1063,6 +1063,13 @@ func (a *Api) memoryBudget() (uint64, bool) {
 		return a.args.maxMemory, true
 	}
 
+	return containerRoom()
+}
+
+// containerRoom returns the memory the container has left before its memory
+// guard kills LibreOffice. It reports false when the container has no known
+// limit.
+func containerRoom() (uint64, bool) {
 	limit, ok := gotenberg.ContainerMemoryLimit()
 	if !ok {
 		return 0, false
@@ -1155,7 +1162,7 @@ func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string,
 		return inputPath
 	}
 
-	written, err := downscalePictures(ctx, logger, inputPath, dst, edge)
+	written, err := downscalePictures(ctx, logger, inputPath, dst, edge, containerRoom)
 	if err != nil {
 		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
 		return inputPath

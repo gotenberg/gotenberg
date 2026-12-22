@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
@@ -161,7 +164,7 @@ func TestDownscalePictures(t *testing.T) {
 	})
 	dst := filepath.Join(t.TempDir(), "document.odp")
 
-	written, err := downscalePictures(context.Background(), logger, src, dst, 100)
+	written, err := downscalePictures(context.Background(), logger, src, dst, 100, noLimit)
 	if err != nil || !written {
 		t.Fatalf("downscalePictures = %t, %v, want true, nil", written, err)
 	}
@@ -288,7 +291,7 @@ func TestDownscalePictures_NothingToWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "out")
 
-			written, err := downscalePictures(context.Background(), logger, tc.src(t), dst, 10)
+			written, err := downscalePictures(context.Background(), logger, tc.src(t), dst, 10, noLimit)
 			if err != nil || written {
 				t.Fatalf("downscalePictures = %t, %v, want false, nil", written, err)
 			}
@@ -313,7 +316,7 @@ func TestShrink(t *testing.T) {
 		{name: "same size", pix: []byte{1, 2, 3, 4}, w: 2, h: 2, w2: 2, h2: 2, want: []byte{1, 2, 3, 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := shrink(tc.pix, tc.w, tc.w, tc.h, 1, tc.w2, tc.h2)
+			got := shrink(func(y int) []byte { return tc.pix[y*tc.w : (y+1)*tc.w] }, tc.w, tc.h, 1, tc.w2, tc.h2)
 			if !bytes.Equal(got, tc.want) {
 				t.Errorf("shrink = %v, want %v", got, tc.want)
 			}
@@ -552,5 +555,175 @@ func TestPlaceholderPictures_None(t *testing.T) {
 	}
 	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a copy was written: %v", err)
+	}
+}
+
+// noLimit is the memory left in a container without a limit.
+func noLimit() (uint64, bool) { return 0, false }
+
+// A picture that takes more than half of the memory the container has left
+// stays as it is, and the others are downscaled.
+func TestDownscalePictures_MemoryLeft(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	large := testPng(t, 1000, 1000)
+	src := testPackage(t, []testEntry{
+		{name: "word/media/large.png", method: zip.Store, content: large},
+		{name: "word/media/small.png", method: zip.Store, content: testPng(t, 200, 200)},
+	})
+	need, err := decodeMemory(large, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		left uint64
+		want int
+	}{
+		{name: "enough for both", left: 2 * need, want: 100},
+		{name: "one byte short for the large one", left: 2*need - 2, want: 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "out.docx")
+			written, err := downscalePictures(context.Background(), logger, src, dst, 100, func() (uint64, bool) { return tc.left, true })
+			if err != nil || !written {
+				t.Fatalf("downscalePictures = %t, %v, want true, nil", written, err)
+			}
+
+			r, err := zip.OpenReader(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			for i, want := range []int{tc.want, 100} {
+				if cfg, ok := pictureConfig(r.File[i]); !ok || cfg.Width != want {
+					t.Errorf("%s is %d pixels wide, want %d", r.File[i].Name, cfg.Width, want)
+				}
+			}
+		})
+	}
+}
+
+// One picture decodes at a time: another request waits, until its deadline.
+func TestDownscaleEntry_WaitsForItsTurn(t *testing.T) {
+	if err := pictureDecodes.Acquire(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	defer pictureDecodes.Release(1)
+
+	r, err := zip.OpenReader(testPackage(t, []testEntry{{name: "word/media/a.png", content: testPng(t, 200, 200)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := downscaleEntry(ctx, r.File[0], 100, noLimit); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("downscaleEntry = %v, want the deadline", err)
+	}
+}
+
+func TestDecodeMemory(t *testing.T) {
+	encode := func(img image.Image) []byte {
+		var b bytes.Buffer
+		if err := png.Encode(&b, img); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	frame := image.Rect(0, 0, 1000, 500)
+	interlaced := encode(image.NewNRGBA(frame))
+	interlaced[28] = 1
+	binary.BigEndian.PutUint32(interlaced[29:], crc32.ChecksumIEEE(interlaced[12:29]))
+	baseline := testJpeg(t, 1000, 500)
+	progressive := bytes.Replace(baseline, []byte{0xff, 0xc0}, []byte{0xff, 0xc2}, 1)
+	// A fill byte before a marker is legal, and Go's decoder skips it.
+	filled := append([]byte{0xff, 0xd8, 0xff}, baseline[2:]...)
+
+	for _, tc := range []struct {
+		name     string
+		original []byte
+		perPixel int
+	}{
+		{name: "gray", original: encode(image.NewGray(frame)), perPixel: 1},
+		{name: "palette", original: encode(image.NewPaletted(frame, color.Palette{color.Black, color.White})), perPixel: 1},
+		{name: "8 bits", original: encode(image.NewRGBA(frame)), perPixel: 4},
+		{name: "16 bits", original: encode(image.NewRGBA64(frame)), perPixel: 8},
+		{name: "interlaced", original: interlaced, perPixel: 8},
+		{name: "baseline JPEG", original: baseline, perPixel: 3},
+		{name: "progressive JPEG", original: progressive, perPixel: 15},
+		{name: "JPEG with a fill byte", original: filled, perPixel: 15},
+	} {
+		got, err := decodeMemory(tc.original, 100)
+		if want := uint64(len(tc.original) + tc.perPixel*1000*500 + 12*100*50); err != nil || got != want {
+			t.Errorf("%s: decodeMemory = %d, %v, want %d", tc.name, got, err, want)
+		}
+	}
+}
+
+// Converting a picture row by row gives the pixels of the whole conversion,
+// chroma subsampling and transparency included.
+func TestDownscalePicture_RowByRow(t *testing.T) {
+	frame := image.Rect(0, 0, 97, 61)
+	subsampled := image.NewYCbCr(frame, image.YCbCrSubsampleRatio420)
+	for i := range subsampled.Y {
+		subsampled.Y[i] = byte(i * 7)
+	}
+	for i := range subsampled.Cb {
+		subsampled.Cb[i], subsampled.Cr[i] = byte(i*5), byte(i*11)
+	}
+	transparent := image.NewNRGBA(frame)
+	for i := range transparent.Pix {
+		transparent.Pix[i] = byte(i * 13)
+	}
+
+	var asJpeg, asPng bytes.Buffer
+	if err := jpeg.Encode(&asJpeg, subsampled, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&asPng, transparent); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, original := range map[string][]byte{"jpeg": asJpeg.Bytes(), "png": asPng.Bytes()} {
+		img, _, err := image.Decode(bytes.NewReader(original))
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole := image.NewRGBA(frame)
+		draw.Draw(whole, frame, img, image.Point{}, draw.Src)
+		w2, h2 := targetSize(97, 61, 20)
+		pix := shrink(func(y int) []byte { return whole.Pix[y*whole.Stride : (y+1)*whole.Stride] }, 97, 61, 4, w2, h2)
+		want := &image.RGBA{Pix: pix, Stride: 4 * w2, Rect: image.Rect(0, 0, w2, h2)}
+
+		encoded, err := downscalePicture(original, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := image.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expected bytes.Buffer
+		if name == "jpeg" {
+			err = jpeg.Encode(&expected, want, &jpeg.Options{Quality: 90})
+		} else {
+			err = png.Encode(&expected, want)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		reference, _, err := image.Decode(&expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range h2 {
+			for x := range w2 {
+				if got.At(x, y) != reference.At(x, y) {
+					t.Fatalf("%s: pixel %d,%d is %v, want %v", name, x, y, got.At(x, y), reference.At(x, y))
+				}
+			}
+		}
 	}
 }
