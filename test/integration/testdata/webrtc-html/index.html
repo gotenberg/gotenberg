@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>WebRTC</title>
+  </head>
+  <body>
+    <h1>WebRTC</h1>
+    <script>
+      // A candidate names a UDP port Chromium opened to reach the peer. The
+      // gathering ends with an event that has no candidate.
+      const peer = new RTCPeerConnection({
+        iceServers: [{ urls: "stun:127.0.0.1:9999" }],
+      });
+      peer.createDataChannel("canary");
+      peer.onicecandidate = (event) => {
+        window.gathered = true;
+        if (event.candidate) {
+          throw new Error("WebRTC opened a UDP port");
+        }
+      };
+      peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+    </script>
+  </body>
+</html>

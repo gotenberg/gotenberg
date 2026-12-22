@@ -744,6 +744,19 @@ Feature: /forms/chromium/convert/html
     Then the Gotenberg container should log the following entries:
       | CONNECT blocked for '127.0.0.1:9999' |
 
+  # WebRTC sends UDP packets, which no proxy sees. The page throws as soon as
+  # Chromium opens a UDP port for a peer, and waits for the end of the
+  # gathering: a silent page did run.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (WebRTC opens no UDP port)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                   | testdata/webrtc-html/index.html | file  |
+      | waitForExpression       | window.gathered === true        | field |
+      | failOnConsoleExceptions | true                            | field |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+
   # Host-resolver rules used to turn the pinning proxy off, and with it the
   # only layer that refuses a WebSocket handshake: even an unrelated rule left
   # the private-IP policy logging the handshake without blocking it. The

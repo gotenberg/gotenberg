@@ -495,6 +495,11 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		"disable-features": chromiumDisableFeatures,
 		// See https://github.com/gotenberg/gotenberg/issues/1706.
 		"gaia-url": chromiumGaiaUrl,
+		// WebRTC sends UDP packets to any address a page names, and no proxy
+		// sees them: neither the pinning proxy nor the operator's could apply
+		// its rules. Chromium then sends none, and connects to a TURN server
+		// over TCP, through the proxy.
+		"webrtc-ip-handling-policy": "disable_non_proxied_udp",
 		// DevTools over file descriptors 3 and 4, and no port: see
 		// [devToolsPipe].
 		"remote-debugging-pipe": true,

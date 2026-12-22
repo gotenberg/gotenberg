@@ -401,11 +401,12 @@ func TestDevToolsPipe_initialPageEndsWithChromium(t *testing.T) {
 	}
 }
 
-// TestChromiumSwitches pins the DevTools transport: a pipe, never a port.
+// TestChromiumSwitches pins the DevTools transport, a pipe and never a port, and
+// the policy that keeps WebRTC behind the proxy.
 func TestChromiumSwitches(t *testing.T) {
 	args := chromiumSwitches(browserArguments{}, "/tmp/profile", "http://127.0.0.1:1234")
 
-	for _, expect := range []string{"--remote-debugging-pipe", "--headless", "--no-sandbox", "--user-data-dir=/tmp/profile", "--proxy-server=http://127.0.0.1:1234", "--disable-features=" + chromiumDisableFeatures} {
+	for _, expect := range []string{"--remote-debugging-pipe", "--headless", "--no-sandbox", "--user-data-dir=/tmp/profile", "--proxy-server=http://127.0.0.1:1234", "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-features=" + chromiumDisableFeatures} {
 		if !strings.Contains(strings.Join(args, " "), expect) {
 			t.Errorf("expected %q in %v", expect, args)
 		}
