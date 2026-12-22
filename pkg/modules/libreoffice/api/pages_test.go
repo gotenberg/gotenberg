@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -83,5 +84,32 @@ func TestPageRange(t *testing.T) {
 		if len(tt.pages) > 0 && (!ok || !slices.Equal(back, tt.pages)) {
 			t.Errorf("selectedPages(%q) = %v, %v, want %v back", got, back, ok, tt.pages)
 		}
+	}
+}
+
+// Repeated ranges select no more pages than [maxSelectedPages], or than the
+// document has, and a refused value costs no more memory than its bound.
+func TestSelectedPages_Bound(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		expr   string
+		count  int
+		want   int
+		wantOk bool
+	}{
+		{name: "at the bound", expr: strings.Repeat("1-2000,", 50), count: 2000, want: maxSelectedPages, wantOk: true},
+		{name: "one page past the bound", expr: strings.Repeat("1-2000,", 50) + "1", count: 2000},
+		{name: "far past the bound", expr: strings.Repeat("1-2000,", 500_000), count: 2000},
+		{name: "single pages", expr: strings.Repeat("1,", 1_000_000), count: 1},
+		{name: "one part of many numbers", expr: strings.Repeat("9-", 1_000_000), count: 1},
+		{name: "a longer document once", expr: "", count: 3 * maxSelectedPages, want: 3 * maxSelectedPages, wantOk: true},
+		{name: "a longer document twice", expr: "1-,1-", count: 3 * maxSelectedPages},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := selectedPages(tc.expr, tc.count)
+			if ok != tc.wantOk || len(got) != tc.want {
+				t.Errorf("selectedPages = %d pages, %v, want %d, %v", len(got), ok, tc.want, tc.wantOk)
+			}
+		})
 	}
 }

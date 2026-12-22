@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// maxSelectedPages bounds the pages [selectedPages] lists for a document of
+// fewer pages. Nothing but repeated ranges selects more pages than a document
+// has: "1-2000," is 7 bytes of a form field and 2000 pages. A list this long
+// takes under 1 MB, and no document is exported as many times.
+const maxSelectedPages = 100_000
+
 // selectedPages lists, in the order LibreOffice's PDF export renders them, the
 // 1-based pages that the PageRange value expr selects in a document of count
 // pages. An empty expr selects every page, as the export does.
@@ -15,7 +21,8 @@ import (
 // of a range outside the document are dropped. ok is false when expr holds a
 // character other than a digit, '-', ',', ';' or a space, or a number beyond
 // int32: LibreOffice then keeps only the ranges before the error, which this
-// port does not promise to match.
+// port does not promise to match. It is false too when expr selects more than
+// count and [maxSelectedPages] pages.
 func selectedPages(expr string, count int) (pages []int, ok bool) {
 	if expr == "" {
 		expr = "1-" + strconv.Itoa(count)
@@ -23,12 +30,12 @@ func selectedPages(expr string, count int) (pages []int, ok bool) {
 
 	// The export numbers pages from 0 and turns each number of expr into its
 	// index by an offset of -1.
-	enum := rangeEnumerator{minimum: 0, maximum: count - 1}
+	enum := rangeEnumerator{minimum: 0, maximum: count - 1, room: max(count, maxSelectedPages)}
 	if enum.minimum > enum.maximum {
 		return nil, true
 	}
 
-	if !enum.parse(expr) {
+	if !enum.parse(expr) || enum.room < 0 {
 		return nil, false
 	}
 
@@ -91,6 +98,19 @@ type pageSpan struct {
 type rangeEnumerator struct {
 	minimum, maximum int
 	ranges           []pageSpan
+
+	// room is how many more pages the ranges may select, negative once they
+	// select too many.
+	room int
+}
+
+// add keeps the range from first to last, both in the document, unless the
+// ranges then select too many pages.
+func (e *rangeEnumerator) add(first, last int) {
+	e.room -= max(first-last, last-first) + 1
+	if e.room >= 0 {
+		e.ranges = append(e.ranges, pageSpan{first, last})
+	}
 }
 
 func (e *rangeEnumerator) valid(i int) bool {
@@ -103,9 +123,9 @@ func (e *rangeEnumerator) insert(first, last int, sequence bool) {
 	if !sequence {
 		switch {
 		case e.valid(first):
-			e.ranges = append(e.ranges, pageSpan{first, first})
+			e.add(first, first)
 		case e.valid(last):
-			e.ranges = append(e.ranges, pageSpan{last, last})
+			e.add(last, last)
 		}
 
 		return
@@ -119,7 +139,7 @@ func (e *rangeEnumerator) insert(first, last int, sequence bool) {
 	last = min(max(last, e.minimum), e.maximum)
 
 	if e.valid(first) && e.valid(last) {
-		e.ranges = append(e.ranges, pageSpan{first, last})
+		e.add(first, last)
 	}
 }
 
@@ -149,7 +169,9 @@ func (e *rangeEnumerator) insertJoined(numbers []int) {
 }
 
 // parse reads expr as setRange does and reports whether it holds only the
-// characters setRange accepts and numbers that fit an int32.
+// characters setRange accepts and numbers that fit an int32. It stops, and
+// reports false, as soon as the ranges select too many pages or a part joins
+// too many numbers.
 func (e *rangeEnumerator) parse(expr string) bool {
 	var numbers []int
 	sequence := false
@@ -163,6 +185,10 @@ func (e *rangeEnumerator) parse(expr string) bool {
 		if i > start {
 			n, err := strconv.ParseInt(expr[start:i], 10, 32)
 			if err != nil {
+				return false
+			}
+
+			if len(numbers) > maxSelectedPages {
 				return false
 			}
 
@@ -188,6 +214,10 @@ func (e *rangeEnumerator) parse(expr string) bool {
 			}
 
 			e.insertJoined(numbers)
+			if e.room < 0 {
+				return false
+			}
+
 			numbers = nil
 			sequence = false
 		case ' ':
