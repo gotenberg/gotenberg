@@ -1678,7 +1678,20 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
 
-  # Control for the scenario above: once macros run, a document may send
+  # The client names the file: LibreOffice reads the DOCX by its content, so the
+  # proxy does not take its extension for a page's.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary in the embedded HTML of a DOCX named .html never leaves)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom              | [{"url":"{helper}/canary-altchunk/altchunk.html"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the helper server should NOT have received a canary request
+
+  # Control for the scenarios above: once macros run, a document may send
   # requests, and LibreOffice requests what the embedded HTML links. Without
   # it, a canary that stays silent could mean LibreOffice never tried.
   @libreoffice-ssrf

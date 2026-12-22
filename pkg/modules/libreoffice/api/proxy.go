@@ -1,8 +1,11 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -122,6 +125,9 @@ func (p *libreOfficeProxy) refuse(string) error {
 // mayRequest reports whether converting inputPath may send requests: the
 // style sheets an HTML document links, and what a document's macros open
 // when enableMacros. LibreOffice has nothing else to request.
+//
+// The client chooses the extension, and LibreOffice reads a DOCX by its
+// content whatever its name: a zip package is no HTML document.
 func mayRequest(inputPath string, enableMacros bool) bool {
 	if enableMacros {
 		return true
@@ -129,10 +135,37 @@ func mayRequest(inputPath string, enableMacros bool) bool {
 
 	switch strings.ToLower(filepath.Ext(inputPath)) {
 	case ".htm", ".html", ".xhtml":
-		return true
+		return !isZipPackage(inputPath)
 	default:
 		return false
 	}
+}
+
+// isZipPackage reports whether the file at path is a zip package, as OOXML and
+// ODF documents are, or may be one: it starts as a zip package does, it holds
+// the directory that ends one, or it cannot be read.
+func isZipPackage(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+
+	signature := make([]byte, 2)
+	_, err = io.ReadFull(f, signature)
+	if err == nil && bytes.Equal(signature, []byte("PK")) {
+		return true
+	}
+
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	_ = r.Close()
+
+	return true
 }
 
 // logRefusal records a request to rawURL the filters refused, with the

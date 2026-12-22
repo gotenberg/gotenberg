@@ -1,7 +1,9 @@
 package api
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -583,20 +585,45 @@ func TestLibreOfficeProxy_RefusesTheTunnelsOfADocumentThatSendsNone(t *testing.T
 }
 
 func TestMayRequest(t *testing.T) {
+	const page = "<html><body>PK</body></html>"
+
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	if _, err := w.Create("word/document.xml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pkg := b.String()
+
 	for _, tc := range []struct {
-		inputPath    string
+		name         string
+		content      string
 		enableMacros bool
 		expect       bool
 	}{
-		{inputPath: "/tmp/foo/page.html", expect: true},
-		{inputPath: "/tmp/foo/page.HTM", expect: true},
-		{inputPath: "/tmp/foo/page.xhtml", expect: true},
-		{inputPath: "/tmp/foo/document.docx", expect: false},
-		{inputPath: "/tmp/foo/document.odt", expect: false},
-		{inputPath: "/tmp/foo/document.docx", enableMacros: true, expect: true},
+		{name: "page.html", content: page, expect: true},
+		{name: "page.HTM", content: page, expect: true},
+		{name: "page.xhtml", content: page, expect: true},
+		{name: "empty.html", expect: true},
+		{name: "document.docx", content: pkg, expect: false},
+		{name: "document.odt", content: pkg, expect: false},
+		{name: "renamed.html", content: pkg, expect: false},
+		{name: "renamed.XHTML", content: pkg, expect: false},
+		{name: "damaged.html", content: pkg[:20], expect: false},
+		{name: "prefixed.html", content: page + pkg, expect: false},
+		{name: "document.docx", content: pkg, enableMacros: true, expect: true},
 	} {
-		if got := mayRequest(tc.inputPath, tc.enableMacros); got != tc.expect {
-			t.Errorf("mayRequest(%q, %t) = %t, want %t", tc.inputPath, tc.enableMacros, got, tc.expect)
+		path := filepath.Join(t.TempDir(), tc.name)
+		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
 		}
+		if got := mayRequest(path, tc.enableMacros); got != tc.expect {
+			t.Errorf("mayRequest(%q, %t) = %t, want %t", tc.name, tc.enableMacros, got, tc.expect)
+		}
+	}
+	if mayRequest(filepath.Join(t.TempDir(), "missing.html"), false) {
+		t.Error("mayRequest of a missing file = true, want false")
 	}
 }
