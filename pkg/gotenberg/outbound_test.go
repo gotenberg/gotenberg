@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1052,5 +1056,65 @@ func TestRefuseOutbound(t *testing.T) {
 	}
 	if got := FilterRule(fmt.Errorf("wrapped: %w", err)); got != "document-type" {
 		t.Fatalf("FilterRule of a wrapped refusal = %q, want %q", got, "document-type")
+	}
+}
+
+type closingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestOutboundPolicy_NewHttpClientClosesARefusedBody(t *testing.T) {
+	policy := OutboundPolicy{DenyPrivateIPs: true}
+	body := &closingBody{Reader: strings.NewReader("data")}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://127.0.0.1/", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := policy.NewHttpClient(time.Second).Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrFiltered) {
+		t.Fatalf("expected ErrFiltered, got %v", err)
+	}
+	if !body.closed {
+		t.Error("expected the body to be closed")
+	}
+}
+
+// TestNewOutboundPolicy_ReusesConnections checks that the clients of one
+// policy share their connections, whatever their timeouts.
+func TestNewOutboundPolicy_ReusesConnections(t *testing.T) {
+	var connections atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	policy, err := NewOutboundPolicy(outboundTestFlags(t, true), "foo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		resp, err := policy.NewHttpClient(time.Duration(i+1) * time.Second).Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	if got := connections.Load(); got != 1 {
+		t.Errorf("20 requests in a row opened %d connections, want 1", got)
 	}
 }

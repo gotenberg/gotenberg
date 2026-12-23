@@ -3,6 +3,7 @@ package gotenberg
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -61,6 +62,11 @@ type OutboundPolicy struct {
 	// AllowList and DenyList ran, so that the address rules and the returned
 	// [OutboundDecision] concern the address the request connects to.
 	HostMapping HostMapping
+
+	// transport carries the requests of every client of the policy, so that
+	// they share their connections. [NewOutboundPolicy] builds it last: a
+	// change to the policy after that does not reach it.
+	transport http.RoundTripper
 }
 
 // AddOutboundFlags adds the outbound flags that every module shares to fs.
@@ -162,6 +168,8 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 			return OutboundPolicy{}, fmt.Errorf("%s is set: %w", FlagAndEnvVar(name), err)
 		}
 	}
+
+	policy.transport = policy.newTransport()
 
 	return policy, nil
 }

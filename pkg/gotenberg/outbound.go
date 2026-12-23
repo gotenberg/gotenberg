@@ -813,6 +813,11 @@ func (rt *outboundRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 
 	decision, err := rt.policy.Decide(req.Context(), req.URL.String(), deadline)
 	if err != nil {
+		// An [http.RoundTripper] closes the body, on errors too.
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+
 		return nil, err
 	}
 
@@ -845,6 +850,10 @@ func (rt *outboundRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 // carries, since the proxy owns DNS and egress there; a hop the proxy declines,
 // such as a NO_PROXY host, is dialed directly and stays pinned. The validation
 // runs either way. See https://github.com/gotenberg/gotenberg/issues/1592.
+//
+// The clients of a policy that [NewOutboundPolicy] made share their
+// connections. A connection kept for a next request goes to an address the
+// policy let through, and the policy judges that request's URL again.
 func (p *OutboundPolicy) NewHttpClient(timeout time.Duration) *http.Client {
 	// A negative timeout means the caller's budget is already spent, which
 	// happens when it derives one from a deadline that has passed. [http.Client]
@@ -856,6 +865,16 @@ func (p *OutboundPolicy) NewHttpClient(timeout time.Duration) *http.Client {
 		timeout = time.Nanosecond
 	}
 
+	transport := p.transport
+	if transport == nil {
+		transport = p.newTransport()
+	}
+
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+// newTransport returns the transport of [OutboundPolicy.NewHttpClient].
+func (p *OutboundPolicy) newTransport() http.RoundTripper {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 
 	proxyFunc := p.proxyFunc()
@@ -882,13 +901,10 @@ func (p *OutboundPolicy) NewHttpClient(timeout time.Duration) *http.Client {
 		base.DialContext = secureDialContext
 	}
 
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &outboundRoundTripper{
-			base:      base,
-			policy:    *p,
-			proxyFunc: proxyFunc,
-		},
+	return &outboundRoundTripper{
+		base:      base,
+		policy:    *p,
+		proxyFunc: proxyFunc,
 	}
 }
 
