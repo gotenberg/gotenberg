@@ -148,7 +148,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the webhook request header "([^"]*)" should carry trace id "([^"]*)"$`, s.theWebhookRequestHeaderShouldCarryTraceID)
 	ctx.Then(`^the (response|webhook request|file request|server request) cookie "([^"]*)" should be "([^"]*)"$`, s.theCookieValueShouldBe)
 	ctx.Then(`^the (response|webhook request) body should match string:$`, s.theBodyShouldMatchString)
-	ctx.Then(`^the (response|webhook request) body should contain string:$`, s.theBodyShouldContainString)
+	ctx.Then(`^the (response|webhook request) body (should|should NOT) contain string:$`, s.theBodyShouldContainString)
 	ctx.Then(`^the (response|webhook request) body should contain the following line\(s\):$`, s.theBodyShouldContainTheFollowingLines)
 	ctx.Then(`^the (response|webhook request) body should match JSON:$`, s.theBodyShouldMatchJSON)
 	ctx.Then(`^the webhook event should match JSON:$`, s.theWebhookEventShouldMatchJSON)

@@ -2,9 +2,8 @@
 Feature: API disable
 
   # A disabled engine never starts, whatever its own variables say, and the
-  # health check neither waits for it nor lists it.
-  @chromium
-  @libreoffice
+  # health check neither waits for it nor lists it. The other one works: this
+  # needs an image with both.
   Scenario: Chromium Disabled
     Given I have a Gotenberg container with the following environment variable(s):
       | API_DISABLE            | chromium |
@@ -23,6 +22,10 @@ Feature: API disable
           }
         }
       }
+      """
+    Then the response body should NOT contain string:
+      """
+      chromium
       """
     When I make a "GET" request to Gotenberg at the "/debug" endpoint
     Then the response status code should be 200
@@ -56,6 +59,10 @@ Feature: API disable
       """
       { "status": "up" }
       """
+    Then the response body should NOT contain string:
+      """
+      details
+      """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |
     Then the response status code should be 404
@@ -63,12 +70,20 @@ Feature: API disable
       | files | testdata/page_1.pdf | file |
     Then the response status code should be 200
 
+  # Without downloadFrom, its form field is ignored.
+  @libreoffice
   Scenario: PDF Routes And downloadFrom Disabled
+    Given I have a static server
     Given I have a Gotenberg container with the following environment variable(s):
       | API_DISABLE | pdf, download-from |
     When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
       | files | testdata/page_1.pdf | file |
     Then the response status code should be 404
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/page_1.docx                  | file  |
+      | downloadFrom | [{"url":"{helper}/canary/file.docx"}] | field |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
 
   @libreoffice
   Scenario: Stages Disabled
@@ -104,6 +119,10 @@ Feature: API disable
     Then the response body should match JSON:
       """
       { "status": "up" }
+      """
+    Then the response body should NOT contain string:
+      """
+      details
       """
     Then the Gotenberg container should log the following entries:
       | --chromium-disable-routes (CHROMIUM_DISABLE_ROUTES) is deprecated |

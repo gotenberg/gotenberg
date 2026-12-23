@@ -391,7 +391,7 @@ func (s *scenario) theBodyShouldMatchString(kind string, expectedDoc *godog.DocS
 	return nil
 }
 
-func (s *scenario) theBodyShouldContainString(kind string, expectedDoc *godog.DocString) error {
+func (s *scenario) theBodyShouldContainString(kind, should string, expectedDoc *godog.DocString) error {
 	var actual string
 	if kind == "response" {
 		actual = s.resp.Body.String()
@@ -405,8 +405,8 @@ func (s *scenario) theBodyShouldContainString(kind string, expectedDoc *godog.Do
 
 	expected := strings.ReplaceAll(expectedDoc.Content, "{version}", GotenbergVersion)
 
-	if !strings.Contains(actual, expected) {
-		return fmt.Errorf("expected %q body to contain: %q, but actual is: %q", kind, expected, actual)
+	if strings.Contains(actual, expected) != (should == "should") {
+		return fmt.Errorf("%q body %s contain: %q, but actual is: %q", kind, should, expected, actual)
 	}
 	return nil
 }
