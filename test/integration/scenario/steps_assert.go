@@ -478,9 +478,10 @@ func (s *scenario) theWebhookEventShouldMatchJSON(ctx context.Context, expectedD
 		return errors.New("server not initialized")
 	}
 
-	// Poll briefly — the event fires right after the main webhook.
+	// The event of a failed conversion has no webhook request before it, which
+	// a scenario could wait for.
 	var body []byte
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(webhookWaitTimeout)
 	for {
 		body = s.server.getEventBody()
 		if body != nil {

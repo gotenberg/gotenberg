@@ -907,6 +907,60 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
 
+  # A page in an endless loop, and its iframe in another, close as soon as the
+  # request times out, and their filters hold until then.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Canary in a page stuck in an endless loop never leaves)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_TIMEOUT           | 5s                                     |
+      | LOG_LEVEL             | debug                                  |
+      | CHROMIUM_PROXY_SERVER | {helper}                               |
+      | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/canary-stuck-html/index.html | file |
+    Then the response status code should be 503
+    Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | the tab is slow to close, end its processes |
+    Then the Gotenberg container should NOT log the following entries:
+      | block the requests of a closing tab: context deadline exceeded |
+      | close tab:                                                     |
+
+  # A page that never stops sending requests cannot close. Chromium goes before
+  # the filters of the page do, and serves the next conversion. The webhook event
+  # tells when the page is gone: a client waiting that long may lose its
+  # connection.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Canary in a page that never stops sending never leaves)
+    Given I have a webhook server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_TIMEOUT           | 5s                                     |
+      | CHROMIUM_PROXY_SERVER | {helper}                               |
+      | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                        | testdata/canary-flood-html/index.html | file   |
+      | waitForExpression            | window.never === true                 | field  |
+      | Gotenberg-Webhook-Url        | {helper}/webhook                      | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/webhook/events               | header |
+    Then the response status code should be 204
+    Then the webhook event should match JSON:
+      """
+      {
+        "event": "webhook.error",
+        "correlationId": "ignore",
+        "timestamp": "ignore",
+        "error": {
+          "status": 503,
+          "message": "ignore"
+        }
+      }
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/page-1-html/index.html | file |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+
   # An iframe with a process of its own follows the page: no script of it runs.
   @chromium-ssrf
   Scenario: POST /forms/chromium/convert/html (Canary in iframes never leaves with JavaScript disabled)

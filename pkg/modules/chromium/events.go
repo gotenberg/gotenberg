@@ -198,6 +198,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if e, ok := ev.(*fetch.EventRequestPaused); ok {
+			options.sessions.seen.Add(1)
 			options.sessions.paused.Add(1)
 			go func() {
 				defer options.sessions.paused.Add(-1)

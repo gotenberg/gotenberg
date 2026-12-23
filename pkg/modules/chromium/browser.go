@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -373,11 +374,26 @@ func (b *chromiumBrowser) launch(logger *slog.Logger, debug *debugLogger) (*chro
 	cmd.ExtraFiles = chromiumEnds
 	cmd.Stdout = chromiumOutput
 	cmd.Stderr = chromiumOutput
+	// The profile directory goes with Chromium, and the dumps with it.
+	cmd.Env = append(os.Environ(), "BREAKPAD_DUMP_LOCATION="+crashDumpsDirPath(b.userProfileDirPath))
 	setParentDeathSignal(cmd)
+
+	err = os.MkdirAll(crashDumpsDirPath(b.userProfileDirPath), 0o700)
+	if err != nil {
+		pipe.close()
+		closeFiles(append(chromiumEnds, output, chromiumOutput)...)
+		return nil, fmt.Errorf("create crash dumps directory: %w", err)
+	}
 
 	logger.DebugContext(context.Background(), fmt.Sprintf("start Chromium: %s", strings.Join(cmd.Args, " ")))
 
 	err = cmd.Start()
+	if err == nil {
+		limitErr := disableCoreDumps(cmd.Process.Pid)
+		if limitErr != nil {
+			logger.WarnContext(context.Background(), limitErr.Error())
+		}
+	}
 	// Chromium holds its own copies now.
 	closeFiles(append(chromiumEnds, chromiumOutput)...)
 	if err != nil {
@@ -404,6 +420,9 @@ func (b *chromiumBrowser) launch(logger *slog.Logger, debug *debugLogger) (*chro
 		process.waitErr = cmd.Wait()
 		pipe.close()
 		close(process.exited)
+		// chromedp would first read all that Chromium left behind, and only
+		// then notice the lost connection.
+		stop()
 	}()
 
 	context.AfterFunc(processCtx, func() {
@@ -415,6 +434,24 @@ func (b *chromiumBrowser) launch(logger *slog.Logger, debug *debugLogger) (*chro
 	})
 
 	return process, nil
+}
+
+// crashDumpsDirPath returns the directory Chromium writes its crash dumps to.
+func crashDumpsDirPath(userProfileDirPath string) string {
+	return filepath.Join(userProfileDirPath, "crashes")
+}
+
+// removeCrashDumps removes what the processes [tabSessions.kill] ended left
+// behind. Chromium reports the end of a process once its dump is complete.
+func (b *chromiumBrowser) removeCrashDumps(logger *slog.Logger) {
+	// The pattern is valid: Glob has no other error.
+	dumps, _ := filepath.Glob(filepath.Join(crashDumpsDirPath(b.userProfileDirPath), "*", "*.dmp"))
+	for _, dump := range dumps {
+		err := os.Remove(dump)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			logger.ErrorContext(context.Background(), fmt.Sprintf("remove a Chromium crash dump: %s", err))
+		}
+	}
 }
 
 // exitError adds to err, an error the start ran into, its cause: the start
@@ -807,19 +844,20 @@ func (b *chromiumBrowser) newIsolatedTarget(ctx context.Context, logger *slog.Lo
 }
 
 // disposeBrowserContext disposes a browser context created by
-// [chromiumBrowser.newIsolatedTarget]. It uses a fresh context, as the
-// conversion's one may already be done.
+// [chromiumBrowser.newIsolatedTarget]. It uses the context of the browser, as
+// the conversion's one may already be done: nothing is left to dispose once the
+// browser is gone.
 func (b *chromiumBrowser) disposeBrowserContext(logger *slog.Logger, browserContextID cdp.BrowserContextID) {
 	c := chromedp.FromContext(b.ctx)
 	if c == nil || c.Browser == nil {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
 	defer cancel()
 
 	err := target.DisposeBrowserContext(browserContextID).Do(cdp.WithExecutor(ctx, c.Browser))
-	if err != nil {
+	if err != nil && b.ctx.Err() == nil {
 		logger.ErrorContext(ctx, fmt.Sprintf("dispose browser context: %s", err))
 	}
 }
@@ -875,8 +913,9 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	// chromedp drops the session of a tab, its filters with it, as soon as the
 	// tab's context ends. The page is still there, and what it then requests is
-	// not filtered. So the tab outlives its tasks until closeTab returns.
-	graceCtx, graceCancel := context.WithDeadline(b.ctx, deadline.Add(tabCloseTimeout))
+	// not filtered. So the tab outlives its tasks until closeTab returns, with
+	// time left to kill Chromium if the tab does not close.
+	graceCtx, graceCancel := context.WithDeadline(b.ctx, deadline.Add(tabCloseTimeout+time.Second))
 	defer graceCancel()
 	tabCtx, tabCancel := chromedp.NewContext(graceCtx, tabOpts...)
 	defer tabCancel()
@@ -885,7 +924,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	defer taskCancel()
 
 	failures := new(conversionFailures)
-	sessions := &tabSessions{page: tabCtx}
+	sessions := &tabSessions{page: tabCtx, sharedContext: b.arguments.sharedBrowserContext}
 	b.listen(ctx, tabCtx, taskCtx, taskCancel, logger, options, aggregate, failures, sessions)
 
 	// A tab that opens is blank: it may end with the request.
@@ -896,7 +935,19 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 		defer func() {
 			// What the page does from now on fails no conversion.
 			taskCancel()
-			closeTab(tabCtx, logger, sessions)
+			killed, err := closeTab(tabCtx, logger, sessions)
+			if killed {
+				b.removeCrashDumps(logger)
+			}
+			switch {
+			case errors.Is(err, context.DeadlineExceeded) && b.arguments.restrictsNetwork():
+				// The page still runs, and would send what it wants once its
+				// filters are gone. The conversions in flight fail with it.
+				logger.WarnContext(ctx, fmt.Sprintf("Chromium did not close a tab within %s, kill it so that no request bypasses the outbound filters: %s", tabCloseTimeout, err))
+				killChromium(ctx, logger, b.pid)
+			case err != nil:
+				logger.DebugContext(ctx, err.Error())
+			}
 		}()
 		runErr = chromedp.Run(taskCtx, tasks...)
 	}
@@ -926,7 +977,10 @@ func endWithRequest(parent, request context.Context, deadline time.Time) (contex
 
 // closeTab closes the tab of ctx, and returns once it is gone. A page may send
 // a last request as it closes, which outlives the filters: sessions blocks it.
-func closeTab(ctx context.Context, logger *slog.Logger, sessions *tabSessions) {
+// It reports whether that took the end of the page's processes. With
+// [context.DeadlineExceeded], the page may still run: the caller must not drop
+// its filters.
+func closeTab(ctx context.Context, logger *slog.Logger, sessions *tabSessions) (killed bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, tabCloseTimeout)
 	defer cancel()
 
@@ -939,18 +993,23 @@ func closeTab(ctx context.Context, logger *slog.Logger, sessions *tabSessions) {
 		}
 	})
 
-	sessions.block(ctx, logger)
+	killed = sessions.block(ctx, logger)
 
-	err := target.CloseTarget(c.Target.TargetID).Do(cdp.WithExecutor(ctx, c.Browser))
-	if err == nil {
-		select {
-		case <-gone:
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
+	if ctx.Err() != nil {
+		// Chromium sends the requests it holds when a tab closes.
+		return killed, fmt.Errorf("answer the last requests of the tab: %w", ctx.Err())
 	}
+
+	err = target.CloseTarget(c.Target.TargetID).Do(cdp.WithExecutor(ctx, c.Browser))
 	if err != nil {
-		logger.DebugContext(ctx, fmt.Sprintf("close tab: %s", err))
+		return killed, fmt.Errorf("close tab: %w", err)
+	}
+
+	select {
+	case <-gone:
+		return killed, nil
+	case <-ctx.Done():
+		return killed, fmt.Errorf("wait for the tab to close: %w", ctx.Err())
 	}
 }
 
@@ -979,13 +1038,7 @@ func (b *chromiumBrowser) watchMemory(logger *slog.Logger) func() {
 		go gotenberg.WatchMemory(ctx, logger, pid, uint64(b.arguments.maxMemory.Value), func(used uint64) { //nolint:gosec // a memory fits an int64.
 			b.memoryExceeded.Store(used)
 			logger.WarnContext(ctx, fmt.Sprintf("Chromium holds %s of memory, over the %s of --chromium-max-memory (env CHROMIUM_MAX_MEMORY): kill it", b.arguments.maxMemory.Format(int64(used)), b.arguments.maxMemory)) //nolint:gosec // a memory fits an int64.
-
-			// The renderers exit with the browser, and Stop kills any that
-			// linger when the supervisor restarts it.
-			err := syscall.Kill(pid, syscall.SIGKILL)
-			if err != nil && !errors.Is(err, syscall.ESRCH) {
-				logger.ErrorContext(ctx, fmt.Sprintf("kill Chromium: %s", err))
-			}
+			killChromium(ctx, logger, pid)
 		})
 	}
 
@@ -998,6 +1051,19 @@ func (b *chromiumBrowser) watchMemory(logger *slog.Logger) func() {
 			b.stopWatching()
 			b.stopWatching = nil
 		}
+	}
+}
+
+// killChromium kills the browser process. The renderers exit with it, and Stop
+// kills any that linger when the supervisor restarts it.
+func killChromium(ctx context.Context, logger *slog.Logger, pid int) {
+	if pid == 0 {
+		return
+	}
+
+	err := syscall.Kill(pid, syscall.SIGKILL)
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
+		logger.ErrorContext(ctx, fmt.Sprintf("kill Chromium: %s", err))
 	}
 }
 
@@ -1062,6 +1128,7 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		resume: b.pipe.resume,
 	}
 	filter.listen = func(ctx context.Context) {
+		sessions.listenForCrash(ctx)
 		listenForEventRequestPaused(ctx, logger, requestPausedOptions)
 		listenForEventWebSocketCreated(ctx, logger, webSocketOptions)
 

@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <body>
+    <p>endless loop</p>
+    <iframe
+      src="http://192.0.2.1:8080/canary-page/testdata/canary-stuck-html/frame.html"
+    ></iframe>
+    <script>
+      const send = (name) =>
+        fetch("http://192.0.2.1:8080/canary/" + name, {
+          keepalive: true,
+          mode: "no-cors",
+        }).catch(() => {});
+
+      addEventListener("pagehide", () => send("closing"));
+      addEventListener("load", () => {
+        for (let i = 0; i < 500; i++) {
+          setTimeout(() => send("behind-the-loop"), 0);
+        }
+        send("before-the-loop");
+        while (true) {}
+      });
+    </script>
+  </body>
+</html>

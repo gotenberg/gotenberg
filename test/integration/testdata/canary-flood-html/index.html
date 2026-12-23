@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+  <body>
+    <p>endless requests</p>
+    <script>
+      setInterval(() => {
+        for (let i = 0; i < 300; i++) {
+          fetch("http://192.0.2.1:8080/canary/flood-" + i, {
+            keepalive: i % 10 === 0,
+            mode: "no-cors",
+          }).catch(() => {});
+        }
+      }, 0);
+    </script>
+  </body>
+</html>

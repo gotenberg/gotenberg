@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	cdprotobrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/inspector"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 
@@ -98,10 +102,32 @@ type tabSessions struct {
 	page context.Context
 	// paused counts the requests Chromium holds until a filter answers.
 	paused atomic.Int64
+	// seen counts every request Chromium held so far.
+	seen atomic.Int64
+	// sharedContext tells that the tab shares its browser context with those of
+	// other conversions.
+	sharedContext bool
 
 	mu      sync.Mutex
 	frames  []context.Context
 	blocked bool
+	// crashed holds the sessions whose process ended.
+	crashed map[context.Context]bool
+}
+
+// listenForCrash records the end of the process behind the session of ctx.
+func (s *tabSessions) listenForCrash(ctx context.Context) {
+	chromedp.ListenTarget(ctx, func(ev any) {
+		if _, ok := ev.(*inspector.EventTargetCrashed); ok {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+
+			if s.crashed == nil {
+				s.crashed = make(map[context.Context]bool)
+			}
+			s.crashed[ctx] = true
+		}
+	})
 }
 
 // add holds the session of an iframe. It reports false once [tabSessions.block]
@@ -118,6 +144,82 @@ func (s *tabSessions) add(frame context.Context) bool {
 	return true
 }
 
+// open returns the sessions that have not ended, and whose process runs.
+func (s *tabSessions) open() []context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var sessions []context.Context
+	for _, session := range append([]context.Context{s.page}, s.frames...) {
+		if session.Err() == nil && !s.crashed[session] {
+			sessions = append(sessions, session)
+		}
+	}
+
+	return sessions
+}
+
+// tabQuietDelay is how long [tabSessions.quiet] listens for requests. An
+// ordinary tab closes sooner.
+const tabQuietDelay = 50 * time.Millisecond
+
+// kill ends the processes of the page and its iframes, and reports whether it
+// did. A page in an endless loop answers neither [tabSessions.block] nor the
+// request to close, and would hold its conversion until both time out. Chromium
+// ends the process from outside the loop, while the filters are in place: no
+// script is left to run once they are gone. Ending the loop alone would let the
+// page send a request at that moment.
+//
+// It gives up with patience unless the page first falls silent, see
+// [tabSessions.quiet]: a page that sends requests is busy, not stuck, and
+// Chromium sends what it holds if the session ends first. It also does nothing
+// in a shared browser context, where the tabs of two conversions may share a
+// process. ctx bounds it once it started.
+func (s *tabSessions) kill(ctx, patience context.Context, logger *slog.Logger) bool {
+	if s.sharedContext {
+		return false
+	}
+
+	for !s.quiet(patience) {
+		if patience.Err() != nil {
+			return false
+		}
+	}
+
+	logger.DebugContext(ctx, "the tab is slow to close, end its processes")
+
+	// An iframe ends before the page that holds it, whose end would take its
+	// session, and its filters, away.
+	for _, session := range slices.Backward(s.open()) {
+		go func() {
+			// The process that would answer is the one that ends.
+			_ = page.Crash().Do(cdp.WithExecutor(ctx, chromedp.FromContext(session).Target))
+		}()
+		for ctx.Err() == nil && slices.Contains(s.open(), session) {
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	return true
+}
+
+// quiet waits for tabQuietDelay, and reports whether Chromium held no
+// request meanwhile. Chromium answers after the events it already queued, so
+// that a burst of requests it has yet to report does not pass for silence.
+func (s *tabSessions) quiet(ctx context.Context) bool {
+	seen := s.seen.Load()
+
+	select {
+	case <-time.After(tabQuietDelay):
+	case <-ctx.Done():
+		return false
+	}
+
+	err := cdp.Execute(cdp.WithExecutor(ctx, chromedp.FromContext(s.page).Browser), cdprotobrowser.CommandGetVersion, nil, nil)
+
+	return err == nil && s.paused.Load() == 0 && s.seen.Load() == seen
+}
+
 // tabBlockTimeout bounds how long [tabSessions.block] waits for a page or an
 // iframe too busy to answer.
 const tabBlockTimeout = time.Second
@@ -128,29 +230,54 @@ const tabSettleDelay = 5 * time.Millisecond
 
 // block makes the page and its iframes refuse every URL from now on, and waits
 // for the answers to the requests Chromium already holds: it sends those left
-// when their session ends. ctx bounds it, as tabBlockTimeout does.
-func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) {
+// when their session ends. A stuck page does not answer: [tabSessions.kill]
+// ends it instead, and block reports it. tabBlockTimeout bounds the wait for the
+// page, and ctx the one for its requests: a page that still sends some when ctx
+// ends must not close, see [closeTab].
+func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) (killed bool) {
 	s.mu.Lock()
 	s.blocked = true
-	sessions := append([]context.Context{s.page}, s.frames...)
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, tabBlockTimeout)
+	blockCtx, cancel := context.WithTimeout(ctx, tabBlockTimeout)
 	defer cancel()
+	answerCtx, answerCancel := context.WithCancel(blockCtx)
+	defer answerCancel()
+
+	kill := make(chan bool, 1)
+	go func() {
+		done := s.kill(ctx, answerCtx, logger)
+		kill <- done
+		if done {
+			// A process that ended answers nothing.
+			answerCancel()
+		}
+	}()
 
 	var wg sync.WaitGroup
-	for _, session := range sessions {
-		if session.Err() != nil {
-			continue
-		}
+	for _, session := range s.open() {
 		wg.Go(func() {
-			err := network.SetBlockedURLs([]string{"*"}).Do(cdp.WithExecutor(ctx, chromedp.FromContext(session).Target))
+			err := network.SetBlockedURLs([]string{"*"}).Do(cdp.WithExecutor(answerCtx, chromedp.FromContext(session).Target))
 			if err != nil {
 				logger.DebugContext(ctx, fmt.Sprintf("block the requests of a closing tab: %s", err))
 			}
 		})
 	}
 	wg.Wait()
+
+	// Either no kill starts from here on, or the tab closes after it.
+	answered := blockCtx.Err() == nil
+	answerCancel()
+	killed = <-kill
+
+	if killed || !answered {
+		// Nothing tells the last request of a page that did not answer, and
+		// what it sent before its end may take longer to reach Chromium when
+		// it kept the processor busy.
+		for ctx.Err() == nil && !s.quiet(ctx) {
+		}
+		return killed
+	}
 
 	// A request sent just before the block may still be on its way to Chromium.
 	ticker := time.NewTicker(tabSettleDelay)
@@ -159,10 +286,10 @@ func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) {
 		select {
 		case <-ticker.C:
 			if s.paused.Load() == 0 {
-				return
+				return false
 			}
 		case <-ctx.Done():
-			return
+			return false
 		}
 	}
 }
