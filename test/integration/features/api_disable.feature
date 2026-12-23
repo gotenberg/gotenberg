@@ -52,9 +52,9 @@ Feature: API disable
       | LIBREOFFICE_AUTO_START | true                 |
     When I make a "GET" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
-    Then the response body should match string:
+    Then the response body should match JSON:
       """
-      {"status":"up"}
+      { "status": "up" }
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |
@@ -101,9 +101,9 @@ Feature: API disable
       | CHROMIUM_DISABLE_ROUTES | true        |
     When I make a "GET" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
-    Then the response body should match string:
+    Then the response body should match JSON:
       """
-      {"status":"up"}
+      { "status": "up" }
       """
     Then the Gotenberg container should log the following entries:
       | --chromium-disable-routes (CHROMIUM_DISABLE_ROUTES) is deprecated |
