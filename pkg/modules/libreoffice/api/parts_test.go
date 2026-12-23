@@ -130,8 +130,12 @@ func TestApi_Pdf_Parts(t *testing.T) {
 			a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
 
 			dir := t.TempDir()
-			outputPath := filepath.Join(dir, "out.pdf")
-			err := a.Pdf(context.Background(), slog.New(slog.DiscardHandler), "in.docx", outputPath, options)
+			inputPath, outputPath := filepath.Join(t.TempDir(), "in.docx"), filepath.Join(dir, "out.pdf")
+			err := os.WriteFile(inputPath, []byte("a document"), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = a.Pdf(context.Background(), slog.New(slog.DiscardHandler), inputPath, outputPath, options)
 			if err != nil {
 				t.Fatal(err)
 			}

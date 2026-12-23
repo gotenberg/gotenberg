@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -57,8 +57,6 @@ func TestIsHTMLChunk(t *testing.T) {
 }
 
 func TestCleanHTML(t *testing.T) {
-	const start = "\ufeff<!DOCTYPE html>"
-
 	for _, tc := range []struct {
 		name   string
 		html   string
@@ -73,6 +71,16 @@ func TestCleanHTML(t *testing.T) {
 		{name: "remote and inline pictures", html: `<img src="https://a.b/c.png"><img src="data:image/png;base64,AA==">`, expect: `<img src="https://a.b/c.png"><img src="data:image/png;base64,AA=="/>`},
 		{name: "inside noscript", html: `<noscript>` + localPicture + `</noscript>`, expect: `<noscript><img></noscript>`},
 		{name: "inside a frame's fallback", html: `<iframe>` + localPicture + `</iframe><xmp>` + localPicture + `</xmp>`, expect: `<iframe><img></iframe><xmp><img></xmp>`},
+		{name: "split by a comment", html: `<<!-- x -->img src="file:///etc/logo.png">`, expect: `&lt;img src="file:///etc/logo.png">`},
+		{name: "split by a document type", html: `<<!DOCTYPE html>img src="file:///etc/logo.png">`, expect: `&lt;img src="file:///etc/logo.png">`},
+		{name: "split by a charset", html: `<<meta charset="utf-8">img src="file:///etc/logo.png">`, expect: `&lt;img src="file:///etc/logo.png">`},
+		{name: "digit before the attribute", html: `<img 1src="file:///etc/logo.png">`, expect: `<img>`},
+		{name: "quote before the attribute", html: `<img "src="file:///etc/logo.png">`, expect: `<img>`},
+		{name: "equals sign before the attribute", html: `<img =src="file:///etc/logo.png">`, expect: `<img>`},
+		{name: "inside a style sheet", html: `<style>a{}</head>` + localPicture + `</style>`, expect: `<style>a{}/head>img src="file:///etc/logo.png"></style>`},
+		{name: "commented style sheet", html: `<style><!-- p { color: red } --></style>`, expect: `<style> p { color: red } --></style>`},
+		{name: "script", html: `<script>if (1 < 2) {}</script>`, expect: `<script></script>`},
+		{name: "namespace", html: `<o:p class="a">b</o:p>`, expect: `<o:p class="a">b</o:p>`},
 		{name: "inside a comment", html: `<!--[if vml]>` + localPicture + `<![endif]-->a`, expect: `a`},
 		{name: "style sheet", html: `<style>p > a { color: red }</style>`, expect: `<style>p > a { color: red }</style>`},
 		{name: "XHTML", html: `<?xml version="1.0"?><html><br/></html>`, expect: `<html><br/></html>`},
@@ -85,7 +93,7 @@ func TestCleanHTML(t *testing.T) {
 			if err := cleanHTML(&out, strings.NewReader(tc.html)); err != nil {
 				t.Fatal(err)
 			}
-			want := start + strings.ReplaceAll(tc.expect, `AA=="/>`, `AA==">`)
+			want := emptyPage + strings.ReplaceAll(tc.expect, `AA=="/>`, `AA==">`)
 			if got := out.String(); got != want {
 				t.Errorf("cleanHTML = %q, want %q", got, want)
 			}
@@ -117,23 +125,43 @@ func readPackage(t *testing.T, path string) []byte {
 	return content
 }
 
+const (
+	wordTypes     = `<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
+	workbookTypes = `<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`
+	chunkRef      = `<w:document><w:altChunk r:id="c1"/></w:document>`
+	cleanPicture  = emptyPage + "<html><img></html>"
+)
+
+func chunkRels(target string) []byte {
+	return []byte(`<Relationships><Relationship Id="c1" Type="any" Target="` + target + `"/><Relationship Id="i1" Type="image" Target="media/image.svg"/></Relationships>`)
+}
+
+// wordPackage returns the entries of a Word document whose document.xml is
+// document, with parts after them.
+func wordPackage(document, target string, parts ...testEntry) []testEntry {
+	return append([]testEntry{
+		{name: "[Content_Types].xml", method: zip.Deflate, content: []byte(wordTypes)},
+		{name: "word/document.xml", method: zip.Deflate, content: []byte(document)},
+		{name: "word/_rels/document.xml.rels", method: zip.Deflate, content: chunkRels(target)},
+	}, parts...)
+}
+
 func TestWithoutLocalPictures(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
 	page := []byte("<html>" + localPicture + "</html>")
-	document := []byte(`<?xml version="1.0"?><w:document>` + localPicture + `</w:document>`)
+	drawing := []byte("<!-- a drawing --><svg viewBox=\"0 0 1 1\"/>")
 	nest := func(content []byte) []byte {
-		return readPackage(t, testPackage(t, []testEntry{{name: "word/chunk.bin", content: content}}))
+		return readPackage(t, testPackage(t, wordPackage(chunkRef, "chunk.bin", testEntry{name: "word/chunk.bin", content: content})))
 	}
 
-	src := testPackage(t, []testEntry{
-		{name: "word/document.xml", method: zip.Deflate, content: document},
-		{name: "word/chunk.bin", method: zip.Deflate, content: page},
-		{name: "word/nested.docx", content: nest(nest(page))},
-		{name: "word/deep.docx", content: nest(nest(nest(nest(page))))},
-		{name: "word/broken.docx", content: []byte("PK not a package")},
-	})
+	src := testPackage(t, wordPackage(chunkRef, "/word/Chunk.bin",
+		testEntry{name: "word/chunk.bin", method: zip.Deflate, content: page},
+		testEntry{name: "word/media/image.svg", content: drawing},
+		testEntry{name: "word/nested.docx", content: nest(nest(page))},
+		testEntry{name: "word/deep.docx", content: nest(nest(nest(nest(page))))},
+		testEntry{name: "word/broken.docx", content: []byte("PK\x03\x04 not a package")},
+	))
 
-	dst, err := withoutLocalPictures(context.Background(), logger, src)
+	dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
 	if err != nil || dst == src {
 		t.Fatalf("withoutLocalPictures = %q, %v, want a copy", dst, err)
 	}
@@ -149,7 +177,7 @@ func TestWithoutLocalPictures(t *testing.T) {
 			return string(content)
 		}
 
-		return find(readEntry(t, r.File[0]))
+		return find(readEntry(t, r.File[len(r.File)-1]))
 	}
 
 	r, err := zip.OpenReader(dst)
@@ -158,9 +186,9 @@ func TestWithoutLocalPictures(t *testing.T) {
 	}
 	defer r.Close()
 
-	for i, want := range []string{string(document), "\ufeff<!DOCTYPE html><html><img></html>", "\ufeff<!DOCTYPE html><html><img></html>", "", "PK not a package"} {
-		if got := find(readEntry(t, r.File[i])); got != want {
-			t.Errorf("%s = %q, want %q", r.File[i].Name, got, want)
+	for i, want := range []string{chunkRef, string(chunkRels("/word/Chunk.bin")), cleanPicture, string(drawing), cleanPicture, emptyPage, emptyPage} {
+		if got := find(readEntry(t, r.File[i+1])); got != want {
+			t.Errorf("%s = %q, want %q", r.File[i+1].Name, got, want)
 		}
 	}
 
@@ -170,26 +198,111 @@ func TestWithoutLocalPictures(t *testing.T) {
 	}
 }
 
-// A document without an HTML chunk is converted as it is.
-func TestWithoutLocalPictures_None(t *testing.T) {
-	text := filepath.Join(t.TempDir(), "page.html")
-	if err := os.WriteFile(text, []byte(localPicture), 0o600); err != nil {
-		t.Fatal(err)
-	}
+// A document whose chunks cannot be told from its other parts has every part
+// that looks like HTML cleaned.
+func TestWithoutLocalPictures_Unclear(t *testing.T) {
+	part := testEntry{name: "word/chunk.bin", content: []byte("<html>" + localPicture + "</html>")}
 
-	for _, src := range []string{text, testPackage(t, []testEntry{
-		{name: "word/document.xml", content: []byte("<w:document/>")},
-		{name: "word/embeddings/book.xlsx", content: readPackage(t, testPackage(t, []testEntry{{name: "xl/workbook.xml", content: []byte("<workbook/>")}}))},
-	})} {
-		dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
-		if err != nil || dst != src {
-			t.Errorf("withoutLocalPictures(%s) = %q, %v, want the document", src, dst, err)
-		}
+	for name, entries := range map[string][]testEntry{
+		"UTF-16":             wordPackage(string(utf16Of(`<?xml version="1.0" encoding="UTF-16"?>`+chunkRef)), "chunk.bin", part),
+		"UTF-7":              wordPackage(`<?xml version="1.0" encoding="UTF-7"?><w:alt+AEM-hunk r:id="c1"/>`, "chunk.bin", part),
+		"EBCDIC":             wordPackage("\x4c\x6f\xa7\x94\x93", "chunk.bin", part),
+		"padded declaration": wordPackage(`<?xml version="1.0"`+strings.Repeat(" ", 5000)+`encoding="UTF-7"?>`, "chunk.bin", part),
+		"malformed document": wordPackage(`<w:document><w:altChunk r:id="c1"`, "chunk.bin", part),
+		"escaped target":     wordPackage(chunkRef, "%63hunk.bin", part),
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := testPackage(t, entries)
+			dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
+			if err != nil || dst == src {
+				t.Fatalf("withoutLocalPictures = %q, %v, want a copy", dst, err)
+			}
+
+			r, err := zip.OpenReader(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if got := string(readEntry(t, r.File[3])); got != cleanPicture {
+				t.Errorf("the chunk is %q, want %q", got, cleanPicture)
+			}
+		})
 	}
 }
 
+// A document without an HTML chunk is converted as it is.
+func TestWithoutLocalPictures_None(t *testing.T) {
+	table := testEntry{name: "xl/tables/table1.xml", content: []byte(`<table id="1" displayName="Sales" ref="A1:B2"><!-- c --></table>`)}
+	workbook := []testEntry{{name: "[Content_Types].xml", content: []byte(workbookTypes)}, table}
+
+	for name, entries := range map[string][]testEntry{
+		"workbook with a table":                    workbook,
+		"Word document that starts with a comment": wordPackage("<!-- c --><w:document/>", "chunk.bin"),
+		"picture that starts with a comment":       wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/media/image.svg", content: []byte("<!-- c --><svg/>")}),
+		"unused page":                              wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/chunk.bin", content: []byte(localPicture)}),
+		"embedded workbook":                        wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/embeddings/book.xlsx", content: readPackage(t, testPackage(t, workbook))}),
+		"OpenDocument":                             {{name: "content.xml", content: []byte("<!-- c --><office:document-content/>")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := testPackage(t, entries)
+			dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
+			if err != nil || dst != src {
+				t.Errorf("withoutLocalPictures = %q, %v, want the document", dst, err)
+			}
+		})
+	}
+}
+
+func TestWithoutLocalPictures_NotAPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		expect        error
+	}{
+		{name: "page.html", content: localPicture},
+		{name: "keys.csv", content: "PK,name\n1,a"},
+		{name: "empty.txt"},
+		{name: "damaged.docx", content: "PK\x03\x04 cut", expect: ErrLoadFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), tc.name)
+			if err := os.WriteFile(src, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
+			if !errors.Is(err, tc.expect) || (tc.expect == nil && dst != src) {
+				t.Errorf("withoutLocalPictures = %q, %v, want the document or %v", dst, err, tc.expect)
+			}
+		})
+	}
+}
+
+// The parts of a document share one budget, so that many large ones cannot
+// fill the disk.
+func TestChunkCleaner_DiskBudget(t *testing.T) {
+	nested := readPackage(t, testPackage(t, wordPackage(chunkRef, "chunk.bin", testEntry{name: "word/chunk.bin", content: []byte(localPicture)})))
+	src := testPackage(t, wordPackage("<w:document/>", "", testEntry{name: "word/a.docx", content: nested}, testEntry{name: "word/b.docx", content: nested}))
+	dst := filepath.Join(t.TempDir(), "copy")
+
+	c := &chunkCleaner{logger: slog.New(slog.DiscardHandler), disk: byteBudget{left: int64(len(nested)) + 10}, scan: byteBudget{left: maxChunkBytes}}
+	_, err := c.clean(context.Background(), src, dst, 0)
+	if !errors.Is(err, errChunkBudget) {
+		t.Errorf("clean = %v, want %v", err, errChunkBudget)
+	}
+	if left, err := os.ReadDir(filepath.Dir(dst)); err != nil || len(left) != 0 {
+		t.Errorf("the folder holds %v, %v, want nothing", left, err)
+	}
+}
+
+var (
+	// tagRegexp matches what follows the "<" of a tag [cleanHTML] writes.
+	tagRegexp = regexp.MustCompile(`^/?[a-z][a-z0-9:._-]*( [a-z][a-z0-9:._-]*(="[^"<>]*")?)*/?>`)
+	// srcRegexp matches a src attribute of such a tag.
+	srcRegexp = regexp.MustCompile(`^/?[^>]*? src="([^"]*)"`)
+)
+
 func FuzzCleanHTML(f *testing.F) {
-	for _, seed := range []string{localPicture, "<html><p>a</p>", string(utf16Of(localPicture)), `<img/src=file:/a>`, `<a b='"><img src=file:/a>'>`} {
+	for _, seed := range []string{localPicture, "<html><p>a</p>", string(utf16Of(localPicture)), `<img/src=file:/a>`, `<a b='"><img src=file:/a>'>`, `<<!---->img src=file:/a>`, `<img 1src=file:/a>`, `<style></head><img src=file:/a>`} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, page []byte) {
@@ -198,16 +311,21 @@ func FuzzCleanHTML(f *testing.F) {
 			return
 		}
 
-		// What a second reading finds is clean.
-		z := html.NewTokenizer(&out)
-		for z.Next() != html.ErrorToken {
-			token := z.Token()
-			for _, attr := range token.Attr {
-				if token.Type != html.TextToken && attr.Key == "src" && !isRemoteOrInline(attr.Val) {
-					t.Fatal(fmt.Sprintf("%q keeps %q", page, attr.Val))
+		// Each "<" starts a tag, and no tag has a local picture for a reader
+		// that starts the name of an attribute at any letter.
+		content := strings.TrimPrefix(out.String(), emptyPage)
+		for i, tag := range strings.Split(content, "<") {
+			if i == 0 {
+				continue
+			}
+			if !tagRegexp.MatchString(tag) {
+				t.Fatalf("%q leaves the tag %q", page, tag)
+			}
+			for _, src := range srcRegexp.FindAllStringSubmatch(tag, -1) {
+				if !isRemoteOrInline(html.UnescapeString(src[1])) {
+					t.Fatalf("%q keeps %q", page, src[1])
 				}
 			}
-			z.NextIsNotRawText()
 		}
 	})
 }

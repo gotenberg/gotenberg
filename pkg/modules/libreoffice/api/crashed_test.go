@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"go.opentelemetry.io/otel"
@@ -57,7 +59,13 @@ func TestApi_Pdf_CrashRetryCap(t *testing.T) {
 	a.pdfOutputSizeCounter, _ = meter.Int64Histogram("gotenberg.libreoffice.pdf.output.size")
 	a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
 
-	err := a.Pdf(context.Background(), slog.New(slog.DiscardHandler), "/nonexistent/in.docx", "/tmp/out.pdf", Options{})
+	inputPath := filepath.Join(t.TempDir(), "in.docx")
+	err := os.WriteFile(inputPath, []byte("a document"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = a.Pdf(context.Background(), slog.New(slog.DiscardHandler), inputPath, filepath.Join(t.TempDir(), "out.pdf"), Options{})
 	if err == nil {
 		t.Fatal("expected an error after exhausting the retries")
 	}

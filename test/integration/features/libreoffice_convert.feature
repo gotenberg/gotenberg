@@ -1707,6 +1707,28 @@ Feature: /forms/libreoffice/convert
     Then the helper server should have received the following canary request(s):
       | altchunk/img.png |
 
+  # The part of an Excel table starts as an HTML table does. LibreOffice needs it
+  # as it is to work out the total, a formula that names a column.
+  Scenario: POST /forms/libreoffice/convert (Excel table with a total)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/table.xlsx | file   |
+      | Gotenberg-Output-Filename | foo                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "270" at page 1
+
+  # LibreOffice repairs some damaged packages, whose embedded HTML Gotenberg
+  # cannot check.
+  Scenario: POST /forms/libreoffice/convert (Damaged package)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files | testdata/damaged.docx | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      LibreOffice could not read the document 'damaged.docx'. Ensure the file is not corrupted and that its extension matches its actual format.
+      """
+
   # The workbook was saved scrolled down to row 37. Without the topLeftCell
   # reset, singlePage would start the page there and drop the header rows,
   # so the "Meteor" column header only appears when the whole sheet is rendered.
