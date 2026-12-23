@@ -152,7 +152,12 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 	}
 
 	if len(except) > 0 && len(deny) == 0 {
-		return OutboundPolicy{}, fmt.Errorf("%s lets '%s' through, but nothing is denied; set %s, or unset the exception", orFlags(exceptFlags), except[0], orFlags(denyFlags))
+		// A shared exception may be there for another module.
+		own, _ := outboundRules(flags, exceptFlags[1:])
+		if len(own) > 0 || !flags.deniesOutbound() {
+			return OutboundPolicy{}, fmt.Errorf("%s lets '%s' through, but nothing is denied; set %s, or unset the exception", orFlags(exceptFlags), except[0], orFlags(denyFlags))
+		}
+		except = nil
 	}
 
 	policy.Deny, policy.DenyExcept = deny, except
@@ -172,6 +177,21 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 	policy.transport = policy.newTransport()
 
 	return policy, nil
+}
+
+// deniesOutbound reports whether the shared deny flag or the one of a module
+// has a value.
+func (f *ParsedFlags) deniesOutbound() bool {
+	denies := false
+	f.VisitAll(func(fl *flag.Flag) {
+		if fl.Name != outboundDenyFlag && !strings.HasSuffix(fl.Name, "-"+outboundDenyFlag) {
+			return
+		}
+		values := f.MustStringSlice(fl.Name)
+		denies = denies || slices.ContainsFunc(values, func(value string) bool { return value != "" })
+	})
+
+	return denies
 }
 
 // outboundRules parses the values of the flags given by names, in order.

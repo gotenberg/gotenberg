@@ -389,6 +389,7 @@ func outboundTestFlags(t *testing.T, own bool, args ...string) *ParsedFlags {
 	fs.Bool("foo-enable-environment-proxy", false, "")
 	if own {
 		AddModuleOutboundFlags(fs, "foo", "the foo requests")
+		fs.StringSlice("bar-outbound-deny", nil, "")
 	} else {
 		DeprecateModuleOutboundFlags(fs, "foo")
 	}
@@ -445,6 +446,8 @@ func TestNewOutboundPolicy(t *testing.T) {
 
 		{scenario: "exception without deny", args: []string{"--outbound-deny-except=minio.internal"}, errs: []string{"minio.internal", "OUTBOUND_DENY", "FOO_OUTBOUND_DENY"}},
 		{scenario: "module exception without deny", args: []string{"--foo-outbound-deny-except=minio.internal"}, errs: []string{"FOO_OUTBOUND_DENY_EXCEPT"}},
+		{scenario: "exception for another module", args: []string{"--bar-outbound-deny=private", "--outbound-deny-except=minio.internal"}},
+		{scenario: "module exception with another module's deny", args: []string{"--bar-outbound-deny=private", "--foo-outbound-deny-except=minio.internal"}, errs: []string{"nothing is denied"}},
 		{scenario: "exception without deny but old rules", args: []string{"--foo-deny-private-ips", "--outbound-deny-except=minio.internal"}, errs: []string{"nothing is denied"}},
 
 		{scenario: "shared proxy", args: []string{"--outbound-enable-environment-proxy"}, proxy: true},
