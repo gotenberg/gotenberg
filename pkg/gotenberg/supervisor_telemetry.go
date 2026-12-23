@@ -11,31 +11,30 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// runMetrics are the gotenberg.<engine>.* instruments a [ProcessSupervisor]
-// records.
+// runMetrics are the gotenberg.<engine>.* instruments a [Queue] records.
 type runMetrics struct {
 	requests  metric.Int64Counter
 	queueWait metric.Float64Histogram
 	duration  metric.Float64Histogram
 }
 
-// newRunMetrics creates the run metrics of s, and the gauges observing its
+// newRunMetrics creates the run metrics of q, and the gauges observing its
 // state.
-func newRunMetrics(s *processSupervisor) (runMetrics, error) {
+func newRunMetrics(q *Queue) (runMetrics, error) {
 	meter := Meter()
-	name := func(suffix string) string { return "gotenberg." + s.engine + "." + suffix }
+	name := func(suffix string) string { return "gotenberg." + q.engine + "." + suffix }
 
 	gauges := []struct {
 		suffix, description, unit string
 		observe                   func() int64
 	}{
-		{"request.active", "Current number of active %s requests", "{request}", s.ActiveTasksCount},
-		{"queue.size", "Current number of %s requests waiting to be treated", "{request}", s.ReqQueueSize},
+		{"request.active", "Current number of active %s requests", "{request}", q.ActiveTasksCount},
+		{"queue.size", "Current number of %s requests waiting to be treated", "{request}", q.ReqQueueSize},
 	}
 	for _, g := range gauges {
 		_, err := meter.Int64ObservableGauge(
 			name(g.suffix),
-			metric.WithDescription(fmt.Sprintf(g.description, s.engine)),
+			metric.WithDescription(fmt.Sprintf(g.description, q.engine)),
 			metric.WithUnit(g.unit),
 			metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
 				o.Observe(g.observe())
@@ -47,24 +46,14 @@ func newRunMetrics(s *processSupervisor) (runMetrics, error) {
 		}
 	}
 
-	_, err := meter.Int64ObservableCounter(
-		name("process.restarts"),
-		metric.WithDescription(fmt.Sprintf("Current number of %s restarts", s.engine)),
-		metric.WithUnit("{restart}"),
-		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
-			o.Observe(s.RestartsCount())
-			return nil
-		}),
+	var (
+		m   runMetrics
+		err error
 	)
-	if err != nil {
-		return runMetrics{}, fmt.Errorf("create %s counter: %w", name("process.restarts"), err)
-	}
-
-	var m runMetrics
 
 	m.requests, err = meter.Int64Counter(
 		name("requests"),
-		metric.WithDescription(fmt.Sprintf("Total number of %s requests", s.engine)),
+		metric.WithDescription(fmt.Sprintf("Total number of %s requests", q.engine)),
 		metric.WithUnit("{request}"),
 	)
 	if err != nil {
@@ -75,7 +64,7 @@ func newRunMetrics(s *processSupervisor) (runMetrics, error) {
 
 	m.duration, err = meter.Float64Histogram(
 		name("conversion.duration"),
-		metric.WithDescription(fmt.Sprintf("Duration of %s runs", s.engine)),
+		metric.WithDescription(fmt.Sprintf("Duration of %s runs", q.engine)),
 		metric.WithUnit("s"),
 		durationBuckets,
 	)
@@ -85,7 +74,7 @@ func newRunMetrics(s *processSupervisor) (runMetrics, error) {
 
 	m.queueWait, err = meter.Float64Histogram(
 		name("queue.wait.duration"),
-		metric.WithDescription(fmt.Sprintf("Duration of waiting in queue for %s runs", s.engine)),
+		metric.WithDescription(fmt.Sprintf("Duration of waiting in queue for %s runs", q.engine)),
 		metric.WithUnit("s"),
 		durationBuckets,
 	)
@@ -98,20 +87,19 @@ func newRunMetrics(s *processSupervisor) (runMetrics, error) {
 
 // runMeasure follows one run, from its arrival to its outcome.
 type runMeasure struct {
-	s         *processSupervisor
+	q         *Queue
 	arrival   time.Time
 	taskStart time.Time
 }
 
-// measureRun annotates the span in ctx with the state of s on arrival, and
+// measureRun annotates the span in ctx with the size of q on arrival, and
 // starts measuring the run.
-func (s *processSupervisor) measureRun(ctx context.Context) *runMeasure {
+func (q *Queue) measureRun(ctx context.Context) *runMeasure {
 	trace.SpanFromContext(ctx).SetAttributes(
-		attribute.Int64("gotenberg.queue.size", s.ReqQueueSize()),
-		attribute.Int64("gotenberg.process.conversion.count", s.ConversionsSinceRestart()),
+		attribute.Int64("gotenberg.queue.size", q.ReqQueueSize()),
 	)
 
-	return &runMeasure{s: s, arrival: time.Now()}
+	return &runMeasure{q: q, arrival: time.Now()}
 }
 
 // taskStarted marks the end of the queue wait.
@@ -130,17 +118,37 @@ func (m *runMeasure) end(ctx context.Context, err error) {
 	// point and a span of one failure share it.
 	var attrs []attribute.KeyValue
 	if err != nil {
-		attrs = append(attrs, semconv.ErrorTypeKey.String(m.s.errorType(err)))
+		attrs = append(attrs, semconv.ErrorTypeKey.String(m.q.errorType(err)))
 	}
 	outcome := metric.WithAttributes(attrs...)
 
-	m.s.metrics.requests.Add(ctx, 1, outcome)
+	m.q.metrics.requests.Add(ctx, 1, outcome)
 
 	if m.taskStart.IsZero() {
-		m.s.metrics.queueWait.Record(ctx, end.Sub(m.arrival).Seconds(), outcome)
+		m.q.metrics.queueWait.Record(ctx, end.Sub(m.arrival).Seconds(), outcome)
 		return
 	}
 
-	m.s.metrics.queueWait.Record(ctx, m.taskStart.Sub(m.arrival).Seconds(), outcome)
-	m.s.metrics.duration.Record(ctx, end.Sub(m.taskStart).Seconds(), outcome)
+	m.q.metrics.queueWait.Record(ctx, m.taskStart.Sub(m.arrival).Seconds(), outcome)
+	m.q.metrics.duration.Record(ctx, end.Sub(m.taskStart).Seconds(), outcome)
+}
+
+// observeRestarts creates the counter of the restarts of s.
+func observeRestarts(s *processSupervisor) error {
+	name := "gotenberg." + s.engine + ".process.restarts"
+
+	_, err := Meter().Int64ObservableCounter(
+		name,
+		metric.WithDescription(fmt.Sprintf("Current number of %s restarts", s.engine)),
+		metric.WithUnit("{restart}"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(s.RestartsCount())
+			return nil
+		}),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s counter: %w", name, err)
+	}
+
+	return nil
 }

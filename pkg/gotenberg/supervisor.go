@@ -18,33 +18,6 @@ import (
 // to restart an already restarting [Process].
 var ErrProcessAlreadyRestarting = errors.New("process already restarting")
 
-// ErrMaximumQueueSizeExceeded happens if Run() is called but the maximum queue
-// size is already used.
-var ErrMaximumQueueSizeExceeded = errors.New("maximum queue size exceeded")
-
-// QueueFullError tells which engine refused a run, and how many it held. It
-// matches [ErrMaximumQueueSizeExceeded].
-type QueueFullError struct {
-	// Engine is the engine, as its flags start: chromium or libreoffice.
-	Engine string
-
-	// Held is how many runs the engine held, the running ones included.
-	Held int64
-
-	// Limit is how many it may hold.
-	Limit int64
-}
-
-// Error implements the error interface.
-func (e *QueueFullError) Error() string {
-	return fmt.Sprintf("%s: %s holds %d requests, %d allowed", ErrMaximumQueueSizeExceeded, e.Engine, e.Held, e.Limit)
-}
-
-// Unwrap returns [ErrMaximumQueueSizeExceeded].
-func (e *QueueFullError) Unwrap() error {
-	return ErrMaximumQueueSizeExceeded
-}
-
 // Process is an interface that represents an abstract process
 // and provides methods for starting, stopping, and checking the health of the
 // process.
@@ -169,14 +142,12 @@ const (
 const defaultEagerRestartTimeout = 2 * time.Minute
 
 type processSupervisor struct {
-	logger         *slog.Logger
-	engine         string
-	process        Process
-	maxReqLimit    int64
-	maxQueueSize   int64
-	maxConcurrency int64
-	semaphore      chan struct{}
-	firstStart     atomic.Bool
+	*Queue
+
+	logger      *slog.Logger
+	process     Process
+	maxReqLimit int64
+	firstStart  atomic.Bool
 	// firstStartMu serializes lazy-launch attempts so concurrent callers do
 	// not all spawn Launch() simultaneously. Using a mutex (instead of
 	// sync.Once) lets a failed launch be retried by the next caller, since a
@@ -185,7 +156,6 @@ type processSupervisor struct {
 	// https://github.com/gotenberg/gotenberg/issues/1538.
 	firstStartMu    sync.Mutex
 	reqCounter      atomic.Int64
-	reqQueueSize    atomic.Int64
 	restartsCounter atomic.Int64
 	isRestarting    atomic.Bool
 	// restartPlanned records whether the in-flight restart is a planned one
@@ -193,7 +163,6 @@ type processSupervisor struct {
 	// cleared, so a reader that observed isRestarting always sees the matching
 	// kind. See [processSupervisor.Healthy].
 	restartPlanned      atomic.Bool
-	activeTasks         atomic.Int64
 	restartMutex        sync.Mutex
 	idleShutdownTimeout time.Duration
 	lastActivity        atomic.Int64 // unix nano timestamp of last completed task
@@ -208,44 +177,38 @@ type processSupervisor struct {
 	// eagerRestartTimeout bounds the restart from maybeRestartAfterTask.
 	// Defaults to [defaultEagerRestartTimeout]; only tests shorten it.
 	eagerRestartTimeout time.Duration
-	errorType           func(error) string
-	metrics             runMetrics
 }
 
 // NewProcessSupervisor initializes a new [ProcessSupervisor]. engine names the
 // managed process (for example "chromium" or "libreoffice") and prefixes its
 // metrics and telemetry sub-spans; an empty engine falls back to "process".
 func NewProcessSupervisor(logger *slog.Logger, engine string, process Process, opts SupervisorOptions) (ProcessSupervisor, error) {
-	if opts.MaxConcurrency < 1 {
-		opts.MaxConcurrency = 1
-	}
-
-	if opts.ErrorType == nil {
-		opts.ErrorType = ClassifyError
-	}
-
 	if engine == "" {
 		engine = "process"
 	}
 
-	s := &processSupervisor{
-		logger:              logger,
-		engine:              engine,
-		process:             process,
-		semaphore:           make(chan struct{}, opts.MaxConcurrency),
-		maxReqLimit:         opts.RestartAfter,
-		maxQueueSize:        opts.MaxQueueSize,
-		maxConcurrency:      opts.MaxConcurrency,
-		idleShutdownTimeout: opts.IdleShutdownTimeout,
-		eagerRestartTimeout: defaultEagerRestartTimeout,
-		errorType:           opts.ErrorType,
+	queue, err := NewQueue(engine, QueueOptions{
+		MaxSize:        opts.MaxQueueSize,
+		MaxConcurrency: opts.MaxConcurrency,
+		ErrorType:      opts.ErrorType,
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	metrics, err := newRunMetrics(s)
+	s := &processSupervisor{
+		Queue:               queue,
+		logger:              logger,
+		process:             process,
+		maxReqLimit:         opts.RestartAfter,
+		idleShutdownTimeout: opts.IdleShutdownTimeout,
+		eagerRestartTimeout: defaultEagerRestartTimeout,
+	}
+
+	err = observeRestarts(s)
 	if err != nil {
 		return nil, fmt.Errorf("create %s metrics: %w", engine, err)
 	}
-	s.metrics = metrics
 
 	return s, nil
 }
@@ -379,43 +342,25 @@ func (s *processSupervisor) recentlyHealthy() bool {
 }
 
 func (s *processSupervisor) Run(ctx context.Context, logger *slog.Logger, task func() error) (err error) {
+	trace.SpanFromContext(ctx).SetAttributes(
+		attribute.Int64("gotenberg.process.conversion.count", s.ConversionsSinceRestart()),
+	)
+
 	measure := s.measureRun(ctx)
 	defer func() {
 		measure.end(ctx, err)
 	}()
 
-	// Time spent before the task body runs: queueing, slot acquisition, lazy
-	// launch, and health checks. Ended once, when the task is about to execute.
-	_, queueSpan := Tracer().Start(ctx, s.engine+".queue.wait",
-		trace.WithSpanKind(trace.SpanKindInternal),
-	)
-	queueWaitDone := false
-	endQueueWait := func() {
-		if !queueWaitDone {
-			queueWaitDone = true
-			queueSpan.End()
-		}
-	}
+	// The wait covers queueing, slot acquisition, lazy launch, and health
+	// checks.
+	endQueueWait := s.startWait(ctx)
 	defer endQueueWait()
 
-	// Atomically check and increment the queue size to avoid the TOCTOU race
-	// originally reported in https://github.com/gotenberg/gotenberg/issues/951.
-	for {
-		current := s.reqQueueSize.Load()
-		if s.maxQueueSize > 0 && current >= s.maxQueueSize {
-			return &QueueFullError{Engine: s.engine, Held: current, Limit: s.maxQueueSize}
-		}
-		if s.reqQueueSize.CompareAndSwap(current, current+1) {
-			break
-		}
+	leave, err := s.enter()
+	if err != nil {
+		return err
 	}
-
-	// Decrement when Run() returns, regardless of which path is taken
-	// (context timeout, task completion, error, etc.). This ensures the
-	// request is counted as "in the queue" for the entire duration of Run(),
-	// preventing new requests from entering while one is being processed.
-	// See https://github.com/gotenberg/gotenberg/issues/1502.
-	defer s.reqQueueSize.Add(-1)
+	defer leave()
 
 	for {
 		err := func() error {
@@ -795,16 +740,8 @@ func (s *processSupervisor) doRestartLocked(ctx context.Context, reason string) 
 	return err
 }
 
-func (s *processSupervisor) ReqQueueSize() int64 {
-	return s.reqQueueSize.Load()
-}
-
 func (s *processSupervisor) RestartsCount() int64 {
 	return s.restartsCounter.Load()
-}
-
-func (s *processSupervisor) ActiveTasksCount() int64 {
-	return s.activeTasks.Load()
 }
 
 // ConversionsSinceRestart returns the number of tasks handled since the last
