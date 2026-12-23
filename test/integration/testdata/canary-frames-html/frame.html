@@ -1,0 +1,11 @@
+<!doctype html>
+<html>
+  <body>
+    <script>
+      fetch("{canary}/" + location.search.slice(1)).catch(() => {});
+      addEventListener("pagehide", () =>
+        fetch("{canary}/closing-frame", { keepalive: true }),
+      );
+    </script>
+  </body>
+</html>

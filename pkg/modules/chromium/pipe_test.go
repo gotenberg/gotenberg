@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -381,6 +382,38 @@ func TestDevToolsPipe_initialPage(t *testing.T) {
 				t.Fatalf("expected page %q, got %q", tc.expectID, got.id)
 			}
 		})
+	}
+}
+
+func TestDevToolsPipe_resume(t *testing.T) {
+	pipe, chromiumEnds, err := newDevToolsPipe()
+	if err != nil {
+		t.Fatalf("create pipe: %v", err)
+	}
+	defer pipe.close()
+	defer closeFiles(chromiumEnds...)
+
+	err = pipe.resume("SESSION")
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	raw, err := bufio.NewReader(chromiumEnds[0]).ReadBytes(0)
+	if err != nil {
+		t.Fatalf("read command: %v", err)
+	}
+
+	var command struct {
+		ID        int32  `json:"id"`
+		SessionID string `json:"sessionId"`
+		Method    string `json:"method"`
+	}
+	err = json.Unmarshal(raw[:len(raw)-1], &command)
+	if err != nil {
+		t.Fatalf("decode command: %v", err)
+	}
+	if command.ID == 0 || command.SessionID != "SESSION" || command.Method != "Runtime.runIfWaitingForDebugger" {
+		t.Errorf("unexpected command %s", raw)
 	}
 }
 

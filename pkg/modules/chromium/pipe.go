@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsutil"
@@ -32,6 +34,8 @@ type devToolsPipe struct {
 	messages *os.File
 	reader   *bufio.Reader
 
+	// sendMu keeps the messages of concurrent senders whole.
+	sendMu    sync.Mutex
 	closeOnce sync.Once
 }
 
@@ -60,8 +64,11 @@ func newDevToolsPipe() (*devToolsPipe, []*os.File, error) {
 	return p, []*os.File{chromiumCommands, chromiumMessages}, nil
 }
 
-// send writes one message to Chromium. It is not safe for concurrent use.
+// send writes one message to Chromium.
 func (p *devToolsPipe) send(message []byte) error {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+
 	_, err := p.commands.Write(append(message, 0))
 	if err != nil {
 		return fmt.Errorf("write to Chromium: %w", err)
@@ -79,6 +86,26 @@ func (p *devToolsPipe) receive() ([]byte, error) {
 	}
 
 	return message[:len(message)-1], nil
+}
+
+// resume lets the paused target that Chromium attached to session run. For an
+// iframe, only the session Chromium attached by itself can: chromedp opens a
+// session of its own, and drives no other. It ignores the answer too, as it
+// names a session chromedp does not know.
+func (p *devToolsPipe) resume(session target.SessionID) error {
+	// Out of the way of chromedp's IDs, which count from 1.
+	const id = math.MaxInt32
+
+	message, err := json.Marshal(map[string]any{
+		"id":        id,
+		"sessionId": session,
+		"method":    runtime.CommandRunIfWaitingForDebugger,
+	})
+	if err != nil {
+		return fmt.Errorf("encode message to Chromium: %w", err)
+	}
+
+	return p.send(message)
 }
 
 // close closes both ends Gotenberg holds. Chromium exits once it reads the

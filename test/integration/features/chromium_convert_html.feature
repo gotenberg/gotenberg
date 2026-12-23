@@ -875,6 +875,38 @@ Feature: /forms/chromium/convert/html
     Then the Gotenberg container should log the following entries:
       | 'ws://127.0.0.1:9999/ssrf-websocket' targets a non-public address |
 
+  # The helper server stands for the proxy of --chromium-proxy-server, which
+  # replaces the pinning proxy: the filters of the page alone see the requests.
+  # Control for the scenario below: the iframes load, whatever their sandbox or
+  # their site, and no popup opens.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Canary in iframes loads when no filter refuses it, and no popup opens)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files     | testdata/canary-frames-html/index.html | file  |
+      | waitDelay | 2s                                     | field |
+    Then the response status code should be 200
+    Then the helper server should have received the following canary request(s):
+      | sandboxed  |
+      | inline     |
+      | cross-site |
+
+  # An iframe with a process of its own, a popup, and what a page requests as it
+  # closes are out of reach of the filters of the page alone.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Canary in iframes and popups never leaves)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper}                               |
+      | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files     | testdata/canary-frames-html/index.html | file  |
+      | waitDelay | 2s                                     | field |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+
   # The files uploaded with a request answer to no outbound rule: the page
   # renders whole with everything denied, and its fetch is refused.
   @chromium-ssrf

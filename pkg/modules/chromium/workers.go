@@ -24,32 +24,33 @@ import (
 // anyway, nor can one that a network page starts. So the lock applies
 // whatever the flags.
 
-// dedicatedWorkers selects the targets a page or a worker starts that run
-// scripts out of reach of the page's Fetch domain: dedicated workers. Other
-// child targets, such as out-of-process iframes, are not auto-attached, as
-// they would wait for a debugger that never resumes them.
-var dedicatedWorkers = target.Filter{{Type: "worker"}, {Exclude: true}}
+// childTargets selects the targets a page, an iframe or a worker starts that
+// run scripts out of reach of its Fetch domain: dedicated workers, and iframes
+// with a process of their own. Any other child target is not auto-attached, as
+// it would wait for a debugger that never resumes it.
+var childTargets = target.Filter{{Type: "worker"}, {Type: "iframe"}, {Exclude: true}}
 
 // browserWorkers selects the workers no page owns: shared and service
 // workers. The browser session auto-attaches them.
 var browserWorkers = target.Filter{{Type: "shared_worker"}, {Type: "service_worker"}, {Exclude: true}}
 
-// pauseWorkersOnStart makes the dedicated workers of the target ctx runs
-// against start paused, so that [lockWorker] locks each before it runs. It
-// replaces chromedp's auto-attach of the target, which lets them run at once.
-func pauseWorkersOnStart() chromedp.Action {
-	return target.SetAutoAttach(true, true).WithFlatten(true).WithFilter(dedicatedWorkers)
+// pauseChildrenOnStart makes the [childTargets] of the target ctx runs against
+// start paused, so that [lockWorker] and [filterFrame] get to each before it
+// runs. It replaces chromedp's auto-attach of the target, which lets them run
+// at once.
+func pauseChildrenOnStart() chromedp.Action {
+	return target.SetAutoAttach(true, true).WithFlatten(true).WithFilter(childTargets)
 }
 
-// pauseWorkersActionFunc runs [pauseWorkersOnStart] on the page, before it
+// pauseChildrenActionFunc runs [pauseChildrenOnStart] on the page, before it
 // navigates.
-func pauseWorkersActionFunc(logger *slog.Logger) chromedp.ActionFunc {
+func pauseChildrenActionFunc(logger *slog.Logger) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
-		logger.DebugContext(ctx, "start workers paused")
+		logger.DebugContext(ctx, "start workers and iframes paused")
 
-		err := pauseWorkersOnStart().Do(ctx)
+		err := pauseChildrenOnStart().Do(ctx)
 		if err != nil {
-			return fmt.Errorf("start workers paused: %w", err)
+			return fmt.Errorf("start workers and iframes paused: %w", err)
 		}
 
 		return nil
@@ -80,7 +81,7 @@ func lockBrowserWorkers(ctx, browserCtx context.Context, logger *slog.Logger) er
 }
 
 // listenForWorkers locks with [lockWorker] every worker the target of ctx
-// starts paused, see [pauseWorkersOnStart].
+// starts paused, see [pauseChildrenOnStart].
 func listenForWorkers(ctx context.Context, logger *slog.Logger) {
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if e, ok := ev.(*target.EventAttachedToTarget); ok && isPausedWorker(e) {
@@ -122,7 +123,7 @@ func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) 
 
 	err := chromedp.Run(workerCtx,
 		network.SetBlockedURLs([]string{"file://*"}),
-		pauseWorkersOnStart(),
+		pauseChildrenOnStart(),
 		runtime.RunIfWaitingForDebugger(),
 	)
 	if err != nil {

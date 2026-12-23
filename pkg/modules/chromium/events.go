@@ -168,6 +168,11 @@ type eventRequestPausedOptions struct {
 	outbound            *gotenberg.OutboundPolicy
 	allowedFilePrefixes []string
 	extraHttpHeaders    []ExtraHttpHeader
+	// scopeBudget is shared by every scope match of the conversion, across all
+	// the paused requests of its page and iframes.
+	scopeBudget *scopeMatchBudget
+	// sessions counts the paused requests that wait for their answer.
+	sessions *tabSessions
 }
 
 // logContext returns the context a log record of the listener carries: the
@@ -191,14 +196,12 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 		logger.DebugContext(ctx, fmt.Sprintf("extra HTTP headers: %s", extraHttpHeaderNames(options.extraHttpHeaders)))
 	}
 
-	// Shared by every scope match of this conversion, across all paused
-	// requests. Its lifetime is the conversion, as this function is called once
-	// per conversion with that conversion's context.
-	budget := newScopeMatchBudget(scopeMatchBudgetPerConversion)
-
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if e, ok := ev.(*fetch.EventRequestPaused); ok {
+			options.sessions.paused.Add(1)
 			go func() {
+				defer options.sessions.paused.Add(-1)
+
 				// The logs name the URL without its credentials, query and
 				// fragment, which may hold a token.
 				requestURL := gotenberg.RedactURL(e.Request.URL)
@@ -294,7 +297,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 							continue
 						}
 
-						if !budget.tryAcquire() {
+						if !options.scopeBudget.tryAcquire() {
 							// Treat the remaining scoped headers as non-matching rather
 							// than spending more CPU on a request the client may already
 							// have given up on.
@@ -304,7 +307,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 
 						matchStart := time.Now()
 						ok, err := gotenberg.MatchPattern(header.Scope, e.Request.URL)
-						budget.consume(time.Since(matchStart))
+						options.scopeBudget.consume(time.Since(matchStart))
 
 						switch {
 						case err != nil:

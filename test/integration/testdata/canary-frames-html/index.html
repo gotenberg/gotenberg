@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+  <body>
+    <p>frames and popups</p>
+    <iframe
+      sandbox="allow-scripts"
+      src="http://192.0.2.1:8080/canary-page/testdata/canary-frames-html/frame.html?sandboxed"
+    ></iframe>
+    <iframe
+      sandbox="allow-scripts"
+      srcdoc="<script>fetch('http://192.0.2.1:8080/canary/inline').catch(() => {})</script>"
+    ></iframe>
+    <iframe
+      src="http://192.0.2.2:8080/canary-page/testdata/canary-frames-html/frame.html?cross-site"
+    ></iframe>
+    <a
+      id="popup"
+      target="_blank"
+      rel="noopener"
+      href="http://192.0.2.1:8080/canary-page/testdata/canary-frames-html/frame.html?popup"
+    ></a>
+    <script>
+      addEventListener("pagehide", () =>
+        fetch("http://192.0.2.1:8080/canary/closing", { keepalive: true }),
+      );
+      document.getElementById("popup").click();
+      window.open(
+        "http://192.0.2.1:8080/canary-page/testdata/canary-frames-html/frame.html?window",
+      );
+    </script>
+  </body>
+</html>

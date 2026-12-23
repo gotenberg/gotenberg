@@ -252,6 +252,9 @@ func TestChromiumDisableFeatures(t *testing.T) {
 	for _, feature := range []string{
 		// chromedp.DefaultExecAllocatorOptions.
 		"site-per-process",
+		// A sandboxed srcdoc iframe with a process of its own runs before its
+		// filters.
+		"IsolateSandboxedIframes",
 		"Translate",
 		"BlinkGenPropertyTrees",
 		// The address-bar popup WebUI, built even in headless.

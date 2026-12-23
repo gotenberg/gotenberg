@@ -124,7 +124,7 @@ func TestChromiumBrowser_live_workersLockedOutOfFiles(t *testing.T) {
 				network.Enable(),
 				fetch.Enable(),
 				runtime.Enable(),
-				pauseWorkersActionFunc(logger),
+				pauseChildrenActionFunc(logger),
 				chromedp.Navigate("file://" + filepath.Join(root, "req", "index.html")),
 				chromedp.Poll("document.title.length > 0", nil),
 				chromedp.Title(&title),

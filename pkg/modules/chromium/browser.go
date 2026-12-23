@@ -20,7 +20,6 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -52,7 +51,11 @@ import (
 // start, which helps no conversion and logs blocked CONNECTs in locked-down
 // deployments.
 // See https://github.com/gotenberg/gotenberg/issues/1706.
-const chromiumDisableFeatures = "site-per-process,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying"
+//
+// IsolateSandboxedIframes would give a sandboxed srcdoc iframe a process of its
+// own, which Chromium does not start paused: it would run before its filters,
+// see [filterFrame].
+const chromiumDisableFeatures = "site-per-process,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying"
 
 // chromiumGaiaUrl replaces Chromium's Google sign-in URL with a closed
 // loopback port. No feature switch stops the ListAccounts calls Chromium
@@ -137,6 +140,9 @@ type chromiumBrowser struct {
 	// pid is the browser process, which the memory watch reads with its
 	// descendants, the renderers. Set by Start, under ctxMu.
 	pid int
+	// pipe carries the few commands chromedp cannot send. Set by Start, under
+	// ctxMu.
+	pipe *devToolsPipe
 	// watchMu guards inFlight and stopWatching: the memory of Chromium is
 	// watched while at least one conversion runs.
 	watchMu      sync.Mutex
@@ -321,6 +327,7 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 	b.ctx = browserCtx
 	b.cancelFunc = stop
 	b.pid = process.cmd.Process.Pid
+	b.pipe = process.pipe
 	b.memoryExceeded.Store(0)
 	b.isStarted.Store(true)
 
@@ -433,6 +440,10 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		// The switches of chromedp.DefaultExecAllocatorOptions (chromedp
 		// v0.14.2), which Gotenberg keeps while it starts Chromium itself.
 		// Revisit this list when bumping chromedp.
+		//
+		// All but disable-popup-blocking: a popup is a page of its own, never
+		// part of the PDF, and no filter sees what it loads. Without a user to
+		// click, Chromium's popup blocker refuses them all.
 		"no-first-run":                           true,
 		"no-default-browser-check":               true,
 		"headless":                               true,
@@ -449,7 +460,6 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		"disable-extensions":                     true,
 		"disable-hang-monitor":                   true,
 		"disable-ipc-flooding-protection":        true,
-		"disable-popup-blocking":                 true,
 		"disable-prompt-on-repost":               true,
 		"disable-renderer-backgrounding":         true,
 		"disable-sync":                           true,
@@ -717,7 +727,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		network.Enable(),
 		fetch.Enable(),
 		runtime.Enable(),
-		pauseWorkersActionFunc(logger),
+		pauseChildrenActionFunc(logger),
 		clearCacheActionFunc(logger, b.arguments.clearCache),
 		clearCookiesActionFunc(logger, b.arguments.clearCookies),
 		clearStorageActionFunc(logger, b.arguments.clearStorage, url),
@@ -734,8 +744,6 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// PDF specific.
 		printToPdfActionFunc(ctx, logger, outputPath, options),
-		// Teardown.
-		page.Close(),
 	})
 }
 
@@ -746,7 +754,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		network.Enable(),
 		fetch.Enable(),
 		runtime.Enable(),
-		pauseWorkersActionFunc(logger),
+		pauseChildrenActionFunc(logger),
 		clearCacheActionFunc(logger, b.arguments.clearCache),
 		clearCookiesActionFunc(logger, b.arguments.clearCookies),
 		clearStorageActionFunc(logger, b.arguments.clearStorage, url),
@@ -764,8 +772,6 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// Screenshot specific.
 		captureScreenshotActionFunc(logger, outputPath, options),
-		// Teardown.
-		page.Close(),
 	})
 }
 
@@ -853,37 +859,99 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	// The tab derives from the browser, not from the request, but must not
 	// outlive it: the supervisor holds the request's slot until do returns.
-	// It ends with the request's own cause, so that a wait tells a deadline
-	// from a client that went away.
-	requestCtx, requestCancel := context.WithCancelCause(b.ctx)
-	defer requestCancel(nil)
-	stopCancelOnRequest := context.AfterFunc(ctx, func() { requestCancel(context.Cause(ctx)) })
-	defer stopCancelOnRequest()
-	timeoutCtx, timeoutCancel := context.WithDeadline(requestCtx, deadline)
-	defer timeoutCancel()
+	openCtx, openCancel := endWithRequest(b.ctx, ctx, deadline)
+	defer openCancel()
 
-	var taskOpts []chromedp.ContextOption
+	var tabOpts []chromedp.ContextOption
 	if !b.arguments.sharedBrowserContext {
-		browserContextID, targetID, err := b.newIsolatedTarget(timeoutCtx, logger)
+		browserContextID, targetID, err := b.newIsolatedTarget(openCtx, logger)
 		if err != nil {
 			return fmt.Errorf("create isolated browser context: %w", err)
 		}
-		// Deferred before taskCancel, so it runs after the tab is closed.
+		// Deferred before closeTab, so it runs after the tab is closed.
 		defer b.disposeBrowserContext(logger, browserContextID)
-		taskOpts = append(taskOpts, chromedp.WithTargetID(targetID))
+		tabOpts = append(tabOpts, chromedp.WithTargetID(targetID))
 	}
 
-	taskCtx, taskCancel := chromedp.NewContext(timeoutCtx, taskOpts...)
+	// chromedp drops the session of a tab, its filters with it, as soon as the
+	// tab's context ends. The page is still there, and what it then requests is
+	// not filtered. So the tab outlives its tasks until closeTab returns.
+	graceCtx, graceCancel := context.WithDeadline(b.ctx, deadline.Add(tabCloseTimeout))
+	defer graceCancel()
+	tabCtx, tabCancel := chromedp.NewContext(graceCtx, tabOpts...)
+	defer tabCancel()
+
+	taskCtx, taskCancel := endWithRequest(tabCtx, ctx, deadline)
 	defer taskCancel()
 
 	failures := new(conversionFailures)
-	b.listen(ctx, taskCtx, taskCancel, logger, options, aggregate, failures)
+	sessions := &tabSessions{page: tabCtx}
+	b.listen(ctx, tabCtx, taskCtx, taskCancel, logger, options, aggregate, failures, sessions)
 
-	runErr := chromedp.Run(taskCtx, tasks...)
+	// A tab that opens is blank: it may end with the request.
+	keepTab := context.AfterFunc(taskCtx, tabCancel)
+	runErr := chromedp.Run(tabCtx)
+	keepTab()
+	if runErr == nil {
+		defer func() {
+			// What the page does from now on fails no conversion.
+			taskCancel()
+			closeTab(tabCtx, logger, sessions)
+		}()
+		runErr = chromedp.Run(taskCtx, tasks...)
+	}
 
 	runErr = requestError(ctx, runErr)
 
 	return failures.err(runErr, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed)
+}
+
+// tabCloseTimeout bounds how long a tab may take to close.
+const tabCloseTimeout = 5 * time.Second
+
+// endWithRequest derives from parent a context that ends with request, and at
+// deadline. It ends with the request's own cause, so that a wait tells a
+// deadline from a client that went away.
+func endWithRequest(parent, request context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	causeCtx, causeCancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(request, func() { causeCancel(context.Cause(request)) })
+	ctx, cancel := context.WithDeadline(causeCtx, deadline)
+
+	return ctx, func() {
+		stop()
+		cancel()
+		causeCancel(nil)
+	}
+}
+
+// closeTab closes the tab of ctx, and returns once it is gone. A page may send
+// a last request as it closes, which outlives the filters: sessions blocks it.
+func closeTab(ctx context.Context, logger *slog.Logger, sessions *tabSessions) {
+	ctx, cancel := context.WithTimeout(ctx, tabCloseTimeout)
+	defer cancel()
+
+	c := chromedp.FromContext(ctx)
+	gone := make(chan struct{})
+	markGone := sync.OnceFunc(func() { close(gone) })
+	chromedp.ListenBrowser(ctx, func(ev any) {
+		if e, ok := ev.(*target.EventTargetDestroyed); ok && e.TargetID == c.Target.TargetID {
+			markGone()
+		}
+	})
+
+	sessions.block(ctx, logger)
+
+	err := target.CloseTarget(c.Target.TargetID).Do(cdp.WithExecutor(ctx, c.Browser))
+	if err == nil {
+		select {
+		case <-gone:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err != nil {
+		logger.DebugContext(ctx, fmt.Sprintf("close tab: %s", err))
+	}
 }
 
 // watchMemory counts a conversion in flight, and watches the memory of
@@ -947,11 +1015,12 @@ func requestError(ctx context.Context, runErr error) error {
 	return fmt.Errorf("%w: %w", ctx.Err(), runErr)
 }
 
-// listen registers the event listeners of one conversion on taskCtx. They
+// listen registers the event listeners of one conversion. Those that filter
+// requests live as long as the tab, on tabCtx. The others live on taskCtx: they
 // record what fails the conversion in failures, and some cancel taskCtx so
 // that the conversion stops at once. Their log records about the page carry
 // requestCtx, the client request's, for its trace.
-func (b *chromiumBrowser) listen(requestCtx, taskCtx context.Context, taskCancel context.CancelFunc, logger *slog.Logger, options Options, aggregate *networkAggregate, failures *conversionFailures) {
+func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, taskCancel context.CancelFunc, logger *slog.Logger, options Options, aggregate *networkAggregate, failures *conversionFailures, sessions *tabSessions) {
 	// Accumulate per-conversion network activity for telemetry.
 	listenForNetworkActivity(taskCtx, aggregate)
 
@@ -959,13 +1028,15 @@ func (b *chromiumBrowser) listen(requestCtx, taskCtx context.Context, taskCancel
 	// If a request does not pass the validation, we make it fail. It also set
 	// the extra HTTP headers, if any.
 	// See https://github.com/gotenberg/gotenberg/issues/1011.
-	listenForEventRequestPaused(taskCtx, logger, eventRequestPausedOptions{
+	requestPausedOptions := eventRequestPausedOptions{
 		requestCtx:          requestCtx,
 		localPage:           options.LocalPage,
 		outbound:            &b.arguments.outbound,
 		allowedFilePrefixes: options.AllowedFilePrefixes,
 		extraHttpHeaders:    options.ExtraHttpHeaders,
-	})
+		scopeBudget:         newScopeMatchBudget(scopeMatchBudgetPerConversion),
+		sessions:            sessions,
+	}
 
 	// WebSocket handshakes never surface as fetch.EventRequestPaused, so
 	// listenForEventRequestPaused above cannot filter them. Validate them
@@ -980,12 +1051,21 @@ func (b *chromiumBrowser) listen(requestCtx, taskCtx context.Context, taskCancel
 		webSocketOptions.decideTunnel = b.pinningProxy.DecideTunnel
 	}
 
-	listenForEventWebSocketCreated(taskCtx, logger, webSocketOptions)
+	// The page and the iframes with a process of their own each have a session,
+	// which sees its own requests alone.
+	filter := frameFilter{sessions: sessions, resume: b.pipe.resume}
+	filter.listen = func(ctx context.Context) {
+		listenForEventRequestPaused(ctx, logger, requestPausedOptions)
+		listenForEventWebSocketCreated(ctx, logger, webSocketOptions)
 
-	// Workers load what they want out of reach of the listeners above. They
-	// start paused, see pauseWorkersActionFunc, and stay locked out of
-	// file:// URLs.
-	listenForWorkers(taskCtx, logger)
+		// Workers load what they want out of reach of the listeners above.
+		// They start paused, see pauseChildrenActionFunc, and stay locked out
+		// of file:// URLs.
+		listenForWorkers(ctx, logger)
+
+		listenForFrames(ctx, logger, filter)
+	}
+	filter.listen(tabCtx)
 
 	// See:
 	// https://github.com/gotenberg/gotenberg/issues/613.
