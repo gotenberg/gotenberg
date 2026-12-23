@@ -21,9 +21,9 @@ import (
 // loaded from a file:// URL, as the HTML and Markdown routes load theirs, and
 // some pages from another site. Such an iframe is a target, and the
 // Fetch domain of the page does not see its requests: the outbound filters, the
-// file:// prefixes and the extra HTTP headers would not apply to it. Gotenberg
-// starts each one paused, registers the page's filters on it, and only then
-// lets it run.
+// file:// prefixes, the extra HTTP headers, the user agent and the switch that
+// turns JavaScript off would not apply to it. Gotenberg starts each one paused,
+// sets it up as the page, and only then lets it run.
 
 // frameFilter is what [filterFrame] does to an iframe.
 type frameFilter struct {
@@ -31,6 +31,9 @@ type frameFilter struct {
 	sessions *tabSessions
 	// listen registers the listeners of the conversion that filter requests.
 	listen func(ctx context.Context)
+	// setup is what the conversion sets on the page before it loads, and that
+	// does not reach the iframe by itself.
+	setup []chromedp.Action
 	// resume lets the paused target attached to a session run.
 	resume func(session target.SessionID) error
 }
@@ -67,11 +70,11 @@ func filterFrame(parent context.Context, logger *slog.Logger, ev *target.EventAt
 
 	err := attachToPausedFrame(frameCtx)
 	if err == nil {
-		err = chromedp.Run(frameCtx,
+		err = chromedp.Run(frameCtx, append([]chromedp.Action{
 			network.Enable(),
 			fetch.Enable(),
 			pauseChildrenOnStart(),
-		)
+		}, filter.setup...)...)
 	}
 	if err == nil && !filter.sessions.add(frameCtx) {
 		// The tab is closing.

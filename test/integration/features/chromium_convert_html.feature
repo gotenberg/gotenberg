@@ -907,6 +907,18 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
 
+  # An iframe with a process of its own follows the page: no script of it runs.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Canary in iframes never leaves with JavaScript disabled)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER       | {helper} |
+      | CHROMIUM_DISABLE_JAVASCRIPT | true     |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/canary-frames-html/index.html | file |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+
   # The files uploaded with a request answer to no outbound rule: the page
   # renders whole with everything denied, and its fetch is refused.
   @chromium-ssrf

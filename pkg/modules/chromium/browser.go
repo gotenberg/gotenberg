@@ -1053,7 +1053,14 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 
 	// The page and the iframes with a process of their own each have a session,
 	// which sees its own requests alone.
-	filter := frameFilter{sessions: sessions, resume: b.pipe.resume}
+	filter := frameFilter{
+		sessions: sessions,
+		setup: []chromedp.Action{
+			disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
+			userAgentOverride(logger, options.UserAgent),
+		},
+		resume: b.pipe.resume,
+	}
 	filter.listen = func(ctx context.Context) {
 		listenForEventRequestPaused(ctx, logger, requestPausedOptions)
 		listenForEventWebSocketCreated(ctx, logger, webSocketOptions)
