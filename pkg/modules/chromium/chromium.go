@@ -543,8 +543,8 @@ func (mod *Chromium) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("chromium-ignore-certificate-errors", false, "Ignore the certificate errors")
 			fs.Bool("chromium-disable-web-security", false, "Don't enforce the same-origin policy")
 			fs.Bool("chromium-allow-file-access-from-files", false, "Allow file:// URIs to read other file:// URIs")
-			fs.String("chromium-host-resolver-rules", "", "Set custom mappings to the host resolver, such as MAP intranet.local 10.0.0.5. The internal DNS-rebinding pinning proxy applies them and checks the address a rule maps a host to, so --chromium-deny-private-ips (CHROMIUM_DENY_PRIVATE_IPS) and --chromium-deny-public-ips (CHROMIUM_DENY_PUBLIC_IPS) still hold")
-			fs.String("chromium-proxy-server", "", "Set the outbound proxy server; this switch only affects HTTP and HTTPS requests. Setting it turns off the internal DNS-rebinding pinning proxy: your proxy resolves each host after Gotenberg checks it, so a DNS rebinding can slip past --chromium-deny-private-ips (CHROMIUM_DENY_PRIVATE_IPS) and --chromium-deny-public-ips (CHROMIUM_DENY_PUBLIC_IPS)")
+			fs.String("chromium-host-resolver-rules", "", "Set custom mappings to the host resolver, such as MAP intranet.local 10.0.0.5. The internal DNS-rebinding pinning proxy applies them and checks the address a rule maps a host to, so --outbound-deny (OUTBOUND_DENY) and --chromium-outbound-deny (CHROMIUM_OUTBOUND_DENY) still hold")
+			fs.String("chromium-proxy-server", "", "Set the outbound proxy server; this switch only affects HTTP and HTTPS requests. Setting it turns off the internal DNS-rebinding pinning proxy: your proxy resolves each host after Gotenberg checks it, so a DNS rebinding can slip past the private, public and address values of --outbound-deny (OUTBOUND_DENY) and --chromium-outbound-deny (CHROMIUM_OUTBOUND_DENY)")
 			fs.Bool("chromium-enable-environment-proxy", false, "Route Chromium's outbound requests through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials. Use this instead of --chromium-proxy-server for authenticated proxies, and leave --chromium-proxy-server and --chromium-host-resolver-rules unset")
 			fs.StringSlice("chromium-allow-list", []string{}, `Set the allowed URLs for Chromium using regular expressions - supports multiple values. A match bypasses --chromium-deny-private-ips (CHROMIUM_DENY_PRIVATE_IPS) and --chromium-deny-public-ips (CHROMIUM_DENY_PUBLIC_IPS), so terminate the host or the pattern also matches suffix hosts, for example ^https?://internal\.svc(:|/|$)`)
 			fs.StringSlice("chromium-deny-list", []string{defaultDenyListPattern}, "Set the denied URLs for Chromium using regular expressions - supports multiple values. A Web Worker's HTTPS request shows its host only: the list sees https://host/, so a rule that names a path cannot refuse it")
@@ -557,6 +557,7 @@ func (mod *Chromium) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("chromium-disable-javascript", false, "Disable JavaScript")
 			fs.Bool("chromium-disable-routes", false, "Disable the routes")
 			fs.Bool("chromium-debug-protocol", false, "Log every DevTools Protocol message between Gotenberg and Chromium at the debug level of --log-level (LOG_LEVEL). The messages carry URLs, cookies and header values whole, credentials included: enable it only to troubleshoot")
+			gotenberg.AddModuleOutboundFlags(fs, "chromium", "the Chromium requests")
 
 			return fs
 		}(),
@@ -583,6 +584,11 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 
 	sharedBrowserContext := flags.MustBool("chromium-shared-browser-context")
 
+	outbound, err := gotenberg.NewOutboundPolicy(&flags, "chromium")
+	if err != nil {
+		return fmt.Errorf("create outbound policy: %w", err)
+	}
+
 	mod.args = browserArguments{
 		binPath:                  binPath,
 		allowInsecureLocalhost:   flags.MustBool("chromium-allow-insecure-localhost"),
@@ -591,16 +597,12 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		allowFileAccessFromFiles: flags.MustBool("chromium-allow-file-access-from-files"),
 		hostResolverRules:        flags.MustString("chromium-host-resolver-rules"),
 		proxyServer:              flags.MustString("chromium-proxy-server"),
-		enableEnvironmentProxy:   flags.MustBool("chromium-enable-environment-proxy"),
 		wsUrlReadTimeout:         flags.MustDuration("chromium-start-timeout"),
 		maxMemory:                uint64(max(flags.MustHumanReadableBytes("chromium-max-memory"), 0)),
 		hyphenDataDirPath:        hyphenDataDirPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
-		allowList:            flags.MustRegexpSlice("chromium-allow-list"),
-		denyList:             flags.MustRegexpSlice("chromium-deny-list"),
-		denyPrivateIPs:       flags.MustBool("chromium-deny-private-ips"),
-		denyPublicIPs:        flags.MustBool("chromium-deny-public-ips"),
+		outbound:             outbound,
 		sharedBrowserContext: sharedBrowserContext,
 		// An isolated conversion starts from an empty browser context that
 		// is disposed afterward, so there is nothing to clear.
@@ -694,13 +696,6 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 func (mod *Chromium) Validate() error {
 	if mod.maxConcurrency < 1 || mod.maxConcurrency > 6 {
 		return fmt.Errorf("chromium-max-concurrency must be between 1 and 6, got %d", mod.maxConcurrency)
-	}
-
-	if mod.args.enableEnvironmentProxy {
-		proxyErr := gotenberg.ValidateEnvironmentProxyVariables()
-		if proxyErr != nil {
-			return fmt.Errorf("--chromium-enable-environment-proxy is set: %w", proxyErr)
-		}
 	}
 
 	_, err := os.Stat(mod.args.binPath)

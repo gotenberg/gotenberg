@@ -40,6 +40,8 @@ func Run() {
 	fs.Bool("log-std-enable-gcp-fields", false, "Use GCP-compatible field names in log output")
 	fs.String("log-std-level-case", gotenberg.LowerLevelCase, "Set the case of the level field in the logs Gotenberg writes to standard error, either lower or upper")
 
+	gotenberg.AddOutboundFlags(fs)
+
 	descriptors := gotenberg.GetModuleDescriptors()
 	for _, desc := range descriptors {
 		fs.AddFlagSet(desc.FlagSet)
@@ -100,6 +102,8 @@ func Run() {
 		logger.ErrorContext(bgCtx, msg, slog.Any("error", err))
 		os.Exit(1)
 	}
+
+	parsedFlags.WarnDeprecated(bgCtx, logger)
 
 	ctx := gotenberg.NewContext(parsedFlags, descriptors)
 

@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dlclark/regexp2/v2"
 	flag "github.com/spf13/pflag"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
@@ -19,18 +18,14 @@ func init() {
 // Webhook is a module that provides a middleware for uploading output files
 // to any destinations in an asynchronous fashion.
 type Webhook struct {
-	enableSyncMode         bool
-	allowList              []*regexp2.Regexp
-	denyList               []*regexp2.Regexp
-	denyPrivateIPs         bool
-	denyPublicIPs          bool
-	enableEnvironmentProxy bool
-	maxRetry               int
-	retryMinWait           time.Duration
-	retryMaxWait           time.Duration
-	clientTimeout          time.Duration
-	asyncCount             atomic.Int64
-	disable                bool
+	enableSyncMode bool
+	outbound       gotenberg.OutboundPolicy
+	maxRetry       int
+	retryMinWait   time.Duration
+	retryMaxWait   time.Duration
+	clientTimeout  time.Duration
+	asyncCount     atomic.Int64
+	disable        bool
 }
 
 // Descriptor returns an [Webhook]'s module descriptor.
@@ -50,6 +45,7 @@ func (w *Webhook) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Duration("webhook-retry-max-wait", time.Duration(30)*time.Second, "Set the maximum duration to wait before trying to call the webhook again")
 			fs.Duration("webhook-client-timeout", time.Duration(30)*time.Second, "Set the time limit for requests to the webhook")
 			fs.Bool("webhook-disable", false, "Disable the webhook feature")
+			gotenberg.AddModuleOutboundFlags(fs, "webhook", "the webhook requests")
 
 			return fs
 		}(),
@@ -61,17 +57,18 @@ func (w *Webhook) Descriptor() gotenberg.ModuleDescriptor {
 func (w *Webhook) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
 	w.enableSyncMode = flags.MustBool("webhook-enable-sync-mode")
-	w.allowList = flags.MustRegexpSlice("webhook-allow-list")
-	w.denyList = flags.MustRegexpSlice("webhook-deny-list")
-	w.denyPrivateIPs = flags.MustBool("webhook-deny-private-ips")
-	w.denyPublicIPs = flags.MustBool("webhook-deny-public-ips")
-	w.enableEnvironmentProxy = flags.MustBool("webhook-enable-environment-proxy")
 	w.maxRetry = flags.MustInt("webhook-max-retry")
 	w.retryMinWait = flags.MustDuration("webhook-retry-min-wait")
 	w.retryMaxWait = flags.MustDuration("webhook-retry-max-wait")
 	w.clientTimeout = flags.MustDuration("webhook-client-timeout")
 	w.disable = flags.MustBool("webhook-disable")
 	w.asyncCount.Store(0)
+
+	outbound, err := gotenberg.NewOutboundPolicy(&flags, "webhook")
+	if err != nil {
+		return fmt.Errorf("create outbound policy: %w", err)
+	}
+	w.outbound = outbound
 
 	return nil
 }
@@ -113,25 +110,10 @@ func (w *Webhook) AsyncCount() int64 {
 	return w.asyncCount.Load()
 }
 
-// Validate checks the module's configuration.
-func (w *Webhook) Validate() error {
-	if !w.enableEnvironmentProxy {
-		return nil
-	}
-
-	err := gotenberg.ValidateEnvironmentProxyVariables()
-	if err != nil {
-		return fmt.Errorf("--webhook-enable-environment-proxy is set: %w", err)
-	}
-
-	return nil
-}
-
 // Interface guards.
 var (
 	_ gotenberg.Module        = (*Webhook)(nil)
 	_ gotenberg.Provisioner   = (*Webhook)(nil)
-	_ gotenberg.Validator     = (*Webhook)(nil)
 	_ api.MiddlewareProvider  = (*Webhook)(nil)
 	_ api.AsynchronousCounter = (*Webhook)(nil)
 )

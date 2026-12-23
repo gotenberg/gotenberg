@@ -463,6 +463,7 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("libreoffice-deny-public-ips", false, "Reject the requests LibreOffice sends whose host resolves to a public IP address. "+outboundScope+". Enable on air-gapped or data-governed deployments to prevent outbound traffic from leaving a private network")
 			fs.Bool("libreoffice-enable-macros", false, "Run the macros of the converted documents, including the ones bound to document events such as load. Macros run code inside the container: enable it only for trusted documents")
 			fs.Bool("libreoffice-enable-environment-proxy", false, "Route LibreOffice outbound fetches through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials")
+			gotenberg.AddModuleOutboundFlags(fs, "libreoffice", "the LibreOffice requests")
 
 			return fs
 		}(),
@@ -485,19 +486,18 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 		return errors.New("LOK_BIN_PATH environment variable is not set")
 	}
 
+	outbound, err := gotenberg.NewOutboundPolicy(&flags, "libreoffice")
+	if err != nil {
+		return fmt.Errorf("create outbound policy: %w", err)
+	}
+
 	a.args = libreOfficeArguments{
 		binPath:      libreOfficeBinPath,
 		lokBinPath:   lokBinPath,
 		startTimeout: flags.MustDuration("libreoffice-start-timeout"),
 		maxMemory:    uint64(max(flags.MustHumanReadableBytes("libreoffice-max-memory"), 0)),
 		enableMacros: flags.MustBool("libreoffice-enable-macros"),
-		proxyOptions: gotenberg.OutboundProxyOptions{
-			AllowList:              flags.MustRegexpSlice("libreoffice-allow-list"),
-			DenyList:               flags.MustRegexpSlice("libreoffice-deny-list"),
-			DenyPrivateIPs:         flags.MustBool("libreoffice-deny-private-ips"),
-			DenyPublicIPs:          flags.MustBool("libreoffice-deny-public-ips"),
-			EnableEnvironmentProxy: flags.MustBool("libreoffice-enable-environment-proxy"),
-		},
+		outbound:     outbound,
 	}
 
 	// Logger.
@@ -556,13 +556,6 @@ func (a *Api) Validate() error {
 	_, statErr = os.Stat(a.args.lokBinPath)
 	if os.IsNotExist(statErr) {
 		err = errors.Join(err, fmt.Errorf("lok binary does not exist at %q; check the LOK_BIN_PATH environment variable: %w", a.args.lokBinPath, statErr))
-	}
-
-	if a.args.proxyOptions.EnableEnvironmentProxy {
-		proxyErr := gotenberg.ValidateEnvironmentProxyVariables()
-		if proxyErr != nil {
-			err = errors.Join(err, fmt.Errorf("--libreoffice-enable-environment-proxy is set: %w", proxyErr))
-		}
 	}
 
 	return err

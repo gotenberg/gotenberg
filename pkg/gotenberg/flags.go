@@ -122,7 +122,7 @@ func (f *ParsedFlags) MustHumanReadableBytes(name string) int64 {
 // every pattern they compile, which is how all four production lists are
 // built. Patterns compiled any other way keep regexp2's default of
 // math.MaxInt64, which it treats as no timeout at all, so a hand-built slice
-// must set this itself before reaching [DecideOutbound].
+// must set this itself before reaching [OutboundPolicy.Decide].
 //
 // The ceiling is wall-clock. Match through [MatchPattern] rather than calling
 // regexp2 directly: a match that never approaches the ceiling still aborts if

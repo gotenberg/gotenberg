@@ -574,6 +574,57 @@ Feature: /forms/chromium/convert/url
     Then the response status code should be 403
     Then the helper server should NOT have received a canary request
 
+  # The outbound deny rules hold whatever the allow-list matches: the harness
+  # sets it to every URL.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/url (Main URL canary on an outbound-denied address never leaves)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST | .+      |
+      | OUTBOUND_DENY       | private |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper}/canary/main | field |
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
+    Then the helper server should NOT have received a canary request
+
+  # An outbound exception wins over what is denied, for the page and for its
+  # resources.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/url (Canary resources load from an outbound-excepted host)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST           |                      |
+      | OUTBOUND_DENY                 | all                  |
+      | CHROMIUM_OUTBOUND_DENY_EXCEPT | host.docker.internal |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url       | {helper}/canary-page/testdata/canary-html/index.html | field |
+      | waitDelay | 1s                                                   | field |
+    Then the response status code should be 200
+    Then the helper server should have received the following canary request(s):
+      | style.css   |
+      | script.js   |
+      | image.png   |
+      | fetch       |
+      | eventsource |
+
+  # The main URL is an exception, the address it redirects to is not.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/url (Redirect to an outbound-denied address is refused)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST  |                      |
+      | OUTBOUND_DENY        | private              |
+      | OUTBOUND_DENY_EXCEPT | host.docker.internal |
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper}/redirect-to-private | field |
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | "url":"http://127.0.0.1:9999/redirected","rule":"outbound-deny","value":"private" |
+
   Scenario: POST /forms/chromium/convert/url (Main URL resolves to a non-public IP, deny-private-ips on with allow-list bypass)
     Given I have a Gotenberg container with the following environment variable(s):
       | CHROMIUM_ALLOW_LIST       | .+   |

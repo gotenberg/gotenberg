@@ -112,7 +112,7 @@ func TestOutboundProxy_Forward_Pinned_Success(t *testing.T) {
 
 	var decideCalls atomic.Int32
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		decideCalls.Add(1)
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
@@ -151,7 +151,7 @@ func TestOutboundProxy_Forward_Pinned_Success(t *testing.T) {
 
 func TestOutboundProxy_Forward_BlockedByDecide(t *testing.T) {
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{}, fmt.Errorf("nope: %w", ErrFiltered)
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -187,7 +187,7 @@ func TestOutboundProxy_Forward_Bypass(t *testing.T) {
 
 	var bypassCalls atomic.Int32
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Bypass: true}, nil
 	}
 	p.dialBypass = func(_ context.Context, network, _ string) (net.Conn, error) {
@@ -236,7 +236,7 @@ func TestOutboundProxy_Forward_StripsHopByHopHeaders(t *testing.T) {
 	upstreamURL := mustParseURL(t, upstream.URL)
 
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(ctx context.Context, network string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -276,7 +276,7 @@ func TestOutboundProxy_Forward_StripsHopByHopHeaders(t *testing.T) {
 
 func TestOutboundProxy_Forward_RejectsNonAbsoluteURL(t *testing.T) {
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		t.Fatal("decide must not be called for malformed proxy request")
 		return OutboundDecision{}, nil
 	}
@@ -316,7 +316,7 @@ func TestOutboundProxy_CONNECT_Pinned_Success(t *testing.T) {
 
 	var decideCalls atomic.Int32
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		decideCalls.Add(1)
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
@@ -386,7 +386,7 @@ func TestOutboundProxy_CONNECT_Pinned_Success(t *testing.T) {
 
 func TestOutboundProxy_CONNECT_BlockedByDecide(t *testing.T) {
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{}, fmt.Errorf("nope: %w", ErrFiltered)
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -431,7 +431,7 @@ func TestOutboundProxy_DNSRebind_SingleResolution(t *testing.T) {
 	upstreamURL := mustParseURL(t, upstream.URL)
 
 	var lookupCount atomic.Int32
-	stubDecide := func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	stubDecide := func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		n := lookupCount.Add(1)
 		if n == 1 {
 			// First lookup: returns a public IP, validation passes, the
@@ -488,7 +488,7 @@ func TestOutboundProxy_DNSRebind_SingleResolution(t *testing.T) {
 func TestOutboundProxy_CONNECT_ClientCancellation_LoggedAtDebug(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		// Mimic the wrap chain produced by outbound.resolveHost when the
 		// DNS lookup is canceled mid-flight by Chromium hanging up.
 		return OutboundDecision{}, fmt.Errorf("validate '%s' host: resolve %q: lookup %s: %w", "https://www.google.com:443", "www.google.com", "www.google.com", context.Canceled)
@@ -547,7 +547,7 @@ func TestOutboundProxy_CONNECT_ClientCancellation_LoggedAtDebug(t *testing.T) {
 func TestOutboundProxy_Forward_ClientCancellation_LoggedAtDebug(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{}, fmt.Errorf("validate host: %w", context.DeadlineExceeded)
 	}
 
@@ -596,7 +596,7 @@ func TestOutboundProxy_Forward_ClientCancellation_LoggedAtDebug(t *testing.T) {
 func TestOutboundProxy_PolicyDenial_LoggedAtWarn(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{}, fmt.Errorf("denied: %w", ErrFiltered)
 	}
 
@@ -652,7 +652,7 @@ func TestOutboundProxy_PolicyDenial_LoggedAtWarn(t *testing.T) {
 func TestOutboundProxy_CONNECT_DialCancellation_LoggedAtDebug(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -713,7 +713,7 @@ func TestOutboundProxy_CONNECT_DialCancellation_LoggedAtDebug(t *testing.T) {
 func TestOutboundProxy_CONNECT_DialFailure_LoggedAtWarn(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -769,7 +769,7 @@ func TestOutboundProxy_CONNECT_DialFailure_LoggedAtWarn(t *testing.T) {
 // failOnResourceLoadingFailed.
 func TestOutboundProxy_Forward_DialFailure_ResetsClient(t *testing.T) {
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -811,7 +811,7 @@ func TestOutboundProxy_Forward_DialFailure_ResetsClient(t *testing.T) {
 func TestOutboundProxy_Forward_RoundTripCancellation_LoggedAtDebug(t *testing.T) {
 	rec := &proxyLogRecorder{}
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, _ string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -1094,7 +1094,7 @@ func TestOutboundProxy_CONNECT_TunnelCeiling(t *testing.T) {
 
 	p := NewOutboundProxy(OutboundProxyOptions{})
 	p.maxTunnels = 1
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, network string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -1162,7 +1162,7 @@ func TestOutboundProxy_TunnelSlotIsReleased(t *testing.T) {
 
 	p := NewOutboundProxy(OutboundProxyOptions{})
 	p.maxTunnels = 1
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, network string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -1234,8 +1234,8 @@ func TestOutboundProxy_DecideTunnel_DenyRuleShapes(t *testing.T) {
 		{"path rule cannot match a tunnel", `^wss://denied\.example/ws`, "denied.example:443", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := NewOutboundProxy(OutboundProxyOptions{DenyList: []*regexp2.Regexp{regexp2.MustCompile(tc.rule, regexp2.None)}})
-			p.decide = func(context.Context, string, []*regexp2.Regexp, []*regexp2.Regexp, time.Time) (OutboundDecision, error) {
+			p := NewOutboundProxy(OutboundProxyOptions{Policy: OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile(tc.rule, regexp2.None)}}})
+			p.decide = func(context.Context, string, time.Time) (OutboundDecision, error) {
 				return OutboundDecision{Bypass: true}, nil
 			}
 
@@ -1267,7 +1267,7 @@ func TestOutboundProxy_DecideTunnel_AllowRuleShapes(t *testing.T) {
 		{"other host", `^https://cdn\.example\.com/`, "other.example.com:443", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := NewOutboundProxy(OutboundProxyOptions{AllowList: []*regexp2.Regexp{regexp2.MustCompile(tc.rule, regexp2.None)}})
+			p := NewOutboundProxy(OutboundProxyOptions{Policy: OutboundPolicy{AllowList: []*regexp2.Regexp{regexp2.MustCompile(tc.rule, regexp2.None)}}})
 
 			decision, err := p.DecideTunnel(context.Background(), tc.hostport, time.Now().Add(time.Minute))
 			if tc.allowed && (err != nil || !decision.Bypass) {
@@ -1291,7 +1291,7 @@ func TestOutboundProxy_StopClosesTunnels(t *testing.T) {
 	t.Cleanup(stop)
 
 	p := NewOutboundProxy(OutboundProxyOptions{})
-	p.decide = func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+	p.decide = func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 		return OutboundDecision{Pinned: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 	}
 	p.dialPinned = func(_ context.Context, network string, _ []netip.Addr, _ string) (net.Conn, error) {
@@ -1345,19 +1345,19 @@ func TestOutboundProxy_StopClosesTunnels(t *testing.T) {
 func TestOutboundProxy_Forward_RedactsURLInLogs(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		decide func(context.Context, string, []*regexp2.Regexp, []*regexp2.Regexp, time.Time) (OutboundDecision, error)
+		decide func(context.Context, string, time.Time) (OutboundDecision, error)
 		want   string
 	}{
 		{
 			name: "blocked",
-			decide: func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+			decide: func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 				return OutboundDecision{}, fmt.Errorf("nope: %w", ErrFiltered)
 			},
 			want: "forward blocked for 'http://blocked.example/report'",
 		},
 		{
 			name: "failed",
-			decide: func(_ context.Context, _ string, _, _ []*regexp2.Regexp, _ time.Time) (OutboundDecision, error) {
+			decide: func(_ context.Context, _ string, _ time.Time) (OutboundDecision, error) {
 				return OutboundDecision{Bypass: true}, nil
 			},
 			want: "forward RoundTrip failed for 'http://blocked.example/report'",
@@ -1433,7 +1433,7 @@ func TestOutboundProxy_HostMapping(t *testing.T) {
 		dialedAddrs []netip.Addr
 		dialedPort  string
 	)
-	p := NewOutboundProxy(OutboundProxyOptions{DenyPrivateIPs: true, HostMapping: mapping})
+	p := NewOutboundProxy(OutboundProxyOptions{Policy: OutboundPolicy{DenyPrivateIPs: true, HostMapping: mapping}})
 	p.dialPinned = func(_ context.Context, network string, addrs []netip.Addr, port string) (net.Conn, error) {
 		dialedMu.Lock()
 		dialedAddrs, dialedPort = addrs, port

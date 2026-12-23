@@ -46,7 +46,7 @@ type libreOfficeArguments struct {
 	// enableMacros lets lok run the documents' macros. Off by default: a
 	// macro runs code inside the container.
 	enableMacros bool
-	proxyOptions gotenberg.OutboundProxyOptions
+	outbound     gotenberg.OutboundPolicy
 }
 
 // libreOfficeProcess runs LibreOffice in a long-running lok process, which
@@ -287,7 +287,7 @@ func (p *libreOfficeProcess) Start(ctx context.Context, logger *slog.Logger) err
 		return errors.New("LibreOffice is already started")
 	}
 
-	proxy := newLibreOfficeProxy(logger, p.arguments.proxyOptions)
+	proxy := newLibreOfficeProxy(logger, p.arguments.outbound)
 	err = proxy.Start()
 	if err != nil {
 		return fmt.Errorf("start LibreOffice outbound proxy: %w", err)

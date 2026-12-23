@@ -23,7 +23,6 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
-	"github.com/dlclark/regexp2/v2"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
@@ -50,11 +49,7 @@ func listenForNetworkActivity(ctx context.Context, aggregate *networkAggregate) 
 }
 
 type eventWebSocketCreatedOptions struct {
-	allowList, denyList []*regexp2.Regexp
-	denyPrivateIPs      bool
-	denyPublicIPs       bool
-	// hostMapping applies --chromium-host-resolver-rules, or is nil.
-	hostMapping gotenberg.HostMapping
+	outbound *gotenberg.OutboundPolicy
 
 	// decideTunnel is the pinning proxy's CONNECT verdict, or nil when the
 	// pinning proxy is not in use.
@@ -64,7 +59,7 @@ type eventWebSocketCreatedOptions struct {
 }
 
 // listenForEventWebSocketCreated validates the target of every WebSocket
-// handshake against the same allow / deny lists and IP-class policy as
+// handshake against the same outbound policy as
 // [listenForEventRequestPaused]. Chromium never surfaces a WebSocket
 // handshake as a fetch.EventRequestPaused, so without this listener a page
 // could open a WebSocket to an address the outbound filter would otherwise
@@ -102,11 +97,7 @@ func listenForEventWebSocketCreated(ctx context.Context, logger *slog.Logger, op
 				return
 			}
 
-			err := gotenberg.FilterOutboundURL(ctx, e.URL, options.allowList, options.denyList, deadline,
-				gotenberg.WithDenyPrivateIPs(options.denyPrivateIPs),
-				gotenberg.WithDenyPublicIPs(options.denyPublicIPs),
-				gotenberg.WithHostMapping(options.hostMapping),
-			)
+			err := options.outbound.Filter(ctx, e.URL, deadline)
 			if err == nil {
 				return
 			}
@@ -120,10 +111,10 @@ func listenForEventWebSocketCreated(ctx context.Context, logger *slog.Logger, op
 				return
 			}
 
-			deniedErr := gotenberg.FilterDenyList(e.URL, options.denyList, deadline)
+			deniedErr := options.outbound.FilterDenyList(e.URL, deadline)
 			if deniedErr == nil {
-				// Not a deny-list refusal: the proxy runs the same allow-list
-				// and IP-class checks on the tunnel.
+				// Not a deny-list refusal: the proxy runs every other check of
+				// the policy on the tunnel.
 				return
 			}
 
@@ -174,11 +165,7 @@ type eventRequestPausedOptions struct {
 	// localPage is the page the route wrote, which the lists do not govern.
 	// See [Options.LocalPage].
 	localPage           string
-	allowList, denyList []*regexp2.Regexp
-	denyPrivateIPs      bool
-	denyPublicIPs       bool
-	// hostMapping applies --chromium-host-resolver-rules, or is nil.
-	hostMapping         gotenberg.HostMapping
+	outbound            *gotenberg.OutboundPolicy
 	allowedFilePrefixes []string
 	extraHttpHeaders    []ExtraHttpHeader
 }
@@ -226,11 +213,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 
 				var err error
 				if !isLocalPage(e.Request.URL, options.localPage) {
-					err = gotenberg.FilterOutboundURL(ctx, e.Request.URL, options.allowList, options.denyList, deadline,
-						gotenberg.WithDenyPrivateIPs(options.denyPrivateIPs),
-						gotenberg.WithDenyPublicIPs(options.denyPublicIPs),
-						gotenberg.WithHostMapping(options.hostMapping),
-					)
+					err = options.outbound.Filter(ctx, e.Request.URL, deadline)
 				}
 				if err != nil {
 					// The page renders without the request: only the logs

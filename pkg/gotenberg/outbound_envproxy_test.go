@@ -97,7 +97,7 @@ func TestValidateEnvironmentProxyVariables_DoesNotLeakCredentials(t *testing.T) 
 	}
 }
 
-// TestNewOutboundHttpClient_EnvironmentProxyPinsDirectHops is the regression
+// TestOutboundPolicy_NewHttpClient_EnvironmentProxyPinsDirectHops is the regression
 // test for the dial-pinning gap: with the environment proxy enabled but no
 // proxy applicable to the request, the dial must still go through the pinning
 // dialer rather than a plain one.
@@ -106,7 +106,7 @@ func TestValidateEnvironmentProxyVariables_DoesNotLeakCredentials(t *testing.T) 
 // dial would hand that unresolvable name to the OS and fail. Only a pinned dial,
 // which substitutes the address resolved during validation, can connect.
 // See https://github.com/gotenberg/gotenberg/issues/1592.
-func TestNewOutboundHttpClient_EnvironmentProxyPinsDirectHops(t *testing.T) {
+func TestOutboundPolicy_NewHttpClient_EnvironmentProxyPinsDirectHops(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -132,7 +132,7 @@ func TestNewOutboundHttpClient_EnvironmentProxyPinsDirectHops(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	})
 
-	client := NewOutboundHttpClient(0, nil, nil, true)
+	client := (&OutboundPolicy{EnvironmentProxy: true}).NewHttpClient(0)
 	rt, ok := client.Transport.(*outboundRoundTripper)
 	if !ok {
 		t.Fatalf("transport is %T, want *outboundRoundTripper", client.Transport)

@@ -137,7 +137,8 @@ func (c client) send(ctx context.Context, body io.Reader, headers map[string]str
 	// back a live body for a status it does not retry, which is every 4xx but
 	// 429, so returning early without closing it strands the connection and the
 	// transport goroutines that serve it for the lifetime of the process. The
-	// transport is built per delivery in [gotenberg.NewOutboundHttpClient], so
+	// transport is built per delivery in [gotenberg.OutboundPolicy.NewHttpClient],
+	// so
 	// nothing reclaims it later either.
 	defer func() {
 		err := resp.Body.Close()

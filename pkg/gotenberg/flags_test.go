@@ -531,7 +531,7 @@ func TestEnvVarName(t *testing.T) {
 }
 
 func TestParsedFlags_RegexpMatchTimeout(t *testing.T) {
-	// [DecideOutbound] matches on these patterns directly instead of compiling
+	// [OutboundPolicy.Decide] matches on these patterns directly instead of compiling
 	// a private copy per call, so the bound has to come from here. regexp2's
 	// own default is math.MaxInt64, which it treats as no
 	// timeout at all, so a pattern built without this stamp runs unbounded

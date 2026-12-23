@@ -265,6 +265,37 @@ Feature: Webhook
       """
     Then the helper server should NOT have received a canary request
 
+  Scenario: Webhook URL On An Outbound-Denied Address
+    Given I have a webhook server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | WEBHOOK_ALLOW_LIST |         |
+      | OUTBOUND_DENY      | private |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files                        | testdata/page_1.pdf     | file   |
+      | Gotenberg-Webhook-Url        | {helper}/canary/webhook | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/canary/events  | header |
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
+    Then the helper server should NOT have received a canary request
+
+  # The exception concerns the webhooks alone, on top of the shared rules.
+  Scenario: Webhook URL On An Outbound-Excepted Host
+    Given I have a webhook server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | WEBHOOK_ALLOW_LIST           |                      |
+      | OUTBOUND_DENY                | all                  |
+      | WEBHOOK_OUTBOUND_DENY_EXCEPT | host.docker.internal |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files                        | testdata/page_1.pdf     | file   |
+      | Gotenberg-Webhook-Url        | {helper}/webhook        | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/webhook/events | header |
+    Then the response status code should be 204
+    When I wait for the asynchronous request to the webhook
+    Then there should be 1 PDF(s) in the webhook request
+
   # A host that does not resolve is the client's mistake, and says nothing of
   # the filters. An allow-list match skips the lookup: none here.
   Scenario: Webhook URL With An Unresolvable Host

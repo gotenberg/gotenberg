@@ -14,18 +14,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/dlclark/regexp2/v2"
-	"golang.org/x/net/http/httpproxy"
 )
 
 // OutboundProxy is a loopback-bound HTTP/1.1 forward and CONNECT proxy placed
 // between a converter, such as Chromium or LibreOffice, and the outbound
-// network. It runs [DecideOutbound] on every request and dials the destination
-// using the IPs resolved at that moment. Routing a converter through this
-// proxy eliminates the converter-side DNS lookup that otherwise opens a DNS
-// rebinding window between Gotenberg's validation and the converter's TCP
-// connect.
+// network. It runs [OutboundPolicy.Decide] on every request and dials the
+// destination using the IPs resolved at that moment. Routing a converter
+// through this proxy eliminates the converter-side DNS lookup that otherwise
+// opens a DNS rebinding window between Gotenberg's validation and the
+// converter's TCP connect.
 //
 // The proxy is transparent to the caller. HTTPS requests tunnel through
 // CONNECT with the converter performing its own TLS handshake using the
@@ -33,11 +30,10 @@ import (
 // exposes its host and port, so the filters see the root URL of the tunnel,
 // never its path. See [OutboundProxy.DecideTunnel].
 type OutboundProxy struct {
-	allowList []*regexp2.Regexp
-	denyList  []*regexp2.Regexp
+	policy OutboundPolicy
 
 	// decide resolves and validates a URL. Tests may override it.
-	decide func(ctx context.Context, rawURL string, allowList, denyList []*regexp2.Regexp, deadline time.Time) (OutboundDecision, error)
+	decide func(ctx context.Context, rawURL string, deadline time.Time) (OutboundDecision, error)
 
 	// dialPinned dials the pinned IPs for a decision. Tests may override
 	// it to connect to a stub upstream regardless of decision.
@@ -87,24 +83,9 @@ type OutboundProxy struct {
 
 // OutboundProxyOptions configures an [OutboundProxy].
 type OutboundProxyOptions struct {
-	// AllowList and DenyList are the operator's outbound lists, matched as
-	// [DecideOutbound] matches them.
-	AllowList []*regexp2.Regexp
-	DenyList  []*regexp2.Regexp
-
-	// DenyPrivateIPs and DenyPublicIPs refuse destinations of that IP class.
-	// See [WithDenyPrivateIPs] and [WithDenyPublicIPs].
-	DenyPrivateIPs bool
-	DenyPublicIPs  bool
-
-	// EnableEnvironmentProxy sends the requests the filters allow through the
-	// proxy the standard proxy environment variables name, credentials
-	// included.
-	EnableEnvironmentProxy bool
-
-	// HostMapping sends a host where the operator's rules map it. It may be
-	// nil. See [WithHostMapping].
-	HostMapping HostMapping
+	// Policy decides which requests leave, where they connect, and through
+	// which proxy.
+	Policy OutboundPolicy
 
 	// LogRefusal records a request the filters refused, with the URL the
 	// filters saw. When nil, the proxy logs it through [LogOutboundRefusal]
@@ -118,21 +99,13 @@ type OutboundProxyOptions struct {
 	Refuse func(rawURL string) error
 }
 
-// NewOutboundProxy returns a proxy that applies opts to every request it
-// sees, so the converter behind it inherits whatever posture the operator
-// selected, and connects where the host mapping sends it. The returned proxy
-// is not yet listening; call [OutboundProxy.Start].
+// NewOutboundProxy returns a proxy that applies the policy of opts to every
+// request it sees, so the converter behind it inherits whatever posture the
+// operator selected. The returned proxy is not yet listening; call
+// [OutboundProxy.Start].
 func NewOutboundProxy(opts OutboundProxyOptions) *OutboundProxy {
 	p := &OutboundProxy{
-		allowList: opts.AllowList,
-		denyList:  opts.DenyList,
-		decide: func(ctx context.Context, rawURL string, allow, deny []*regexp2.Regexp, deadline time.Time) (OutboundDecision, error) {
-			return DecideOutbound(ctx, rawURL, allow, deny, deadline,
-				WithDenyPrivateIPs(opts.DenyPrivateIPs),
-				WithDenyPublicIPs(opts.DenyPublicIPs),
-				WithHostMapping(opts.HostMapping),
-			)
-		},
+		policy:     opts.Policy,
 		dialPinned: DialPinned,
 		dialBypass: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dialer := &net.Dialer{Timeout: 10 * time.Second}
@@ -143,11 +116,10 @@ func NewOutboundProxy(opts OutboundProxyOptions) *OutboundProxy {
 		maxTunnels: maxConcurrentTunnels,
 	}
 
-	if opts.EnableEnvironmentProxy {
-		// Honor the standard proxy environment variables, credentials
-		// included. httpproxy reads the environment now and applies NO_PROXY.
-		p.upstreamProxy = httpproxy.FromEnvironment().ProxyFunc()
-	}
+	p.decide = p.policy.Decide
+
+	// httpproxy applies NO_PROXY.
+	p.upstreamProxy = p.policy.proxyFunc()
 
 	return p
 }
@@ -414,7 +386,7 @@ func (p *OutboundProxy) DecideTunnel(ctx context.Context, hostport string, deadl
 			httpsRoot = root
 		}
 
-		err = FilterDenyList(root, p.denyList, deadline)
+		err = p.policy.FilterDenyList(root, deadline)
 		if err != nil {
 			return OutboundDecision{}, err
 		}
@@ -433,7 +405,7 @@ func (p *OutboundProxy) decideURL(ctx context.Context, rawURL string, deadline t
 		}
 	}
 
-	return p.decide(ctx, rawURL, p.allowList, p.denyList, deadline)
+	return p.decide(ctx, rawURL, deadline)
 }
 
 // maxConcurrentTunnels is the default for [OutboundProxy.maxTunnels]. See

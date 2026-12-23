@@ -875,6 +875,46 @@ Feature: /forms/chromium/convert/html
     Then the Gotenberg container should log the following entries:
       | 'ws://127.0.0.1:9999/ssrf-websocket' targets a non-public address |
 
+  # The files uploaded with a request answer to no outbound rule: the page
+  # renders whole with everything denied, and its fetch is refused.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Everything outbound denied)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST |     |
+      | OUTBOUND_DENY       | all |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files     | testdata/ssrf-fetch-html/index.html | file  |
+      | waitDelay | 1s                                  | field |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the Gotenberg container should log the following entries:
+      | "url":"http://127.0.0.1:9999/ssrf-fetch","rule":"outbound-deny","value":"all" |
+
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (WebSocket to an outbound-denied range is filtered)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST    |             |
+      | CHROMIUM_OUTBOUND_DENY | 127.0.0.0/8 |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files     | testdata/ssrf-websocket-html/index.html | file  |
+      | waitDelay | 1s                                      | field |
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | 'ws://127.0.0.1:9999/ssrf-websocket' targets 127.0.0.1, denied by the outbound rule '127.0.0.0/8' |
+      | CONNECT blocked for '127.0.0.1:9999'                                                              |
+
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (WebSocket from a Web Worker to an outbound-denied address is filtered)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST |         |
+      | OUTBOUND_DENY       | private |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files     | testdata/ssrf-websocket-worker-html/index.html | file  |
+      | waitDelay | 1s                                             | field |
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | CONNECT blocked for '127.0.0.1:9999' |
+
   # EventSource issues an ordinary HTTP GET, so unlike a WebSocket it IS surfaced
   # as a fetch.EventRequestPaused and blocked by listenForEventRequestPaused.
   @chromium-ssrf

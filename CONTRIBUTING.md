@@ -77,7 +77,7 @@ The `cmd/gotenberg/` package is strictly for wiring and startup. No business log
 
 ### Backward compatibility
 
-CLI flags, environment variables, API form fields, HTTP endpoints, and default values that alter existing behavior must not change without discussion. Deprecate old names with `fs.MarkDeprecated()` and register both the old and new names side by side.
+CLI flags, environment variables, API form fields, HTTP endpoints, and default values that alter existing behavior must not change without discussion. Register both the old and new names side by side, and deprecate the old one with `gotenberg.DeprecateFlag`: it warns at startup, for a flag as for its environment variable.
 
 If a change violates backward compatibility, flag it as a breaking change in the PR description.
 
@@ -134,7 +134,7 @@ package api
 
 ```go
 // Callers pass the Pinned slice from [OutboundDecision] so that the dial
-// targets exactly the IPs that [DecideOutbound] resolved, preventing DNS
+// targets exactly the IPs that [OutboundPolicy.Decide] resolved, preventing DNS
 // rebinding between validation and connect.
 ```
 

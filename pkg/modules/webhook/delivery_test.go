@@ -195,7 +195,7 @@ func TestWebhookMiddleware_RejectsInvalidRequests(t *testing.T) {
 
 			w := &Webhook{clientTimeout: time.Second}
 			if tc.denyList != "" {
-				w.denyList = []*regexp2.Regexp{regexp2.MustCompile(tc.denyList, regexp2.None)}
+				w.outbound.DenyList = []*regexp2.Regexp{regexp2.MustCompile(tc.denyList, regexp2.None)}
 			}
 
 			next := func(*echo.Context) error {
@@ -211,20 +211,6 @@ func TestWebhookMiddleware_RejectsInvalidRequests(t *testing.T) {
 				t.Errorf("message = %q, want it to name %s", message, tc.expectMessage)
 			}
 		})
-	}
-}
-
-func TestWebhook_Validate(t *testing.T) {
-	err := (&Webhook{}).Validate()
-	if err != nil {
-		t.Fatalf("expected no error without the environment proxy, got: %v", err)
-	}
-
-	t.Setenv("HTTPS_PROXY", "://%zz")
-
-	err = (&Webhook{enableEnvironmentProxy: true}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "--webhook-enable-environment-proxy") || !strings.Contains(err.Error(), "HTTPS_PROXY") {
-		t.Fatalf("expected an error naming the flag and HTTPS_PROXY, got: %v", err)
 	}
 }
 

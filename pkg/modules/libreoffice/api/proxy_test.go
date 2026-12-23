@@ -38,9 +38,9 @@ func compileRegexes(t *testing.T, patterns ...string) []*regexp2.Regexp {
 	return out
 }
 
-func startProxy(t *testing.T, opts gotenberg.OutboundProxyOptions) *libreOfficeProxy {
+func startProxy(t *testing.T, policy gotenberg.OutboundPolicy) *libreOfficeProxy {
 	t.Helper()
-	p := newLibreOfficeProxy(slog.New(slog.DiscardHandler), opts)
+	p := newLibreOfficeProxy(slog.New(slog.DiscardHandler), policy)
 	err := p.Start()
 	if err != nil {
 		t.Fatalf("start proxy: %v", err)
@@ -65,7 +65,7 @@ func TestLibreOfficeProxy_HttpForwardAllowed(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+	p := startProxy(t, gotenberg.OutboundPolicy{})
 
 	proxyURL, _ := url.Parse("http://" + p.Addr())
 	client := &http.Client{
@@ -94,7 +94,7 @@ func TestLibreOfficeProxy_HttpForwardDenyListRejects(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{
+	p := startProxy(t, gotenberg.OutboundPolicy{
 		DenyList: compileRegexes(t, `.*`),
 	})
 
@@ -123,7 +123,7 @@ func TestLibreOfficeProxy_HttpForwardDenyPrivateIPsRejects(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{DenyPrivateIPs: true})
+	p := startProxy(t, gotenberg.OutboundPolicy{DenyPrivateIPs: true})
 
 	proxyURL, _ := url.Parse("http://" + p.Addr())
 	client := &http.Client{
@@ -159,7 +159,7 @@ func TestLibreOfficeProxy_ConnectTunnelHappyPath(t *testing.T) {
 		_, _ = io.Copy(conn, conn)
 	}()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+	p := startProxy(t, gotenberg.OutboundPolicy{})
 
 	conn, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
 	if err != nil {
@@ -216,7 +216,7 @@ func TestLibreOfficeProxy_ConnectDenyListRejects(t *testing.T) {
 	}
 	defer listener.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{DenyList: compileRegexes(t, `.*`)})
+	p := startProxy(t, gotenberg.OutboundPolicy{DenyList: compileRegexes(t, `.*`)})
 
 	conn, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
 	if err != nil {
@@ -247,7 +247,7 @@ func TestLibreOfficeProxy_ConnectDenyPrivateIPsRejects(t *testing.T) {
 	}
 	defer listener.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{DenyPrivateIPs: true})
+	p := startProxy(t, gotenberg.OutboundPolicy{DenyPrivateIPs: true})
 
 	conn, err := net.DialTimeout("tcp", p.Addr(), 2*time.Second)
 	if err != nil {
@@ -283,7 +283,7 @@ func TestLibreOfficeProxy_ConnectDenyListMatchesTheRootURL(t *testing.T) {
 	defer listener.Close()
 
 	target := listener.Addr().String()
-	p := startProxy(t, gotenberg.OutboundProxyOptions{
+	p := startProxy(t, gotenberg.OutboundPolicy{
 		DenyList: compileRegexes(t, `^https://`+regexp2.Escape(target)+`/`),
 	})
 
@@ -318,7 +318,7 @@ func TestLibreOfficeProxy_ConnectDenyListMatchesTheRootURL(t *testing.T) {
 }
 
 func TestLibreOfficeProxy_StopIsIdempotent(t *testing.T) {
-	p := newLibreOfficeProxy(slog.New(slog.DiscardHandler), gotenberg.OutboundProxyOptions{})
+	p := newLibreOfficeProxy(slog.New(slog.DiscardHandler), gotenberg.OutboundPolicy{})
 	err := p.Start()
 	if err != nil {
 		t.Fatalf("start proxy: %v", err)
@@ -463,7 +463,7 @@ func (h recordingHandler) WithGroup(string) slog.Handler { return h }
 // A request the filters refuse during a conversion is logged with the
 // conversion's logger, which carries the client request's correlation ID.
 func TestLibreOfficeProxy_LogsRefusalsWithTheConversion(t *testing.T) {
-	p := startProxy(t, gotenberg.OutboundProxyOptions{
+	p := startProxy(t, gotenberg.OutboundPolicy{
 		DenyList: compileRegexes(t, `^http://styles\.example\.com/`),
 	})
 
@@ -512,7 +512,7 @@ func TestLibreOfficeProxy_RefusesTheRequestsOfADocumentThatSendsNone(t *testing.
 	}))
 	defer origin.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+	p := startProxy(t, gotenberg.OutboundPolicy{})
 
 	proxyURL, _ := url.Parse("http://" + p.Addr())
 	client := &http.Client{
@@ -559,7 +559,7 @@ func TestLibreOfficeProxy_RefusesTheTunnelsOfADocumentThatSendsNone(t *testing.T
 	}
 	defer listener.Close()
 
-	p := startProxy(t, gotenberg.OutboundProxyOptions{})
+	p := startProxy(t, gotenberg.OutboundPolicy{})
 	detach := p.attach(context.Background(), slog.New(slog.DiscardHandler), false)
 	defer detach()
 

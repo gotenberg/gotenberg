@@ -13,12 +13,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/hashicorp/go-retryablehttp"
-	"golang.org/x/net/http/httpproxy"
 )
 
 // ErrNonPublicIP indicates that an outbound URL targets an IP address that
@@ -29,13 +29,13 @@ import (
 var ErrNonPublicIP = errors.New("non-public IP")
 
 // ErrFiltered happens when a value is rejected by an allow-list or a
-// deny-list, or when it cannot be validated and [DecideOutbound] fails closed.
+// deny-list, or when it cannot be validated and [OutboundPolicy.Decide] fails closed.
 // Callers map it to a generic 403: the specific reason stays in the operator
 // logs so a client cannot probe the lists.
 var ErrFiltered = errors.New("value filtered")
 
 // ErrUnresolvableHost happens when the host of an outbound URL cannot be
-// resolved. [DecideOutbound] returns it as an [UnresolvableHostError], which
+// resolved. [OutboundPolicy.Decide] returns it as an [UnresolvableHostError], which
 // also matches [ErrFiltered], so callers that only match the latter still
 // fail closed.
 var ErrUnresolvableHost = errors.New("unresolvable host")
@@ -73,11 +73,14 @@ const (
 	// FilterRuleAllowList refuses a URL no allow-list expression matches.
 	FilterRuleAllowList = "allow-list"
 	// FilterRulePrivateIP refuses a host that resolves to a non-public
-	// address, with [WithDenyPrivateIPs].
+	// address, with [OutboundPolicy.DenyPrivateIPs].
 	FilterRulePrivateIP = "private-ip"
 	// FilterRulePublicIP refuses a host that resolves to a public address,
-	// with [WithDenyPublicIPs].
+	// with [OutboundPolicy.DenyPublicIPs].
 	FilterRulePublicIP = "public-ip"
+	// FilterRuleOutboundDeny refuses a host or an address that
+	// [OutboundPolicy.Deny] matches and [OutboundPolicy.DenyExcept] does not.
+	FilterRuleOutboundDeny = "outbound-deny"
 	// FilterRuleUnresolvableHost refuses a host that does not resolve.
 	FilterRuleUnresolvableHost = "unresolvable-host"
 	// FilterRuleInvalidURL refuses a URL that does not parse, or has no host.
@@ -90,7 +93,10 @@ const (
 // refusalError is an outbound URL a filter refused. It matches [ErrFiltered],
 // and its message ends as a wrapped [ErrFiltered] would.
 type refusalError struct {
-	rule    string
+	rule string
+	// value is the value of the outbound-deny flags that refused the URL, for
+	// [FilterRuleOutboundDeny].
+	value   string
 	message string
 }
 
@@ -105,6 +111,12 @@ func (e *refusalError) Is(target error) bool {
 // refuse returns the refusal of an outbound URL by rule.
 func refuse(rule, format string, args ...any) error {
 	return &refusalError{rule: rule, message: fmt.Sprintf(format, args...)}
+}
+
+// refuseDenied returns the refusal of an outbound URL by rule, a value of the
+// outbound-deny flags.
+func refuseDenied(rule OutboundRule, format string, args ...any) error {
+	return &refusalError{rule: FilterRuleOutboundDeny, value: rule.String(), message: fmt.Sprintf(format, args...)}
 }
 
 // RefuseOutbound returns the refusal of an outbound URL by a rule of the
@@ -138,19 +150,27 @@ func FilterRule(err error) string {
 // LogOutboundRefusal records, at warn level, an outbound request err tells
 // the filters refused: the URL, without its credentials, query and fragment
 // ([RedactURL]), which may hold secrets such as the signature of a presigned
-// URL, and the rule ([FilterRule]). ctx is the client request's, so that the
-// record carries its trace. The refusal reaches the logs only: the client
+// URL, and the rule ([FilterRule]), with the value that denies the URL for
+// [FilterRuleOutboundDeny]. ctx is the client request's, so that the record
+// carries its trace. The refusal reaches the logs only: the client
 // never learns the policy.
 func LogOutboundRefusal(ctx context.Context, logger *slog.Logger, message, rawURL string, err error) {
-	logger.WarnContext(ctx, message,
+	attrs := []any{
 		slog.String("url", RedactURL(rawURL)),
 		slog.String("rule", FilterRule(err)),
-	)
+	}
+
+	var refusal *refusalError
+	if errors.As(err, &refusal) && refusal.value != "" {
+		attrs = append(attrs, slog.String("value", refusal.value))
+	}
+
+	logger.WarnContext(ctx, message, attrs...)
 }
 
 // ErrPublicIP indicates that an outbound URL targets an IP address that is
 // reachable on the public internet. It is returned when a caller opts
-// into denying public destinations via [WithDenyPublicIPs]; typical use
+// into denying public destinations via [OutboundPolicy.DenyPublicIPs]; typical use
 // cases are air-gapped or data-governed deployments where Gotenberg must
 // only talk to hosts on a private network.
 var ErrPublicIP = errors.New("public IP")
@@ -299,9 +319,9 @@ func IsPublicIP(addr netip.Addr) bool {
 
 // ResolveAndCheckPublic resolves host and rejects any resolved address
 // that fails [IsPublicIP] with [ErrNonPublicIP]. It is the strict
-// equivalent of [DecideOutbound] with [WithDenyPrivateIPs] true for a
-// bare host. Callers that need a different policy should use
-// [DecideOutbound] directly.
+// equivalent of [OutboundPolicy.Decide] with [OutboundPolicy.DenyPrivateIPs]
+// for a bare host. Callers that need a different policy should use an
+// [OutboundPolicy].
 func ResolveAndCheckPublic(ctx context.Context, host string) ([]netip.Addr, error) {
 	return resolveHost(ctx, host, true, false)
 }
@@ -350,13 +370,14 @@ func resolveHost(ctx context.Context, host string, denyPrivate, denyPublic bool)
 }
 
 // OutboundDecision is the result of validating an outbound URL via
-// [DecideOutbound]. Callers use it to dial the destination either directly
-// (operator-approved allow-list match, Bypass true) or via [DialPinned] so
+// [OutboundPolicy.Decide]. Callers use it to dial the destination either directly
+// (operator-approved destination, Bypass true) or via [DialPinned] so
 // that the connect targets the IPs resolved at validation time. Passing
 // the decision to the dialer closes the window between validation and
 // connect that DNS rebinding exploits.
 type OutboundDecision struct {
-	// Bypass is true when an allow-list pattern matched the URL. The
+	// Bypass is true when an allow-list pattern matched the URL, or an
+	// exception matched its host, and no other rule judges its addresses. The
 	// operator has explicitly opted into the destination; the caller
 	// should dial directly without an additional IP check.
 	Bypass bool
@@ -366,8 +387,8 @@ type OutboundDecision struct {
 	// validation and connect.
 	Pinned []netip.Addr
 
-	// Target is the host and port a [WithHostMapping] rule sent the request
-	// to, or empty when no rule applied. The caller connects there instead
+	// Target is the host and port [OutboundPolicy.HostMapping] sent the
+	// request to, or empty when no rule applied. The caller connects there instead
 	// of the URL's host and port: by name when Bypass is true, on its port
 	// through Pinned otherwise.
 	Target string
@@ -383,55 +404,12 @@ type outboundDecisionKey struct{}
 // destination's.
 type outboundProxiedKey struct{}
 
-// decideConfig carries optional settings for [DecideOutbound] and
-// [FilterOutboundURL]. See [DecideOption] for how callers configure it.
-type decideConfig struct {
-	denyPrivateIPs bool
-	denyPublicIPs  bool
-	hostMapping    HostMapping
-}
-
-// DecideOption customizes how [DecideOutbound] and [FilterOutboundURL]
-// validate a URL. Options are applied in order on top of the permissive
-// defaults (no IP-class rejection).
-type DecideOption func(*decideConfig)
-
-// WithDenyPrivateIPs rejects URLs whose host resolves to a non-public IP
-// address (loopback, RFC1918, link-local, unique-local, multicast,
-// unspecified). DNS still runs and the returned [OutboundDecision] still
-// carries the resolved IPs for dial pinning, so enabling or disabling
-// this option does not affect DNS-rebinding protection. Use it on
-// internet-exposed deployments to mitigate SSRF against internal
-// services.
-func WithDenyPrivateIPs(deny bool) DecideOption {
-	return func(c *decideConfig) { c.denyPrivateIPs = deny }
-}
-
-// WithDenyPublicIPs rejects URLs whose host resolves to a public IP
-// address. Use it on air-gapped or data-governed deployments where
-// Gotenberg must only reach hosts on a private network; the option
-// prevents data exfiltration to attacker-controlled public servers via
-// webhook callbacks, downloadFrom URLs, or user-supplied stamp sources.
-// May be combined with [WithDenyPrivateIPs]; in that case every resolved
-// address fails and only an allow-list bypass permits a destination.
-func WithDenyPublicIPs(deny bool) DecideOption {
-	return func(c *decideConfig) { c.denyPublicIPs = deny }
-}
-
 // HostMapping rewrites the host and port a request connects to, the way
 // Chromium's --host-resolver-rules do: the URL keeps its host, so the
 // allow-list, the deny-list, the Host header and TLS still see it. It returns
 // host and port unchanged when no rule applies, and an error when a rule
 // leaves the host without an address.
 type HostMapping func(host, port string) (string, string, error)
-
-// WithHostMapping applies mapping to the host of an http, https, ws, or wss
-// URL after the allow-list and deny-list ran, so that the IP-class checks and
-// the returned [OutboundDecision] concern the address the request connects
-// to. A nil mapping changes nothing.
-func WithHostMapping(mapping HostMapping) DecideOption {
-	return func(c *decideConfig) { c.hostMapping = mapping }
-}
 
 // httpLikeScheme reports whether scheme is one of http, https, ws, or wss.
 // Only these schemes go through the IP-based address check; data, blob,
@@ -451,10 +429,10 @@ var ErrNotWebURL = errors.New("not an absolute http or https URL with a host")
 // RequireWebURL returns an error wrapping [ErrNotWebURL] unless rawURL is an
 // absolute http or https URL with a host.
 //
-// [DecideOutbound] accepts any other scheme, as Chromium needs file: and data:
+// [OutboundPolicy.Decide] accepts any other scheme, as Chromium needs file: and data:
 // URLs to pass. Callers that only ever send an HTTP request, such as the
 // webhook and the download from features, must call this first, as such a
-// request fails on a scheme that [DecideOutbound] let through.
+// request fails on a scheme that [OutboundPolicy.Decide] let through.
 func RequireWebURL(rawURL string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
@@ -473,38 +451,37 @@ func RequireWebURL(rawURL string) error {
 	return nil
 }
 
-// DecideOutbound parses rawURL, runs the regex allow/deny lists against
-// the normalized form, and (when no allow-list match) resolves the host
-// and applies the IP-class checks selected by opts. It returns the
-// resulting [OutboundDecision] so the caller can pin the dial to the IPs
-// that were resolved here and skip a second DNS lookup later, which
-// closes the DNS rebinding window that affects callers that only receive
-// an error from [FilterOutboundURL].
+// Decide parses rawURL, judges it by the policy's rules, and resolves its
+// host. It returns the resulting [OutboundDecision] so the caller can pin the
+// dial to the IPs that were resolved here and skip a second DNS lookup later,
+// which closes the DNS rebinding window that affects callers that only receive
+// an error from [OutboundPolicy.Filter].
 //
 // The semantics:
 //
 //  1. The URL is parsed, its scheme and host lowercased, and any userinfo
 //     dropped from the form the regexes see. The request still carries the
 //     credentials.
-//  2. allowList and denyList apply against the normalized form with OR
-//     semantics. The deny-list always applies.
-//  3. For http, https, ws, and wss, the host, after [WithHostMapping]
-//     rewrote it, is resolved and every resolved address must satisfy the
-//     enabled IP-class checks
-//     ([WithDenyPrivateIPs], [WithDenyPublicIPs]). An allow-list match
-//     bypasses the IP-class checks and the returned decision carries
-//     Bypass true. Otherwise the decision carries Pinned with the
-//     resolved addresses.
+//  2. AllowList and DenyList apply against the normalized form with OR
+//     semantics. DenyList always applies.
+//  3. The rest concerns http, https, ws, and wss URLs. A host that a Deny rule
+//     matches by name is refused before any lookup, unless a DenyExcept rule
+//     matches it by name too, or judges addresses and may still cover it.
+//     DenyExcept reads the host of the URL, never the one HostMapping gives:
+//     Deny reads both.
+//  4. The host, after HostMapping rewrote it, is resolved and every resolved
+//     address must satisfy DenyPrivateIPs and DenyPublicIPs, unless the
+//     allow-list matched, and Deny, unless DenyExcept matched the host or
+//     covers the address.
+//
+// The decision carries Pinned with the resolved addresses. It carries Bypass
+// true instead when the allow-list matched the URL, or DenyExcept the host,
+// and no other rule judges the addresses: the host is then not resolved at all.
 //
 // Callers that dial the destination themselves must honor Bypass and
 // Pinned: bypassed URLs dial the hostname directly (operator opt-in);
 // pinned URLs must dial one of Pinned via [DialPinned].
-func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*regexp2.Regexp, deadline time.Time, opts ...DecideOption) (OutboundDecision, error) {
-	cfg := decideConfig{}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-
+func (p *OutboundPolicy) Decide(ctx context.Context, rawURL string, deadline time.Time) (OutboundDecision, error) {
 	// Each match is bounded by [PatternMatchTimeout] rather than by the
 	// remaining budget, so an already-spent deadline no longer surfaces from
 	// the match itself. Schemes that resolve a host still learn about it from
@@ -520,8 +497,8 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 	}
 
 	allowMatched := false
-	if len(allowList) > 0 {
-		for _, pattern := range allowList {
+	if len(p.AllowList) > 0 {
+		for _, pattern := range p.AllowList {
 			ok, err := MatchPattern(pattern, normalized)
 			if err != nil {
 				if time.Now().After(deadline) {
@@ -545,7 +522,7 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 		}
 	}
 
-	err = matchDenyList(normalized, denyList, deadline)
+	err = matchDenyList(normalized, p.DenyList, deadline)
 	if err != nil {
 		return OutboundDecision{}, err
 	}
@@ -556,14 +533,26 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 
 	host := parsed.Hostname()
 
+	verdict := hostVerdict{excepted: len(p.Deny) == 0}
+	if !verdict.excepted {
+		if host == "" {
+			return OutboundDecision{}, refuse(FilterRuleInvalidURL, "URL %q has no host", RedactURL(rawURL))
+		}
+
+		verdict, err = p.judgeHost(host, normalized)
+		if err != nil {
+			return OutboundDecision{}, err
+		}
+	}
+
 	var target string
-	if cfg.hostMapping != nil && host != "" {
+	if p.HostMapping != nil && host != "" {
 		port := parsed.Port()
 		if port == "" {
 			port = defaultPort(parsed.Scheme)
 		}
 
-		mappedHost, mappedPort, err := cfg.hostMapping(host, port)
+		mappedHost, mappedPort, err := p.HostMapping(host, port)
 		if err != nil {
 			// A rule that maps the host to nowhere answers like a host that
 			// does not resolve.
@@ -573,10 +562,19 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 		if mappedHost != host || mappedPort != port {
 			host = mappedHost
 			target = net.JoinHostPort(mappedHost, mappedPort)
+
+			err = p.judgeMappedHost(&verdict, host, normalized)
+			if err != nil {
+				return OutboundDecision{}, err
+			}
 		}
 	}
 
-	if allowMatched {
+	// The operator approved the host whatever it resolves to, and no rule is
+	// left to judge its addresses. Not resolving it keeps a name that only the
+	// environment proxy knows reachable.
+	approved := allowMatched || len(p.Deny) > 0 && verdict.excepted && !p.DenyPrivateIPs && !p.DenyPublicIPs
+	if approved && !p.judgesAddrs(verdict) {
 		return OutboundDecision{Bypass: true, Target: target}, nil
 	}
 
@@ -584,7 +582,7 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 		return OutboundDecision{}, refuse(FilterRuleInvalidURL, "URL %q has no host", RedactURL(rawURL))
 	}
 
-	addrs, err := resolveHost(ctx, host, cfg.denyPrivateIPs, cfg.denyPublicIPs)
+	addrs, err := resolveHost(ctx, host, p.DenyPrivateIPs && !allowMatched, p.DenyPublicIPs && !allowMatched)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNonPublicIP):
@@ -606,7 +604,101 @@ func DecideOutbound(ctx context.Context, rawURL string, allowList, denyList []*r
 		}
 	}
 
+	err = p.judgeAddrs(verdict, addrs, normalized)
+	if err != nil {
+		return OutboundDecision{}, err
+	}
+
 	return OutboundDecision{Pinned: addrs, Target: target}, nil
+}
+
+// hostVerdict is what the Deny and DenyExcept rules of an [OutboundPolicy] say
+// of a host before its addresses are known.
+type hostVerdict struct {
+	// excepted is true when the addresses do not matter: a DenyExcept rule
+	// matches the host, or nothing is denied.
+	excepted bool
+
+	// denied is the Deny rule that matches the host whatever it resolves to,
+	// or nil. Only an exception for each of its addresses lets it through.
+	denied *OutboundRule
+}
+
+// judgeHost judges the host of a URL by its name. It refuses a denied host
+// that no exception may cover, so that no lookup leaves for it.
+func (p *OutboundPolicy) judgeHost(host, normalized string) (hostVerdict, error) {
+	name, err := canonicalHost(host)
+	if err != nil {
+		// No rule can tell what the name stands for, so fail closed.
+		return hostVerdict{}, refuse(FilterRuleInvalidURL, "'%s' has an invalid host: %v", RedactURL(normalized), err)
+	}
+
+	if hostRule(p.DenyExcept, name) != nil {
+		return hostVerdict{excepted: true}, nil
+	}
+
+	verdict := hostVerdict{denied: hostRule(p.Deny, name)}
+
+	return verdict, p.refuseDeniedHost(verdict, normalized)
+}
+
+// judgeMappedHost completes verdict with the host [OutboundPolicy.HostMapping]
+// sends the request to, which a Deny rule may match too.
+func (p *OutboundPolicy) judgeMappedHost(verdict *hostVerdict, host, normalized string) error {
+	if verdict.excepted || verdict.denied != nil {
+		return nil
+	}
+
+	name, err := canonicalHost(host)
+	if err != nil {
+		return refuse(FilterRuleInvalidURL, "'%s' is mapped to an invalid host: %v", RedactURL(normalized), err)
+	}
+
+	verdict.denied = hostRule(p.Deny, name)
+
+	return p.refuseDeniedHost(*verdict, normalized)
+}
+
+// refuseDeniedHost refuses a denied host when no exception judges addresses.
+func (p *OutboundPolicy) refuseDeniedHost(verdict hostVerdict, normalized string) error {
+	if verdict.denied == nil || slices.ContainsFunc(p.DenyExcept, OutboundRule.matchesAddresses) {
+		return nil
+	}
+
+	return refuseDenied(*verdict.denied, "'%s' is denied by the outbound rule '%s'", RedactURL(normalized), verdict.denied)
+}
+
+// judgesAddrs reports whether [OutboundPolicy.judgeAddrs] may refuse the host
+// of verdict.
+func (p *OutboundPolicy) judgesAddrs(verdict hostVerdict) bool {
+	return !verdict.excepted && (verdict.denied != nil || slices.ContainsFunc(p.Deny, OutboundRule.matchesAddresses))
+}
+
+// judgeAddrs refuses a host when one of its addresses is denied and no
+// exception covers it.
+func (p *OutboundPolicy) judgeAddrs(verdict hostVerdict, addrs []netip.Addr, normalized string) error {
+	if verdict.excepted {
+		return nil
+	}
+
+	for _, addr := range addrs {
+		denied := verdict.denied
+		if denied == nil {
+			i := slices.IndexFunc(p.Deny, func(r OutboundRule) bool { return r.deniesAddr(addr) })
+			if i == -1 {
+				continue
+			}
+			denied = &p.Deny[i]
+		}
+
+		if slices.ContainsFunc(p.DenyExcept, func(r OutboundRule) bool { return r.exceptsAddr(addr) }) {
+			continue
+		}
+
+		return refuseDenied(*denied, "'%s' targets %s, denied by the outbound rule '%s'", RedactURL(normalized), addr, denied)
+	}
+
+	return nil
 }
 
 // defaultPort returns the port an http, https, ws, or wss URL without an
@@ -636,7 +728,7 @@ func normalizeOutboundURL(rawURL string) (*url.URL, string, error) {
 	// "^https?://<host>" pattern be shifted past its own anchor:
 	// http://a@127.0.0.1/ escapes a deny-list anchored on 127\. and
 	// http://trusted.example.com@10.0.0.1/ satisfies an allow-list anchored on
-	// trusted\.example\.com. The host checks in [DecideOutbound] already read
+	// trusted\.example\.com. The host checks in [OutboundPolicy.Decide] already read
 	// [url.URL.Hostname], which ignores userinfo, so only the regex layer was
 	// affected. The error strings, which reach operator logs and traces, name
 	// the URL through [RedactURL] instead, which also drops its query.
@@ -670,12 +762,12 @@ func matchDenyList(normalized string, denyList []*regexp2.Regexp, deadline time.
 	return nil
 }
 
-// FilterDenyList validates rawURL against the deny-list alone, with the same
-// normalization as [DecideOutbound] and without resolving the host. It returns
-// an error wrapping [ErrFiltered] when rawURL is denied. Use it where only part
-// of a destination is visible, such as the host and port of a CONNECT tunnel,
-// and the full [DecideOutbound] runs separately.
-func FilterDenyList(rawURL string, denyList []*regexp2.Regexp, deadline time.Time) error {
+// FilterDenyList validates rawURL against DenyList alone, with the same
+// normalization as [OutboundPolicy.Decide] and without resolving the host. It
+// returns an error wrapping [ErrFiltered] when rawURL is denied. Use it where
+// only part of a destination is visible, such as the host and port of a CONNECT
+// tunnel, and the full [OutboundPolicy.Decide] runs separately.
+func (p *OutboundPolicy) FilterDenyList(rawURL string, deadline time.Time) error {
 	if !time.Now().Before(deadline) {
 		return context.DeadlineExceeded
 	}
@@ -685,33 +777,26 @@ func FilterDenyList(rawURL string, denyList []*regexp2.Regexp, deadline time.Tim
 		return err
 	}
 
-	return matchDenyList(normalized, denyList, deadline)
+	return matchDenyList(normalized, p.DenyList, deadline)
 }
 
-// FilterOutboundURL validates that rawURL is acceptable for an outbound
-// request from Gotenberg. Prefer it for any new code that filters a URL
-// before issuing or instructing an outbound request.
-//
-// The default behavior is permissive: the URL passes as long as it clears
-// the regex allow-list and deny-list. Callers that need IP-class checks
-// opt in via [WithDenyPrivateIPs] or [WithDenyPublicIPs]. The deny-list
-// always applies and cannot be bypassed by an allow-list match.
-func FilterOutboundURL(ctx context.Context, rawURL string, allowList, denyList []*regexp2.Regexp, deadline time.Time, opts ...DecideOption) error {
-	_, err := DecideOutbound(ctx, rawURL, allowList, denyList, deadline, opts...)
+// Filter validates that rawURL is acceptable for an outbound request from
+// Gotenberg. Use it before instructing something else to send the request;
+// callers that dial themselves need the pins of [OutboundPolicy.Decide].
+func (p *OutboundPolicy) Filter(ctx context.Context, rawURL string, deadline time.Time) error {
+	_, err := p.Decide(ctx, rawURL, deadline)
 	return err
 }
 
 // outboundRoundTripper is an [http.RoundTripper] that validates each
-// request URL via [DecideOutbound] and stashes the resulting
+// request URL via [OutboundPolicy.Decide] and stashes the resulting
 // [OutboundDecision] in the request context so that [secureDialContext]
 // can pin the dial or bypass the IP check as appropriate. Because the
 // http.Client invokes RoundTrip again for each redirect hop, this also
 // re-validates redirect targets without a separate CheckRedirect.
 type outboundRoundTripper struct {
-	base      http.RoundTripper
-	allowList []*regexp2.Regexp
-	denyList  []*regexp2.Regexp
-	opts      []DecideOption
+	base   http.RoundTripper
+	policy OutboundPolicy
 
 	// proxyFunc mirrors the transport's own proxy resolution. It is nil unless
 	// the environment proxy is enabled.
@@ -725,7 +810,7 @@ func (rt *outboundRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		deadline = time.Now().Add(30 * time.Second)
 	}
 
-	decision, err := DecideOutbound(req.Context(), req.URL.String(), rt.allowList, rt.denyList, deadline, rt.opts...)
+	decision, err := rt.policy.Decide(req.Context(), req.URL.String(), deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -746,27 +831,20 @@ func (rt *outboundRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	return rt.base.RoundTrip(req.WithContext(ctx))
 }
 
-// NewOutboundHttpClient returns an [http.Client] that validates every
-// outbound request URL via the same logic as [FilterOutboundURL] and
-// pins the resulting dial to the resolved IPs.
+// NewHttpClient returns an [http.Client] that validates every outbound request
+// URL with [OutboundPolicy.Decide] and pins the resulting dial to the resolved
+// IPs.
 //
 // The client re-validates redirect targets automatically because the
 // underlying [http.Client] invokes the wrapping [http.RoundTripper] once
 // per hop. This closes the redirect-based SSRF bypass that affects raw
 // [http.Client] usage when no CheckRedirect is set.
 //
-// The default posture is permissive; callers pass [WithDenyPrivateIPs]
-// or [WithDenyPublicIPs] to opt into IP-class rejection.
-//
-// When enableEnvironmentProxy is true, the client routes through the proxy
-// defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables,
-// including any credentials embedded in those URLs. Dial pinning does not apply
-// to a hop the proxy carries, since the proxy owns DNS and egress there; a hop
-// the proxy declines, such as a NO_PROXY host, is dialed directly and stays
-// pinned. The URL allow/deny and IP-class validation runs either way. Callers
-// gate this behind their module's opt-in flag. See
-// https://github.com/gotenberg/gotenberg/issues/1592.
-func NewOutboundHttpClient(timeout time.Duration, allowList, denyList []*regexp2.Regexp, enableEnvironmentProxy bool, opts ...DecideOption) *http.Client {
+// With EnvironmentProxy, dial pinning does not apply to a hop the proxy
+// carries, since the proxy owns DNS and egress there; a hop the proxy declines,
+// such as a NO_PROXY host, is dialed directly and stays pinned. The validation
+// runs either way. See https://github.com/gotenberg/gotenberg/issues/1592.
+func (p *OutboundPolicy) NewHttpClient(timeout time.Duration) *http.Client {
 	// A negative timeout means the caller's budget is already spent, which
 	// happens when it derives one from a deadline that has passed. [http.Client]
 	// treats any non-positive Timeout as no deadline at all, so passing it
@@ -779,13 +857,8 @@ func NewOutboundHttpClient(timeout time.Duration, allowList, denyList []*regexp2
 
 	base := http.DefaultTransport.(*http.Transport).Clone()
 
-	var proxyFunc func(*url.URL) (*url.URL, error)
-
-	if enableEnvironmentProxy {
-		// Route through the operator's proxy (standard env vars, credentials
-		// included). httpproxy.FromEnvironment reads the environment now rather
-		// than caching it process-wide like http.ProxyFromEnvironment.
-		proxyFunc = httpproxy.FromEnvironment().ProxyFunc()
+	proxyFunc := p.proxyFunc()
+	if proxyFunc != nil {
 		base.Proxy = func(req *http.Request) (*url.URL, error) {
 			return proxyFunc(req.URL)
 		}
@@ -812,9 +885,7 @@ func NewOutboundHttpClient(timeout time.Duration, allowList, denyList []*regexp2
 		Timeout: timeout,
 		Transport: &outboundRoundTripper{
 			base:      base,
-			allowList: allowList,
-			denyList:  denyList,
-			opts:      opts,
+			policy:    *p,
 			proxyFunc: proxyFunc,
 		},
 	}
@@ -852,8 +923,8 @@ var environmentProxyVariables = []string{
 //
 // httpproxy discards a parse error and falls back to a direct connection, so an
 // operator who mistypes a proxy URL would silently lose the egress path they
-// meant to enforce. Modules exposing an environment proxy flag call this from
-// their Validate so that startup fails loudly instead.
+// meant to enforce. [NewOutboundPolicy] calls this so that startup fails loudly
+// instead.
 //
 // Values are never included in the error: a proxy URL may carry credentials.
 func ValidateEnvironmentProxyVariables() error {
@@ -921,7 +992,7 @@ func secureDialContext(ctx context.Context, network, addr string) (net.Conn, err
 // DialPinned dials each addr in turn until one connects, returning the
 // first successful connection or the last error. Callers pass the Pinned
 // slice from [OutboundDecision] so that the dial targets exactly the IPs
-// that [DecideOutbound] resolved, preventing DNS rebinding between
+// that [OutboundPolicy.Decide] resolved, preventing DNS rebinding between
 // validation and connect.
 func DialPinned(ctx context.Context, network string, addrs []netip.Addr, port string) (net.Conn, error) {
 	var lastErr error

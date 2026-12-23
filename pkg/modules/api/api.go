@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/alexliesenfeld/health"
-	"github.com/dlclark/regexp2/v2"
 	"github.com/labstack/echo/v5"
 	flag "github.com/spf13/pflag"
 	"golang.org/x/sync/errgroup"
@@ -82,15 +81,11 @@ type archiveConfig struct {
 }
 
 type downloadFromConfig struct {
-	allowList              []*regexp2.Regexp
-	denyList               []*regexp2.Regexp
-	denyPrivateIPs         bool
-	denyPublicIPs          bool
-	enableEnvironmentProxy bool
-	maxRetry               int
-	maxConcurrency         int
-	maxEntries             int
-	disable                bool
+	outbound       gotenberg.OutboundPolicy
+	maxRetry       int
+	maxConcurrency int
+	maxEntries     int
+	disable        bool
 }
 
 // Router is a module interface that adds routes to the [Api].
@@ -264,6 +259,7 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("api-disable-debug-route-telemetry", true, "Disable telemetry for the debug route")
 			fs.Bool("api-disable-version-route-telemetry", true, "Disable telemetry for the version route")
 			fs.Bool("api-enable-debug-route", false, "Enable the debug route")
+			gotenberg.AddModuleOutboundFlags(fs, "api-download-from", "the downloadFrom requests")
 
 			return fs
 		}(),
@@ -287,16 +283,18 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 		maxEntries: flags.MustInt("api-archive-max-entries"),
 		maxRatio:   flags.MustInt64("api-archive-max-ratio"),
 	}
+
+	outbound, err := gotenberg.NewOutboundPolicy(&flags, "api-download-from")
+	if err != nil {
+		return fmt.Errorf("create outbound policy: %w", err)
+	}
+
 	a.downloadFromCfg = downloadFromConfig{
-		allowList:              flags.MustRegexpSlice("api-download-from-allow-list"),
-		denyList:               flags.MustRegexpSlice("api-download-from-deny-list"),
-		denyPrivateIPs:         flags.MustBool("api-download-from-deny-private-ips"),
-		denyPublicIPs:          flags.MustBool("api-download-from-deny-public-ips"),
-		enableEnvironmentProxy: flags.MustBool("api-download-from-enable-environment-proxy"),
-		maxRetry:               flags.MustInt("api-download-from-max-retry"),
-		maxConcurrency:         flags.MustInt("api-download-from-max-concurrency"),
-		maxEntries:             flags.MustInt("api-download-from-max-entries"),
-		disable:                flags.MustBool("api-disable-download-from"),
+		outbound:       outbound,
+		maxRetry:       flags.MustInt("api-download-from-max-retry"),
+		maxConcurrency: flags.MustInt("api-download-from-max-concurrency"),
+		maxEntries:     flags.MustInt("api-download-from-max-entries"),
+		disable:        flags.MustBool("api-disable-download-from"),
 	}
 	a.disableHealthCheckRouteTelemetry = flags.MustBool("api-disable-health-check-route-telemetry")
 	a.disableRootRouteTelemetry = flags.MustBool("api-disable-root-route-telemetry")
@@ -461,13 +459,6 @@ func (a *Api) Validate() error {
 
 	if a.bindIp != "" && net.ParseIP(a.bindIp) == nil {
 		err = errors.Join(err, errors.New("IP must be a valid IP address"))
-	}
-
-	if a.downloadFromCfg.enableEnvironmentProxy {
-		proxyErr := gotenberg.ValidateEnvironmentProxyVariables()
-		if proxyErr != nil {
-			err = errors.Join(err, fmt.Errorf("--api-download-from-enable-environment-proxy is set: %w", proxyErr))
-		}
 	}
 
 	if a.downloadFromCfg.maxConcurrency < 0 {

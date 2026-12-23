@@ -24,7 +24,6 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
-	"github.com/dlclark/regexp2/v2"
 	"github.com/shirou/gopsutil/v4/process"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
@@ -80,7 +79,6 @@ type browserArguments struct {
 	hostResolverRules        string
 	hostRules                hostResolverRules
 	proxyServer              string
-	enableEnvironmentProxy   bool
 	wsUrlReadTimeout         time.Duration
 	hyphenDataDirPath        string
 	// debugProtocol logs every DevTools Protocol message, which carries URLs,
@@ -88,10 +86,7 @@ type browserArguments struct {
 	debugProtocol bool
 
 	// Tasks specific.
-	allowList            []*regexp2.Regexp
-	denyList             []*regexp2.Regexp
-	denyPrivateIPs       bool
-	denyPublicIPs        bool
+	outbound             gotenberg.OutboundPolicy
 	sharedBrowserContext bool
 	clearCache           bool
 	clearCookies         bool
@@ -102,15 +97,7 @@ type browserArguments struct {
 // restrictsNetwork reports whether the outbound policy can reject a network
 // URL. The default deny-list only rejects file:// URLs, so it does not count.
 func (a browserArguments) restrictsNetwork() bool {
-	if a.denyPrivateIPs || a.denyPublicIPs || len(a.allowList) > 0 {
-		return true
-	}
-	for _, pattern := range a.denyList {
-		if pattern.String() != defaultDenyListPattern {
-			return true
-		}
-	}
-	return false
+	return a.outbound.RestrictsNetwork(defaultDenyListPattern)
 }
 
 // usesPinningProxy reports whether Chromium sends its traffic through the
@@ -161,18 +148,13 @@ type chromiumBrowser struct {
 }
 
 func newChromiumBrowser(arguments browserArguments) browser {
+	arguments.outbound.HostMapping = arguments.hostMapping()
+
 	b := &chromiumBrowser{
-		initialCtx: context.Background(),
-		arguments:  arguments,
-		fs:         gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)),
-		pinningProxy: gotenberg.NewOutboundProxy(gotenberg.OutboundProxyOptions{
-			AllowList:              arguments.allowList,
-			DenyList:               arguments.denyList,
-			DenyPrivateIPs:         arguments.denyPrivateIPs,
-			DenyPublicIPs:          arguments.denyPublicIPs,
-			EnableEnvironmentProxy: arguments.enableEnvironmentProxy,
-			HostMapping:            arguments.hostMapping(),
-		}),
+		initialCtx:   context.Background(),
+		arguments:    arguments,
+		fs:           gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)),
+		pinningProxy: gotenberg.NewOutboundProxy(gotenberg.OutboundProxyOptions{Policy: arguments.outbound}),
 	}
 	b.isStarted.Store(false)
 
@@ -558,7 +540,7 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		// localhost, or the link-local cloud metadata endpoint
 		// (169.254.169.254) and reach it unfiltered. "<-loopback>" removes
 		// the implicit bypass so those handshakes also traverse the
-		// pinning proxy and go through [gotenberg.DecideOutbound] like
+		// pinning proxy and are judged by the outbound policy like
 		// every other request.
 		//
 		// Gated on a policy that can reject a network URL: without one,
@@ -846,16 +828,11 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 		return errors.New("context has no deadline")
 	}
 
-	// We validate the "main" URL against our allowed / deny lists, and
-	// against the IP-based outbound URL guard. See [gotenberg.FilterOutboundURL].
+	// We validate the "main" URL against the outbound policy.
 	// The page the HTML and Markdown routes wrote is Gotenberg's own: the lists
 	// govern what it loads, not the page.
 	if !isLocalPage(url, options.LocalPage) {
-		err := gotenberg.FilterOutboundURL(ctx, url, b.arguments.allowList, b.arguments.denyList, deadline,
-			gotenberg.WithDenyPrivateIPs(b.arguments.denyPrivateIPs),
-			gotenberg.WithDenyPublicIPs(b.arguments.denyPublicIPs),
-			gotenberg.WithHostMapping(b.arguments.hostMapping()),
-		)
+		err := b.arguments.outbound.Filter(ctx, url, deadline)
 		if err != nil {
 			return fmt.Errorf("filter URL: %w", err)
 		}
@@ -985,27 +962,19 @@ func (b *chromiumBrowser) listen(requestCtx, taskCtx context.Context, taskCancel
 	listenForEventRequestPaused(taskCtx, logger, eventRequestPausedOptions{
 		requestCtx:          requestCtx,
 		localPage:           options.LocalPage,
-		allowList:           b.arguments.allowList,
-		denyList:            b.arguments.denyList,
-		denyPrivateIPs:      b.arguments.denyPrivateIPs,
-		denyPublicIPs:       b.arguments.denyPublicIPs,
-		hostMapping:         b.arguments.hostMapping(),
+		outbound:            &b.arguments.outbound,
 		allowedFilePrefixes: options.AllowedFilePrefixes,
 		extraHttpHeaders:    options.ExtraHttpHeaders,
 	})
 
 	// WebSocket handshakes never surface as fetch.EventRequestPaused, so
 	// listenForEventRequestPaused above cannot filter them. Validate them
-	// against the same allow / deny lists and IP-class policy.
+	// against the same outbound policy.
 	// See https://github.com/gotenberg/gotenberg/issues/1011.
 	webSocketOptions := eventWebSocketCreatedOptions{
-		allowList:      b.arguments.allowList,
-		denyList:       b.arguments.denyList,
-		denyPrivateIPs: b.arguments.denyPrivateIPs,
-		denyPublicIPs:  b.arguments.denyPublicIPs,
-		hostMapping:    b.arguments.hostMapping(),
-		failures:       failures,
-		cancel:         taskCancel,
+		outbound: &b.arguments.outbound,
+		failures: failures,
+		cancel:   taskCancel,
 	}
 	if b.arguments.usesPinningProxy() {
 		webSocketOptions.decideTunnel = b.pinningProxy.DecideTunnel

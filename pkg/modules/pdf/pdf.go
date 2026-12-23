@@ -8,7 +8,6 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/dlclark/regexp2/v2"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 	flag "github.com/spf13/pflag"
 
@@ -28,11 +27,7 @@ type PDF struct {
 	processor      *Processor
 	maxConcurrency int
 	disableRoutes  bool
-	allowList      []*regexp2.Regexp
-	denyList       []*regexp2.Regexp
-	denyPrivateIPs bool
-	denyPublicIPs  bool
-	envProxy       bool
+	outbound       gotenberg.OutboundPolicy
 }
 
 // Provider gives access to the [Processor] of the PDF module.
@@ -61,6 +56,7 @@ func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("pdf-enable-environment-proxy", false, "Route timestamp authority requests through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials")
 			fs.Bool("pdf-disable-routes", false, "Disable the routes")
 			fs.Bool("pdf-disable-stages", false, "Refuse the stages field of the Chromium and LibreOffice conversion routes, so that they only convert - with --pdf-disable-routes (PDF_DISABLE_ROUTES), no request runs PDF processing")
+			gotenberg.DeprecateModuleOutboundFlags(fs, "pdf")
 
 			return fs
 		}(),
@@ -74,11 +70,12 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	mod.logger = gotenberg.Logger(mod)
 	mod.maxConcurrency = flags.MustInt("pdf-max-concurrency")
 	mod.disableRoutes = flags.MustBool("pdf-disable-routes")
-	mod.allowList = flags.MustRegexpSlice("pdf-allow-list")
-	mod.denyList = flags.MustRegexpSlice("pdf-deny-list")
-	mod.denyPrivateIPs = flags.MustBool("pdf-deny-private-ips")
-	mod.denyPublicIPs = flags.MustBool("pdf-deny-public-ips")
-	mod.envProxy = flags.MustBool("pdf-enable-environment-proxy")
+
+	outbound, err := gotenberg.NewOutboundPolicy(&flags, "pdf")
+	if err != nil {
+		return fmt.Errorf("create outbound policy: %w", err)
+	}
+	mod.outbound = outbound
 
 	mod.processor = &Processor{
 		limits: litho.Limits{
@@ -164,8 +161,7 @@ func (mod *PDF) Processor() *Processor {
 }
 
 // httpClient returns the client litho reaches timestamp authorities with,
-// bounded by the request's deadline and filtered by the module's allow and
-// deny lists.
+// bounded by the request's deadline and filtered by the outbound policy.
 func (mod *PDF) httpClient(ctx context.Context) *http.Client {
 	timeout := time.Minute
 	deadline, ok := ctx.Deadline()
@@ -173,14 +169,7 @@ func (mod *PDF) httpClient(ctx context.Context) *http.Client {
 		timeout = time.Until(deadline)
 	}
 
-	client := gotenberg.NewOutboundHttpClient(
-		timeout,
-		mod.allowList,
-		mod.denyList,
-		mod.envProxy,
-		gotenberg.WithDenyPrivateIPs(mod.denyPrivateIPs),
-		gotenberg.WithDenyPublicIPs(mod.denyPublicIPs),
-	)
+	client := mod.outbound.NewHttpClient(timeout)
 
 	// The client only learns that the timestamp authority could not be
 	// reached: the request's logger records which rule refused it.

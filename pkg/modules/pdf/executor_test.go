@@ -1213,7 +1213,7 @@ func TestRefusalLogging(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 
 	refused := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return nil, gotenberg.FilterOutboundURL(req.Context(), req.URL.String(), nil, []*regexp2.Regexp{regexp2.MustCompile(`^https://tsa\.example\.com/`, regexp2.None)}, time.Now().Add(time.Second))
+		return nil, (&gotenberg.OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile(`^https://tsa\.example\.com/`, regexp2.None)}}).Filter(req.Context(), req.URL.String(), time.Now().Add(time.Second))
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "https://tsa.example.com/stamp?key=secret", nil)

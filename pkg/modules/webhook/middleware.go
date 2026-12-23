@@ -154,14 +154,9 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						return errors.New("context has no deadline")
 					}
 
-					// Let's check if the webhook URLs are acceptable according to our
-					// allowed/denied lists, and against the IP-class options.
-					// See [gotenberg.FilterOutboundURL].
-					ipOpts := []gotenberg.DecideOption{
-						gotenberg.WithDenyPrivateIPs(w.denyPrivateIPs),
-						gotenberg.WithDenyPublicIPs(w.denyPublicIPs),
-					}
-					err = gotenberg.FilterOutboundURL(ctx, webhookUrl, w.allowList, w.denyList, deadline, ipOpts...)
+					// Let's check if the webhook URLs are acceptable according to the
+					// outbound policy.
+					err = w.outbound.Filter(ctx, webhookUrl, deadline)
 					if err != nil {
 						return fmt.Errorf("filter webhook URL: %w", unresolvableHostError("Gotenberg-Webhook-Url", err))
 					}
@@ -213,7 +208,7 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						}
 					}
 
-					err = gotenberg.FilterOutboundURL(ctx, webhookEventsUrl, w.allowList, w.denyList, deadline, ipOpts...)
+					err = w.outbound.Filter(ctx, webhookEventsUrl, deadline)
 					if err != nil {
 						return fmt.Errorf("filter webhook events URL: %w", unresolvableHostError("Gotenberg-Webhook-Events-Url", err))
 					}
@@ -225,7 +220,7 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 					correlationId := c.Get("correlationId").(string)
 
 					// Each attempt of a delivery gets its own HTTP client span.
-					httpClient := gotenberg.NewOutboundHttpClient(w.clientTimeout, w.allowList, w.denyList, w.enableEnvironmentProxy, ipOpts...)
+					httpClient := w.outbound.NewHttpClient(w.clientTimeout)
 					httpClient.Transport = gotenberg.NewTracingTransport(httpClient.Transport)
 
 					client := &client{

@@ -492,11 +492,7 @@ func (ctx *Context) downloadOne(groupCtx context.Context, i int, dl downloadFrom
 	// whole.
 	redactedURL := gotenberg.RedactURL(dl.Url)
 
-	ipOpts := []gotenberg.DecideOption{
-		gotenberg.WithDenyPrivateIPs(cfg.denyPrivateIPs),
-		gotenberg.WithDenyPublicIPs(cfg.denyPublicIPs),
-	}
-	err = gotenberg.FilterOutboundURL(groupCtx, dl.Url, cfg.allowList, cfg.denyList, deadline, ipOpts...)
+	err = cfg.outbound.Filter(groupCtx, dl.Url, deadline)
 	// A host that does not resolve reveals nothing of the filters: name it,
 	// rather than the generic 403 of a policy refusal. The answer wraps the
 	// resolver's error alone, so that its 400 is not read as a filtered URL's.
@@ -552,7 +548,7 @@ func (ctx *Context) downloadOne(groupCtx context.Context, i int, dl downloadFrom
 		return "", "", fmt.Errorf("download file from '%s': %w", redactedURL, context.DeadlineExceeded)
 	}
 
-	httpClient := gotenberg.NewOutboundHttpClient(remaining, cfg.allowList, cfg.denyList, cfg.enableEnvironmentProxy, ipOpts...)
+	httpClient := cfg.outbound.NewHttpClient(remaining)
 	httpClient.Transport = gotenberg.NewTracingTransport(httpClient.Transport)
 
 	client := &retryablehttp.Client{

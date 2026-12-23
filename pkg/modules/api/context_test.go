@@ -1128,7 +1128,7 @@ func TestNewContext_DownloadFromRedirectVerdictStaysGeneric(t *testing.T) {
 	denyList := []*regexp2.Regexp{regexp2.MustCompile("^"+regexp.QuoteMeta(private.URL), regexp2.None)}
 
 	_, cancel, err := newContext(echoCtx, logger, fs, 10*time.Second, 0, downloadFromConfig{
-		denyList: denyList,
+		outbound: gotenberg.OutboundPolicy{DenyList: denyList},
 		maxRetry: 0,
 	}, archiveConfig{})
 	if cancel != nil {

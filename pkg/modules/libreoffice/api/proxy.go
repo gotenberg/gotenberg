@@ -17,9 +17,8 @@ import (
 )
 
 // libreOfficeProxy is the [gotenberg.OutboundProxy] LibreOffice routes its
-// outbound requests through, so the same allow/deny lists and IP-class filters
-// that protect Chromium and webhook fetches also apply to LibreOffice's own
-// libcurl-driven fetches.
+// outbound requests through, so an outbound policy like the one of Chromium and
+// webhook fetches also applies to LibreOffice's own libcurl-driven fetches.
 //
 // The profile ([profileConfigTmpl]) keeps LibreOffice from loading the
 // images and other content an uploaded document links to. What still reaches
@@ -59,16 +58,18 @@ type proxyConversion struct {
 // [mayRequest].
 const ruleDocumentType = "document-type"
 
-// newLibreOfficeProxy returns a proxy that applies opts to every request
+// newLibreOfficeProxy returns a proxy that applies policy to every request
 // LibreOffice sends. Callers must call [libreOfficeProxy.Start] before
 // pointing LibreOffice at the proxy and [libreOfficeProxy.Stop] on shutdown.
-func newLibreOfficeProxy(logger *slog.Logger, opts gotenberg.OutboundProxyOptions) *libreOfficeProxy {
+func newLibreOfficeProxy(logger *slog.Logger, policy gotenberg.OutboundPolicy) *libreOfficeProxy {
 	p := &libreOfficeProxy{
 		logger: logger.With(slog.String("logger", "libreoffice-proxy")),
 	}
-	opts.LogRefusal = p.logRefusal
-	opts.Refuse = p.refuse
-	p.outbound = gotenberg.NewOutboundProxy(opts)
+	p.outbound = gotenberg.NewOutboundProxy(gotenberg.OutboundProxyOptions{
+		Policy:     policy,
+		LogRefusal: p.logRefusal,
+		Refuse:     p.refuse,
+	})
 
 	return p
 }

@@ -17,6 +17,8 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	"github.com/dlclark/regexp2/v2"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 // TestChromiumBrowser_Start_honorsDoneContext checks that a start whose
@@ -274,18 +276,24 @@ func TestBrowserArguments_restrictsNetwork(t *testing.T) {
 		return res
 	}
 
+	private, err := gotenberg.ParseOutboundRule("private")
+	if err != nil {
+		t.Fatalf("parse rule: %v", err)
+	}
+
 	for _, tc := range []struct {
 		scenario string
 		args     browserArguments
 		expect   bool
 	}{
-		{scenario: "default deny-list only", args: browserArguments{denyList: re(defaultDenyListPattern)}, expect: false},
+		{scenario: "default deny-list only", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyList: re(defaultDenyListPattern)}}, expect: false},
 		{scenario: "no lists", args: browserArguments{}, expect: false},
-		{scenario: "allow-list", args: browserArguments{allowList: re(`^https://example\.com`), denyList: re(defaultDenyListPattern)}, expect: true},
-		{scenario: "custom deny-list", args: browserArguments{denyList: re(`^http://internal`)}, expect: true},
-		{scenario: "default and custom deny-list", args: browserArguments{denyList: re(defaultDenyListPattern, `^http://internal`)}, expect: true},
-		{scenario: "deny private IPs", args: browserArguments{denyList: re(defaultDenyListPattern), denyPrivateIPs: true}, expect: true},
-		{scenario: "deny public IPs", args: browserArguments{denyPublicIPs: true}, expect: true},
+		{scenario: "allow-list", args: browserArguments{outbound: gotenberg.OutboundPolicy{AllowList: re(`^https://example\.com`), DenyList: re(defaultDenyListPattern)}}, expect: true},
+		{scenario: "custom deny-list", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyList: re(`^http://internal`)}}, expect: true},
+		{scenario: "default and custom deny-list", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyList: re(defaultDenyListPattern, `^http://internal`)}}, expect: true},
+		{scenario: "deny private IPs", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyList: re(defaultDenyListPattern), DenyPrivateIPs: true}}, expect: true},
+		{scenario: "deny public IPs", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyPublicIPs: true}}, expect: true},
+		{scenario: "outbound deny", args: browserArguments{outbound: gotenberg.OutboundPolicy{DenyList: re(defaultDenyListPattern), Deny: []gotenberg.OutboundRule{private}}}, expect: true},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			if got := tc.args.restrictsNetwork(); got != tc.expect {

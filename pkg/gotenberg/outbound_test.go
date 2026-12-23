@@ -214,7 +214,7 @@ func mustAddrs(t *testing.T, ss ...string) []netip.Addr {
 	return out
 }
 
-func TestFilterOutboundURL(t *testing.T) {
+func TestOutboundPolicy_Filter(t *testing.T) {
 	defaultDeny := []*regexp2.Regexp{
 		regexp2.MustCompile(`^https?://(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.|0\.0\.0\.0|127\.|localhost|\[::1\]|\[fd)`, regexp2.None),
 	}
@@ -227,7 +227,7 @@ func TestFilterOutboundURL(t *testing.T) {
 		rawURL       string
 		allow        []*regexp2.Regexp
 		deny         []*regexp2.Regexp
-		opts         []DecideOption
+		denyPrivate  bool
 		stub         func(host string) ([]netip.Addr, error)
 		expectErr    bool
 		expectIs     error
@@ -254,54 +254,54 @@ func TestFilterOutboundURL(t *testing.T) {
 			expectIs:  ErrFiltered,
 		},
 		{
-			scenario:  "Issue 2: IPv4-mapped IPv6 evades deny-list but blocked by IP check",
-			rawURL:    "http://[::ffff:127.0.0.1]:8080/page.pdf",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "Issue 2: IPv4-mapped IPv6 evades deny-list but blocked by IP check",
+			rawURL:      "http://[::ffff:127.0.0.1]:8080/page.pdf",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "Issue 2: IPv4-mapped IPv6 to RFC1918 blocked by IP check",
-			rawURL:    "http://[::ffff:10.0.0.1]/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "Issue 2: IPv4-mapped IPv6 to RFC1918 blocked by IP check",
+			rawURL:      "http://[::ffff:10.0.0.1]/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "hostname resolving to public IP passes with deny-private-ips",
-			rawURL:    "https://example.com/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			stub:      func(string) ([]netip.Addr, error) { return mustAddrs(t, "93.184.216.34"), nil },
-			expectErr: false,
+			scenario:    "hostname resolving to public IP passes with deny-private-ips",
+			rawURL:      "https://example.com/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			stub:        func(string) ([]netip.Addr, error) { return mustAddrs(t, "93.184.216.34"), nil },
+			expectErr:   false,
 		},
 		{
-			scenario:  "hostname resolving to loopback blocked with deny-private-ips",
-			rawURL:    "https://rebind.example/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			stub:      func(string) ([]netip.Addr, error) { return mustAddrs(t, "127.0.0.1"), nil },
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "hostname resolving to loopback blocked with deny-private-ips",
+			rawURL:      "https://rebind.example/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			stub:        func(string) ([]netip.Addr, error) { return mustAddrs(t, "127.0.0.1"), nil },
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "hostname resolving to mixed public+private blocked with deny-private-ips",
-			rawURL:    "https://mixed.example/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			stub:      func(string) ([]netip.Addr, error) { return mustAddrs(t, "1.1.1.1", "10.0.0.1"), nil },
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "hostname resolving to mixed public+private blocked with deny-private-ips",
+			rawURL:      "https://mixed.example/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			stub:        func(string) ([]netip.Addr, error) { return mustAddrs(t, "1.1.1.1", "10.0.0.1"), nil },
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "allow-list match bypasses IP check",
-			rawURL:    "http://internal.service/api",
-			allow:     []*regexp2.Regexp{regexp2.MustCompile(`^http://internal\.service`, regexp2.None)},
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: false,
+			scenario:    "allow-list match bypasses IP check",
+			rawURL:      "http://internal.service/api",
+			allow:       []*regexp2.Regexp{regexp2.MustCompile(`^http://internal\.service`, regexp2.None)},
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   false,
 		},
 		{
 			scenario:  "deny-list still wins over allow-list match",
@@ -339,20 +339,20 @@ func TestFilterOutboundURL(t *testing.T) {
 			expectErr: false,
 		},
 		{
-			scenario:  "Chromium with deny-private-ips blocks http to loopback",
-			rawURL:    "http://127.0.0.1:3000/health",
-			deny:      chromiumDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "Chromium with deny-private-ips blocks http to loopback",
+			rawURL:      "http://127.0.0.1:3000/health",
+			deny:        chromiumDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "Chromium with deny-private-ips blocks cloud metadata",
-			rawURL:    "http://169.254.169.254/latest/meta-data/",
-			deny:      chromiumDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "Chromium with deny-private-ips blocks cloud metadata",
+			rawURL:      "http://169.254.169.254/latest/meta-data/",
+			deny:        chromiumDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
 			scenario:  "data: URL passes (non-network scheme)",
@@ -366,28 +366,28 @@ func TestFilterOutboundURL(t *testing.T) {
 			expectIs:  ErrFiltered,
 		},
 		{
-			scenario:  "userinfo cannot mask host when deny-private-ips enabled",
-			rawURL:    "http://example.com@127.0.0.1/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "userinfo cannot mask host when deny-private-ips enabled",
+			rawURL:      "http://example.com@127.0.0.1/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "zoned unspecified address blocked with deny-private-ips",
-			rawURL:    "http://[::%251]:9999/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "zoned unspecified address blocked with deny-private-ips",
+			rawURL:      "http://[::%251]:9999/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 		{
-			scenario:  "zoned site-local address blocked with deny-private-ips",
-			rawURL:    "http://[fec0:1234::3%25eth0]:8080/",
-			deny:      defaultDeny,
-			opts:      []DecideOption{WithDenyPrivateIPs(true)},
-			expectErr: true,
-			expectIs:  ErrFiltered,
+			scenario:    "zoned site-local address blocked with deny-private-ips",
+			rawURL:      "http://[fec0:1234::3%25eth0]:8080/",
+			deny:        defaultDeny,
+			denyPrivate: true,
+			expectErr:   true,
+			expectIs:    ErrFiltered,
 		},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
@@ -401,7 +401,7 @@ func TestFilterOutboundURL(t *testing.T) {
 				})
 			}
 
-			err := FilterOutboundURL(context.Background(), tc.rawURL, tc.allow, tc.deny, time.Now().Add(5*time.Second), tc.opts...)
+			err := (&OutboundPolicy{AllowList: tc.allow, DenyList: tc.deny, DenyPrivateIPs: tc.denyPrivate}).Filter(context.Background(), tc.rawURL, time.Now().Add(5*time.Second))
 
 			if tc.expectErr && err == nil {
 				t.Fatalf("expected error, got nil")
@@ -416,7 +416,7 @@ func TestFilterOutboundURL(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_UnresolvableHostFailsClosed(t *testing.T) {
+func TestOutboundPolicy_Decide_UnresolvableHostFailsClosed(t *testing.T) {
 	withStubResolver(t, func(string) ([]netip.Addr, error) {
 		return nil, errors.New("no such host")
 	})
@@ -424,7 +424,7 @@ func TestDecideOutbound_UnresolvableHostFailsClosed(t *testing.T) {
 	// An alternate IP encoding (decimal for 127.0.0.1) that the resolver
 	// rejects as a hostname must fail closed as filtered, not surface as a
 	// server error, so clients receive a generic 403.
-	_, err := DecideOutbound(context.Background(), "http://2130706433/", nil, nil, time.Now().Add(5*time.Second), WithDenyPrivateIPs(true))
+	_, err := (&OutboundPolicy{DenyPrivateIPs: true}).Decide(context.Background(), "http://2130706433/", time.Now().Add(5*time.Second))
 	if !errors.Is(err, ErrFiltered) {
 		t.Fatalf("expected ErrFiltered, got: %v", err)
 	}
@@ -439,14 +439,14 @@ func TestDecideOutbound_UnresolvableHostFailsClosed(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_ResolverCancellationNotFiltered(t *testing.T) {
+func TestOutboundPolicy_Decide_ResolverCancellationNotFiltered(t *testing.T) {
 	withStubResolver(t, func(string) ([]netip.Addr, error) {
 		return nil, context.Canceled
 	})
 
 	// A cancellation or timeout is not a policy decision and must not be
 	// reported as a filtered request.
-	_, err := DecideOutbound(context.Background(), "http://example.com/", nil, nil, time.Now().Add(5*time.Second), WithDenyPrivateIPs(true))
+	_, err := (&OutboundPolicy{DenyPrivateIPs: true}).Decide(context.Background(), "http://example.com/", time.Now().Add(5*time.Second))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -495,36 +495,26 @@ func TestResolveAndCheckPublic_HostResolvesToPublic(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_DenyPrivateIPs_RejectsLoopbackLiteral(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyPrivateIPs_RejectsLoopbackLiteral(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		t.Fatalf("unexpected DNS lookup for %q", host)
 		return nil, nil
 	})
 
-	_, err := DecideOutbound(
-		context.Background(),
-		"http://127.0.0.1:8080/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPrivateIPs(true),
-	)
+	_, err := (&OutboundPolicy{DenyPrivateIPs: true}).
+		Decide(context.Background(), "http://127.0.0.1:8080/", time.Now().Add(5*time.Second))
 	if !errors.Is(err, ErrFiltered) {
-		t.Fatalf("WithDenyPrivateIPs(true) must reject loopback literal, got: %v", err)
+		t.Fatalf("DenyPrivateIPs must reject loopback literal, got: %v", err)
 	}
 }
 
-func TestDecideOutbound_DenyPrivateIPs_AllowsPublic(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyPrivateIPs_AllowsPublic(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		return mustAddrs(t, "93.184.216.34"), nil
 	})
 
-	decision, err := DecideOutbound(
-		context.Background(),
-		"http://example.com/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPrivateIPs(true),
-	)
+	decision, err := (&OutboundPolicy{DenyPrivateIPs: true}).
+		Decide(context.Background(), "http://example.com/", time.Now().Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("expected no error for public host, got: %v", err)
 	}
@@ -533,35 +523,25 @@ func TestDecideOutbound_DenyPrivateIPs_AllowsPublic(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_DenyPublicIPs_RejectsPublic(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyPublicIPs_RejectsPublic(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		return mustAddrs(t, "1.1.1.1"), nil
 	})
 
-	_, err := DecideOutbound(
-		context.Background(),
-		"http://example.com/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPublicIPs(true),
-	)
+	_, err := (&OutboundPolicy{DenyPublicIPs: true}).
+		Decide(context.Background(), "http://example.com/", time.Now().Add(5*time.Second))
 	if !errors.Is(err, ErrFiltered) {
-		t.Fatalf("WithDenyPublicIPs(true) must reject public host, got: %v", err)
+		t.Fatalf("DenyPublicIPs must reject public host, got: %v", err)
 	}
 }
 
-func TestDecideOutbound_DenyPublicIPs_AllowsPrivate(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyPublicIPs_AllowsPrivate(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		return mustAddrs(t, "10.0.0.5"), nil
 	})
 
-	decision, err := DecideOutbound(
-		context.Background(),
-		"http://internal.svc/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPublicIPs(true),
-	)
+	decision, err := (&OutboundPolicy{DenyPublicIPs: true}).
+		Decide(context.Background(), "http://internal.svc/", time.Now().Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("expected no error for private host, got: %v", err)
 	}
@@ -570,7 +550,7 @@ func TestDecideOutbound_DenyPublicIPs_AllowsPrivate(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_DenyBoth_WhitelistOnly(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyBoth_WhitelistOnly(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		return mustAddrs(t, "1.1.1.1"), nil
 	})
@@ -578,20 +558,14 @@ func TestDecideOutbound_DenyBoth_WhitelistOnly(t *testing.T) {
 	// Both denies active and no allow-list match: every resolved address
 	// fails. Only an allow-list match can permit a destination under
 	// this posture.
-	_, err := DecideOutbound(
-		context.Background(),
-		"http://example.com/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPrivateIPs(true),
-		WithDenyPublicIPs(true),
-	)
+	_, err := (&OutboundPolicy{DenyPrivateIPs: true, DenyPublicIPs: true}).
+		Decide(context.Background(), "http://example.com/", time.Now().Add(5*time.Second))
 	if !errors.Is(err, ErrFiltered) {
 		t.Fatalf("expected ErrFiltered with both denies enabled, got: %v", err)
 	}
 }
 
-func TestDecideOutbound_DenyLists_WinOverDenyPrivateIPs(t *testing.T) {
+func TestOutboundPolicy_Decide_DenyLists_WinOverDenyPrivateIPs(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		t.Fatalf("unexpected DNS lookup for %q", host)
 		return nil, nil
@@ -602,31 +576,22 @@ func TestDecideOutbound_DenyLists_WinOverDenyPrivateIPs(t *testing.T) {
 	// IP-class options.
 	deny := []*regexp2.Regexp{regexp2.MustCompile(`^http://evil\.`, regexp2.None)}
 
-	_, err := DecideOutbound(
-		context.Background(),
-		"http://evil.local/",
-		nil, deny,
-		time.Now().Add(5*time.Second),
-		WithDenyPrivateIPs(true),
-	)
+	_, err := (&OutboundPolicy{DenyList: deny, DenyPrivateIPs: true}).
+		Decide(context.Background(), "http://evil.local/", time.Now().Add(5*time.Second))
 	if !errors.Is(err, ErrFiltered) {
 		t.Fatalf("deny-list must still reject, got: %v", err)
 	}
 }
 
-func TestDecideOutbound_Permissive_AllowsPrivate(t *testing.T) {
+func TestOutboundPolicy_Decide_Permissive_AllowsPrivate(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		return mustAddrs(t, "10.0.0.5"), nil
 	})
 
 	// No options passed: default posture is permissive across both
 	// IP classes. The caller still gets pinned IPs for dial safety.
-	decision, err := DecideOutbound(
-		context.Background(),
-		"http://internal.svc/",
-		nil, nil,
-		time.Now().Add(5*time.Second),
-	)
+	decision, err := (&OutboundPolicy{}).
+		Decide(context.Background(), "http://internal.svc/", time.Now().Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("permissive default must allow private host, got: %v", err)
 	}
@@ -641,7 +606,7 @@ func TestDecideOutbound_Permissive_AllowsPrivate(t *testing.T) {
 // "://", so userinfo used to slide the private address past the anchor.
 const privateIPsDenyList = `^https?://(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.|0\.0\.0\.0|127\.|localhost|\[::1\]|\[fd)`
 
-func TestDecideOutbound_UserinfoDoesNotEvadeDenyList(t *testing.T) {
+func TestOutboundPolicy_Decide_UserinfoDoesNotEvadeDenyList(t *testing.T) {
 	for _, rawURL := range []string{
 		"http://127.0.0.1:9999/",
 		"http://a@127.0.0.1:9999/",
@@ -662,13 +627,8 @@ func TestDecideOutbound_UserinfoDoesNotEvadeDenyList(t *testing.T) {
 			})
 
 			// Deny-list only, with the permissive IP defaults the modules ship.
-			_, err := DecideOutbound(
-				context.Background(),
-				rawURL,
-				nil,
-				[]*regexp2.Regexp{regexp2.MustCompile(privateIPsDenyList, regexp2.None)},
-				time.Now().Add(5*time.Second),
-			)
+			_, err := (&OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile(privateIPsDenyList, regexp2.None)}}).
+				Decide(context.Background(), rawURL, time.Now().Add(5*time.Second))
 			if !errors.Is(err, ErrFiltered) {
 				t.Fatalf("userinfo must not evade the deny-list, got: %v", err)
 			}
@@ -676,7 +636,7 @@ func TestDecideOutbound_UserinfoDoesNotEvadeDenyList(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_UserinfoDoesNotSatisfyAllowList(t *testing.T) {
+func TestOutboundPolicy_Decide_UserinfoDoesNotSatisfyAllowList(t *testing.T) {
 	// A host-terminated allow-list, the shape the documentation recommends.
 	allowList := []*regexp2.Regexp{regexp2.MustCompile(`^https://trusted\.example\.com(:[0-9]+)?(/|$)`, regexp2.None)}
 
@@ -690,13 +650,8 @@ func TestDecideOutbound_UserinfoDoesNotSatisfyAllowList(t *testing.T) {
 				return mustAddrs(t, "10.0.0.5"), nil
 			})
 
-			decision, err := DecideOutbound(
-				context.Background(),
-				rawURL,
-				allowList, nil,
-				time.Now().Add(5*time.Second),
-				WithDenyPrivateIPs(true),
-			)
+			decision, err := (&OutboundPolicy{AllowList: allowList, DenyPrivateIPs: true}).
+				Decide(context.Background(), rawURL, time.Now().Add(5*time.Second))
 			if err == nil {
 				t.Fatalf("userinfo must not satisfy the allow-list, got decision %+v", decision)
 			}
@@ -707,19 +662,14 @@ func TestDecideOutbound_UserinfoDoesNotSatisfyAllowList(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_UserinfoKeptOutOfErrorMessages(t *testing.T) {
+func TestOutboundPolicy_Decide_UserinfoKeptOutOfErrorMessages(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		t.Fatalf("unexpected DNS lookup for %q", host)
 		return nil, nil
 	})
 
-	_, err := DecideOutbound(
-		context.Background(),
-		"http://alice:hunter2@127.0.0.1:9999/",
-		nil,
-		[]*regexp2.Regexp{regexp2.MustCompile(privateIPsDenyList, regexp2.None)},
-		time.Now().Add(5*time.Second),
-	)
+	_, err := (&OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile(privateIPsDenyList, regexp2.None)}}).
+		Decide(context.Background(), "http://alice:hunter2@127.0.0.1:9999/", time.Now().Add(5*time.Second))
 	if err == nil {
 		t.Fatal("expected the URL to be filtered")
 	}
@@ -728,7 +678,7 @@ func TestDecideOutbound_UserinfoKeptOutOfErrorMessages(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_LegitimateCredentialsStillReachTheHost(t *testing.T) {
+func TestOutboundPolicy_Decide_LegitimateCredentialsStillReachTheHost(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		if host != "example.com" {
 			t.Fatalf("host = %q, want example.com: userinfo must not reach resolution", host)
@@ -738,14 +688,8 @@ func TestDecideOutbound_LegitimateCredentialsStillReachTheHost(t *testing.T) {
 
 	// Stripping userinfo is a matching concern only. A credentialed URL that
 	// breaks no rule must still be allowed through.
-	decision, err := DecideOutbound(
-		context.Background(),
-		"https://alice:hunter2@example.com/report.pdf",
-		[]*regexp2.Regexp{regexp2.MustCompile(`^https://example\.com(:[0-9]+)?(/|$)`, regexp2.None)},
-		nil,
-		time.Now().Add(5*time.Second),
-		WithDenyPrivateIPs(true),
-	)
+	decision, err := (&OutboundPolicy{AllowList: []*regexp2.Regexp{regexp2.MustCompile(`^https://example\.com(:[0-9]+)?(/|$)`, regexp2.None)}, DenyPrivateIPs: true}).
+		Decide(context.Background(), "https://alice:hunter2@example.com/report.pdf", time.Now().Add(5*time.Second))
 	if err != nil {
 		t.Fatalf("credentialed URL matching the allow-list must pass, got: %v", err)
 	}
@@ -796,21 +740,21 @@ func TestClampedBackoff_NegativeMaxIsNotNegative(t *testing.T) {
 	}
 }
 
-func TestNewOutboundHttpClient_NonPositiveTimeout(t *testing.T) {
+func TestOutboundPolicy_NewHttpClient_NonPositiveTimeout(t *testing.T) {
 	// Zero stays unbounded: the LibreOffice proxy owns its own lifetime and
 	// passes it deliberately.
-	if got := NewOutboundHttpClient(0, nil, nil, false).Timeout; got != 0 {
+	if got := (&OutboundPolicy{}).NewHttpClient(0).Timeout; got != 0 {
 		t.Fatalf("timeout for 0 = %s, want 0", got)
 	}
 
 	// Negative means an expired budget. http.Client reads any non-positive
 	// Timeout as no deadline at all, so it must not be passed through.
-	if got := NewOutboundHttpClient(-5*time.Second, nil, nil, false).Timeout; got <= 0 {
+	if got := (&OutboundPolicy{}).NewHttpClient(-5 * time.Second).Timeout; got <= 0 {
 		t.Fatalf("timeout for a negative budget = %s, want a positive value so the client fails closed", got)
 	}
 }
 
-func TestDecideOutboundExpiredDeadline(t *testing.T) {
+func TestOutboundPolicy_Decide_ExpiredDeadline(t *testing.T) {
 	// Patterns are matched under the fixed PatternMatchTimeout rather than
 	// under the caller's remaining budget, so an expired deadline no longer
 	// surfaces from the match itself. Every scheme must still fail closed,
@@ -822,14 +766,14 @@ func TestDecideOutboundExpiredDeadline(t *testing.T) {
 		"file:///tmp/foo.html",
 		"data:text/html,hello",
 	} {
-		_, err := DecideOutbound(context.Background(), rawURL, nil, nil, expired)
+		_, err := (&OutboundPolicy{}).Decide(context.Background(), rawURL, expired)
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("DecideOutbound(%q) with an expired deadline = %v, want context.DeadlineExceeded", rawURL, err)
+			t.Fatalf("Decide(%q) with an expired deadline = %v, want context.DeadlineExceeded", rawURL, err)
 		}
 	}
 }
 
-func TestDecideOutboundBoundsCatastrophicPatterns(t *testing.T) {
+func TestOutboundPolicy_Decide_BoundsCatastrophicPatterns(t *testing.T) {
 	// A deny-list pattern that backtracks catastrophically, matched against a
 	// client-controlled URL. Before PatternMatchTimeout the ceiling was the
 	// caller's whole budget, so a 30s API_TIMEOUT bought a 30s CPU burn.
@@ -841,13 +785,8 @@ func TestDecideOutboundBoundsCatastrophicPatterns(t *testing.T) {
 	rawURL := "https://example.com/" + strings.Repeat("a", 40) + "!"
 
 	start := time.Now()
-	_, err := DecideOutbound(
-		context.Background(),
-		rawURL,
-		nil,
-		[]*regexp2.Regexp{pattern},
-		time.Now().Add(30*time.Second),
-	)
+	_, err := (&OutboundPolicy{DenyList: []*regexp2.Regexp{pattern}}).
+		Decide(context.Background(), rawURL, time.Now().Add(30*time.Second))
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -883,22 +822,23 @@ func TestFilterRule(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 
 	for _, tc := range []struct {
-		name  string
-		url   string
-		allow []*regexp2.Regexp
-		deny  []*regexp2.Regexp
-		opts  []DecideOption
-		want  string
+		name        string
+		url         string
+		allow       []*regexp2.Regexp
+		deny        []*regexp2.Regexp
+		denyPrivate bool
+		denyPublic  bool
+		want        string
 	}{
 		{name: "deny-list", url: "https://public.example.com/logo.png", deny: []*regexp2.Regexp{regexp2.MustCompile(`^https://public\.example\.com/`, regexp2.None)}, want: FilterRuleDenyList},
 		{name: "allow-list", url: "https://public.example.com/logo.png", allow: []*regexp2.Regexp{regexp2.MustCompile(`^https://cdn\.example\.com/`, regexp2.None)}, want: FilterRuleAllowList},
-		{name: "private IP", url: "https://internal.example.com/", opts: []DecideOption{WithDenyPrivateIPs(true)}, want: FilterRulePrivateIP},
-		{name: "public IP", url: "https://public.example.com/", opts: []DecideOption{WithDenyPublicIPs(true)}, want: FilterRulePublicIP},
+		{name: "private IP", url: "https://internal.example.com/", denyPrivate: true, want: FilterRulePrivateIP},
+		{name: "public IP", url: "https://public.example.com/", denyPublic: true, want: FilterRulePublicIP},
 		{name: "unresolvable host", url: "https://nope.invalid/", want: FilterRuleUnresolvableHost},
 		{name: "allowed", url: "https://public.example.com/", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DecideOutbound(context.Background(), tc.url, tc.allow, tc.deny, deadline, tc.opts...)
+			_, err := (&OutboundPolicy{AllowList: tc.allow, DenyList: tc.deny, DenyPrivateIPs: tc.denyPrivate, DenyPublicIPs: tc.denyPublic}).Decide(context.Background(), tc.url, deadline)
 			if got := FilterRule(err); got != tc.want {
 				t.Fatalf("FilterRule(%v) = %q, want %q", err, got, tc.want)
 			}
@@ -929,8 +869,8 @@ func TestLogOutboundRefusal(t *testing.T) {
 	var records []slog.Record
 	logger := slog.New(recordingHandler{records: &records})
 
-	_, err := DecideOutbound(context.Background(), "https://user:secret@cdn.example.com/logo.png?token=secret#top", nil,
-		[]*regexp2.Regexp{regexp2.MustCompile(`^https://cdn\.example\.com/`, regexp2.None)}, time.Now().Add(5*time.Second))
+	_, err := (&OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile(`^https://cdn\.example\.com/`, regexp2.None)}}).
+		Decide(context.Background(), "https://user:secret@cdn.example.com/logo.png?token=secret#top", time.Now().Add(5*time.Second))
 
 	LogOutboundRefusal(context.Background(), logger, "outbound request blocked", "https://user:secret@cdn.example.com/logo.png?token=secret#top", err)
 
@@ -989,7 +929,7 @@ func TestRequireWebURL(t *testing.T) {
 	}
 }
 
-func TestDecideOutbound_HostMapping(t *testing.T) {
+func TestOutboundPolicy_Decide_HostMapping(t *testing.T) {
 	withStubResolver(t, func(host string) ([]netip.Addr, error) {
 		switch host {
 		case "public.example", "mapped.example":
@@ -1075,10 +1015,8 @@ func TestDecideOutbound_HostMapping(t *testing.T) {
 		},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
-			decision, err := DecideOutbound(context.Background(), tc.url, tc.allowList, tc.denyList, time.Now().Add(5*time.Second),
-				WithDenyPrivateIPs(true),
-				WithHostMapping(mapping),
-			)
+			decision, err := (&OutboundPolicy{AllowList: tc.allowList, DenyList: tc.denyList, DenyPrivateIPs: true, HostMapping: mapping}).
+				Decide(context.Background(), tc.url, time.Now().Add(5*time.Second))
 
 			if tc.expectErr {
 				if !errors.Is(err, ErrFiltered) {

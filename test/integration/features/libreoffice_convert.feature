@@ -1793,3 +1793,36 @@ Feature: /forms/libreoffice/convert
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |
     Then the response status code should be 422
+
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary on an outbound-denied address never leaves)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_OUTBOUND_DENY | private |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+
+  # A tunnel exposes its host and port, which is all the outbound rules read.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (HTTPS canary on an outbound-denied host never leaves)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_OUTBOUND_DENY | .docker.internal |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+    Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (HTTPS canary tunnel opens to an outbound-excepted host)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LIBREOFFICE_OUTBOUND_DENY        | all                  |
+      | LIBREOFFICE_OUTBOUND_DENY_EXCEPT | host.docker.internal |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+    Then the response status code should be 200
+    Then the helper server should have received the following canary request(s):
+      | https |

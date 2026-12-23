@@ -163,6 +163,34 @@ Feature: /forms/pdf/merge
     Then the response header "Content-Type" should be "application/pdf"
     Then the "foo.pdf" PDF should have 2 page(s)
 
+  @download-from
+  Scenario: POST /forms/pdf/merge (Download From An Outbound-Denied Address)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_DOWNLOAD_FROM_ALLOW_LIST |         |
+      | OUTBOUND_DENY                | private |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/merge" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary/page_1.pdf"}] | field |
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
+    Then the helper server should NOT have received a canary request
+
+  @download-from
+  Scenario: POST /forms/pdf/merge (Download From An Outbound-Excepted Host)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_DOWNLOAD_FROM_ALLOW_LIST           |                  |
+      | OUTBOUND_DENY                          | all              |
+      | API_DOWNLOAD_FROM_OUTBOUND_DENY_EXCEPT | .docker.internal |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/merge" endpoint with the following form data and header(s):
+      | downloadFrom              | [{"url":"{helper}/static/testdata/page_1.pdf"},{"url":"{helper}/static/testdata/page_2.pdf"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                                                           | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+
   # A host that does not resolve is the client's mistake, and says nothing of
   # the filters. An allow-list match skips the lookup: none here.
   @download-from
