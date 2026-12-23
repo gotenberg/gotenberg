@@ -247,3 +247,26 @@ func TestApi_Pdf_PartsLayout(t *testing.T) {
 		t.Errorf("the placeholder copy was not removed: %s", got[0].input)
 	}
 }
+
+// Without --libreoffice-max-memory, half the limit of the container bounds an
+// export, whatever is free.
+func TestContainerShare(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   uint64
+		limited bool
+		pixels  int64
+		fits    bool
+	}{
+		{name: "fits half of 2 GiB", limit: 2 << 30, limited: true, pixels: 128 << 20, fits: true},
+		{name: "past half of 2 GiB", limit: 2 << 30, limited: true, pixels: 128<<20 + 1},
+		{name: "no limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget, limited := containerShare(tc.limit, tc.limited)
+			if limited != tc.limited || limited && fitsOneExport(tc.pixels, budget) != tc.fits {
+				t.Errorf("containerShare = %d, %t: one export = %t, want %t", budget, limited, fitsOneExport(tc.pixels, budget), tc.fits)
+			}
+		})
+	}
+}

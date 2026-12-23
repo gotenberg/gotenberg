@@ -1105,15 +1105,22 @@ func fitsOneExport(pixels int64, budget uint64) bool {
 }
 
 // memoryBudget returns the memory a conversion may hold: the
-// --libreoffice-max-memory limit or, without it, what the container has left
-// before its memory guard kills LibreOffice. It reports false when no limit
-// is known.
+// --libreoffice-max-memory limit or, without it, [containerShare]. It reports
+// false when no limit is known.
 func (a *Api) memoryBudget() (uint64, bool) {
 	if a.args.maxMemory.Value > 0 {
 		return uint64(a.args.maxMemory.Value), true
 	}
 
-	return containerRoom()
+	return containerShare(gotenberg.ContainerMemoryLimit())
+}
+
+// containerShare returns half of limit, the memory limit of the container:
+// what LibreOffice may hold before the memory guard of the container kills it.
+// What is free does not count: the same document takes the same path on a busy
+// container and on an idle one. It reports false when limited is.
+func containerShare(limit uint64, limited bool) (uint64, bool) {
+	return limit / 2, limited
 }
 
 // containerRoom returns the memory the container has left before its memory
