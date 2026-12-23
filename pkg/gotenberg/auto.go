@@ -92,23 +92,17 @@ func (f *ParsedFlags) GracefulShutdownDuration() (duration time.Duration, auto b
 }
 
 // AutoConcurrency returns how many conversions an engine may run at once in
-// this container: one per 512 MiB of memory and two per CPU, whichever is
-// less, from 1 to [MaxAutoConcurrency]. A limit the container does not have
-// does not count.
+// this container: one per 512 MiB of memory, from 1 to [MaxAutoConcurrency],
+// which is also the answer without a memory limit. CPUs do not count: a page
+// spends much of its time waiting, and one too many only makes the others
+// slower.
 func AutoConcurrency() int64 {
-	concurrency := int64(MaxAutoConcurrency)
-
 	memory, ok := ContainerMemoryMax()
-	if ok {
-		concurrency = min(concurrency, int64(min(memory/memoryPerConversion, MaxAutoConcurrency)))
+	if !ok {
+		return MaxAutoConcurrency
 	}
 
-	cpus, ok := ContainerCpuLimit()
-	if ok {
-		concurrency = min(concurrency, int64(min(math.Floor(2*cpus), MaxAutoConcurrency)))
-	}
-
-	return max(concurrency, 1)
+	return int64(max(1, min(memory/memoryPerConversion, MaxAutoConcurrency)))
 }
 
 // goMemoryLimit returns the soft memory limit to give the Go runtime in this

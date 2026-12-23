@@ -69,13 +69,7 @@ func TestAutoConcurrency(t *testing.T) {
 		{name: "just under 1.5 GiB", memory: "1610612735", cpus: "max 100000", want: 2},
 		{name: "2 GiB", memory: "2147483648", cpus: "max 100000", want: 4},
 		{name: "16 GiB", memory: "17179869184", cpus: "max 100000", want: 6},
-		{name: "half a CPU", memory: "max", cpus: "50000 100000", want: 1},
-		{name: "a tenth of a CPU", memory: "max", cpus: "10000 100000", want: 1},
-		{name: "1 CPU", memory: "max", cpus: "100000 100000", want: 2},
-		{name: "1.5 CPU", memory: "max", cpus: "150000 100000", want: 3},
-		{name: "32 CPU", memory: "max", cpus: "3200000 100000", want: 6},
-		{name: "the CPU is the least", memory: "4294967296", cpus: "100000 100000", want: 2},
-		{name: "the memory is the least", memory: "1073741824", cpus: "400000 100000", want: 2},
+		{name: "CPUs do not count", memory: "4294967296", cpus: "50000 100000", want: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeCgroup(t, map[string]string{"memory.max": tc.memory + "\n", "cpu.max": tc.cpus + "\n"})
