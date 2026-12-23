@@ -794,12 +794,17 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 
 	span.SetAttributes(conversionRequestAttributes(inputPath, options)...)
 
-	// Once, before the retries: a crash does not change the pictures.
+	// Once, before the retries: a crash changes neither the chunks nor the
+	// pictures.
+	inputPath, err := withoutLocalPictures(ctx, logger, inputPath)
+	if err != nil {
+		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
+	}
 	if options.DownscaleImagesTo > 0 {
 		inputPath = downscaledInput(ctx, logger, inputPath, options.DownscaleImagesTo)
 	}
 
-	err := a.convert(ctx, logger, span, inputPath, outputPath, options)
+	err = a.convert(ctx, logger, span, inputPath, outputPath, options)
 	if err != nil {
 		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
 	}

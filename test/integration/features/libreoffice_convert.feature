@@ -1677,6 +1677,8 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
+    # Nor does the picture of the file system the HTML links reach the PDF.
+    Then the "foo.pdf" PDF should have 0 image(s)
 
   # The client names the file: LibreOffice reads the DOCX by its content, so the
   # proxy does not take its extension for a page's.

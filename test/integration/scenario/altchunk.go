@@ -7,9 +7,9 @@ import (
 )
 
 // altChunkDOCX returns a DOCX that embeds an HTML part (w:altChunk) linking a
-// style sheet and an image under canaryURL. LibreOffice loads that HTML
-// without the document as referer, so its untrusted-referer block does not
-// stop the image.
+// style sheet and an image under canaryURL, and LibreOffice's own splash
+// picture on the file system. LibreOffice loads that HTML without the document
+// as referer, so its untrusted-referer block stops neither picture.
 func altChunkDOCX(canaryURL string) ([]byte, error) {
 	const (
 		relationships  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -42,7 +42,7 @@ func altChunkDOCX(canaryURL string) ([]byte, error) {
 		},
 		{
 			name:    "word/chunk.html",
-			content: fmt.Sprintf(`<html><head><link rel="stylesheet" href="%[1]s/altchunk/style.css"></head><body><p>The chunk.</p><img src="%[1]s/altchunk/img.png" width="50" height="50"></body></html>`, canaryURL),
+			content: fmt.Sprintf(`<html><head><link rel="stylesheet" href="%[1]s/altchunk/style.css"></head><body><p>The chunk.</p><img src="%[1]s/altchunk/img.png" width="50" height="50"><img src="file:///usr/lib/libreoffice/program/intro.png"></body></html>`, canaryURL),
 		},
 	}
 
