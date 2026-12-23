@@ -54,7 +54,7 @@ Feature: API disable
     Then the response status code should be 200
     Then the response body should match string:
       """
-      { "status": "up" }
+      {"status":"up"}
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |
@@ -87,6 +87,7 @@ Feature: API disable
   Scenario: Webhook Disabled
     Given I have a Gotenberg container with the following environment variable(s):
       | API_DISABLE | webhook |
+    Given I have a webhook server
     When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
       | files                        | testdata/page_1.pdf     | file   |
       | Gotenberg-Webhook-Url        | {helper}/webhook        | header |
@@ -102,7 +103,7 @@ Feature: API disable
     Then the response status code should be 200
     Then the response body should match string:
       """
-      { "status": "up" }
+      {"status":"up"}
       """
     Then the Gotenberg container should log the following entries:
       | --chromium-disable-routes (CHROMIUM_DISABLE_ROUTES) is deprecated |
