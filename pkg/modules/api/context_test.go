@@ -117,11 +117,12 @@ func TestNewContext_RemovesMultipartTemporaryFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse multipart form: %v", err)
 	}
+	form := req.MultipartForm
 	defer func() {
-		_ = req.MultipartForm.RemoveAll()
+		_ = form.RemoveAll()
 	}()
 
-	upload, err := req.MultipartForm.File["files"][0].Open()
+	upload, err := form.File["files"][0].Open()
 	if err != nil {
 		t.Fatalf("open disk-backed multipart file: %v", err)
 	}
@@ -150,6 +151,54 @@ func TestNewContext_RemovesMultipartTemporaryFiles(t *testing.T) {
 	_, err = os.Stat(temporaryPath)
 	if !os.IsNotExist(err) {
 		t.Fatalf("multipart temporary file still exists: %s", temporaryPath)
+	}
+}
+
+// The multipart parser keeps up to 32 MB of the uploads in memory. Once they
+// are on disk, a conversion must not hold them for as long as it runs.
+func TestNewContext_ReleasesUploadsFromMemory(t *testing.T) {
+	body := new(bytes.Buffer)
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("files", "input.odt")
+	if err != nil {
+		t.Fatalf("create multipart file: %v", err)
+	}
+	_, err = part.Write([]byte("content"))
+	if err != nil {
+		t.Fatalf("write multipart file: %v", err)
+	}
+	err = writer.WriteField("landscape", "true")
+	if err != nil {
+		t.Fatalf("write form field: %v", err)
+	}
+	err = writer.Close()
+	if err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	echoCtx := echo.New().NewContext(req, httptest.NewRecorder())
+	fs := gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
+
+	ctx, cancel, err := newContext(echoCtx, slog.New(slog.DiscardHandler), fs, 10*time.Second, 0, downloadFromConfig{disable: true}, archiveConfig{})
+	if err != nil {
+		t.Fatalf("newContext returned error: %v", err)
+	}
+	defer cancel()
+
+	if echoCtx.Request().MultipartForm != nil {
+		t.Error("the request still holds the uploads")
+	}
+	if got := ctx.values["landscape"]; !slices.Equal(got, []string{"true"}) {
+		t.Errorf("form field 'landscape' = %v, want [true]", got)
+	}
+	content, err := os.ReadFile(ctx.files["input.odt"])
+	if err != nil {
+		t.Fatalf("read the upload from disk: %v", err)
+	}
+	if string(content) != "content" {
+		t.Errorf("upload on disk = %q, want %q", content, "content")
 	}
 }
 

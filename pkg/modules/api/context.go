@@ -265,6 +265,10 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 		if err != nil {
 			logger.ErrorContext(context.Background(), fmt.Sprintf("remove multipart temporary files: %s", err))
 		}
+
+		// The form holds up to 32 MB of the uploads in memory. They are on
+		// disk by now, and the request outlives the conversion.
+		echoCtx.Request().MultipartForm = nil
 	}()
 
 	dirPath, err := fs.MkdirAll()
