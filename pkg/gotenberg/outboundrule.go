@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -220,13 +221,7 @@ func (r OutboundRule) deniesAddr(addr netip.Addr) bool {
 		if r.prefix.Contains(addr) || r.prefix.Contains(mapped) {
 			return true
 		}
-		for _, embedded := range embeddedIPv4(addr) {
-			if r.prefix.Contains(embedded) {
-				return true
-			}
-		}
-
-		return false
+		return slices.ContainsFunc(embeddedIPv4(addr), r.prefix.Contains)
 	case outboundRuleAll, outboundRuleHost, outboundRuleSuffix:
 		return false
 	default:
@@ -257,13 +252,7 @@ func (r OutboundRule) exceptsAddr(addr netip.Addr) bool {
 
 // embedsPublicIPv4 reports whether addr may carry a public IPv4 destination.
 func embedsPublicIPv4(addr netip.Addr) bool {
-	for _, embedded := range embeddedIPv4(addr) {
-		if IsPublicIP(embedded) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(embeddedIPv4(addr), IsPublicIP)
 }
 
 // The IPv6 prefixes whose addresses carry an IPv4 destination. See

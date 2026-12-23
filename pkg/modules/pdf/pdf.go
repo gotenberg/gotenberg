@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -38,6 +39,18 @@ type Provider interface {
 	Processor() *Processor
 }
 
+// The largest limits litho accepts, see [litho.Limits].
+const (
+	maxBytes  = min(4<<30, math.MaxInt)
+	maxPixels = min(1<<30, math.MaxInt/16)
+)
+
+// addLimit adds to fs a limit litho cannot do without. 0 stands for the
+// default.
+func addLimit(fs *flag.FlagSet, name string, unit gotenberg.LimitUnit, value string, largest int64, usage string) {
+	gotenberg.AddLimitFlag(fs, name, gotenberg.LimitFlag{Unit: unit, Default: value, Max: largest}, usage)
+}
+
 // Descriptor returns the PDF module's descriptor.
 func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 	return gotenberg.ModuleDescriptor{
@@ -45,17 +58,20 @@ func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("pdf", flag.ExitOnError)
 			fs.Int("pdf-max-concurrency", defaultMaxConcurrency, "Set the maximum number of PDF documents a request processes concurrently, across all requests - raising it trades memory and CPU for speed on multi-document requests")
-			fs.String("pdf-max-stream-bytes", "", "Set the maximum size a PDF stream may decode to - it accepts values like 256MB, 1GB, etc; empty keeps litho's default, 256 MiB")
-			fs.String("pdf-max-embedded-file-bytes", "", "Set the maximum size of an embedded file read for validation - it accepts values like 50MB, 1GB, etc; empty keeps litho's default, 50 MiB")
-			fs.Int64("pdf-max-image-pixels", 0, "Set the maximum number of pixels an image may hold - 0 keeps litho's default, 100000000 (100 million)")
-			fs.Int64("pdf-max-render-pixels", 0, "Set the maximum number of pixels a page drawn as an image may hold, at 16 bytes of memory each - 0 keeps litho's default, 50000000 (50 million), a Letter or A4 page at 600 dpi. The render stage refuses a larger page; flatten-transparency composites at a lower resolution to fit")
+			addLimit(fs, "pdf-max-stream-bytes", gotenberg.SizeLimit, "256MiB", maxBytes, "Largest size a stream of a PDF, such as a page's content or a lossless image, may decode to. The content of a page may take a quarter of it. Give a size such as 256MiB or 1GB")
+			addLimit(fs, "pdf-max-embedded-file-bytes", gotenberg.SizeLimit, "50MiB", maxBytes, "Largest size a PDF embedded in a PDF may decode to for the PDF/A validation to check that it conforms too. Past it, the validation passes over the embedded PDF. It limits no other attachment. Give a size such as 50MiB or 1GB")
+			addLimit(fs, "pdf-max-image-pixels", gotenberg.PixelLimit, "100MP", maxPixels, "Largest image Gotenberg decodes from a PDF. An A4 scan is 9MP at 300 dpi, 35MP at 600 dpi. Give a number of pixels such as 100MP (100 million)")
+			addLimit(fs, "pdf-max-render-pixels", gotenberg.PixelLimit, "50MP", maxPixels, "Largest page image the render stage draws, at 16 bytes of memory a pixel. 50MP is an A4 page at 700 dpi, or A3 at 500 dpi. Past it: 400; flatten-transparency composites at a lower resolution to fit. Give a number of pixels such as 50MP (50 million)")
 			fs.StringSlice("pdf-allow-list", []string{}, `Set the allowed timestamp authority URLs for the sign and timestamp stages using regular expressions - supports multiple values. A match bypasses --pdf-deny-private-ips (PDF_DENY_PRIVATE_IPS) and --pdf-deny-public-ips (PDF_DENY_PUBLIC_IPS), so terminate the host or the pattern also matches suffix hosts, for example ^https?://tsa\.example\.com(:|/|$)`)
 			fs.StringSlice("pdf-deny-list", []string{}, "Set the denied timestamp authority URLs for the sign and timestamp stages using regular expressions - supports multiple values")
 			fs.Bool("pdf-deny-private-ips", false, "Reject timestamp authority URLs whose host resolves to a non-public IP address (loopback, RFC1918, link-local, unique-local). Enable on deployments that accept untrusted requests to mitigate SSRF against internal services")
 			fs.Bool("pdf-deny-public-ips", false, "Reject timestamp authority URLs whose host resolves to a public IP address. Enable on air-gapped or data-governed deployments")
 			fs.Bool("pdf-enable-environment-proxy", false, "Route timestamp authority requests through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials")
 			fs.Bool("pdf-disable-routes", false, "Disable the routes")
-			fs.Bool("pdf-disable-stages", false, "Refuse the stages field of the Chromium and LibreOffice conversion routes, so that they only convert - with --pdf-disable-routes (PDF_DISABLE_ROUTES), no request runs PDF processing")
+			fs.Bool("pdf-disable-stages", false, "Refuse the stages field of the Chromium and LibreOffice conversion routes, so that they only convert")
+
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeaturePdf)
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureStages)
 			gotenberg.DeprecateModuleOutboundFlags(fs, "pdf")
 
 			return fs
@@ -69,7 +85,7 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
 	mod.logger = gotenberg.Logger(mod)
 	mod.maxConcurrency = flags.MustInt("pdf-max-concurrency")
-	mod.disableRoutes = flags.MustBool("pdf-disable-routes")
+	mod.disableRoutes = flags.Disabled(gotenberg.FeaturePdf)
 
 	outbound, err := gotenberg.NewOutboundPolicy(&flags, "pdf")
 	if err != nil {
@@ -77,13 +93,20 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	}
 	mod.outbound = outbound
 
+	configured := configuredLimits{
+		stream:       flags.MustLimit("pdf-max-stream-bytes"),
+		imagePixels:  flags.MustLimit("pdf-max-image-pixels"),
+		renderPixels: flags.MustLimit("pdf-max-render-pixels"),
+	}
+
 	mod.processor = &Processor{
 		limits: litho.Limits{
-			MaxStreamBytes:       flags.MustHumanReadableBytes("pdf-max-stream-bytes"),
-			MaxEmbeddedFileBytes: flags.MustHumanReadableBytes("pdf-max-embedded-file-bytes"),
-			MaxImagePixels:       flags.MustInt64("pdf-max-image-pixels"),
-			MaxRenderPixels:      flags.MustInt64("pdf-max-render-pixels"),
+			MaxStreamBytes:       configured.stream.Value,
+			MaxEmbeddedFileBytes: flags.MustLimit("pdf-max-embedded-file-bytes").Value,
+			MaxImagePixels:       configured.imagePixels.Value,
+			MaxRenderPixels:      configured.renderPixels.Value,
 		},
+		configured: configured,
 		// Remediation embeds the fonts a document shows without embedding them,
 		// render and redact draw them, and stamp-text and flatten-form draw the
 		// text the standard fonts cannot with them. Each built once, so the
@@ -93,7 +116,7 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 		textFonts:     litho.NewSystemFontSource(),
 		httpClient:    mod.httpClient,
 		files:         newFileConcurrency(mod.maxConcurrency),
-		disableStages: flags.MustBool("pdf-disable-stages"),
+		disableStages: flags.Disabled(gotenberg.FeatureStages),
 	}
 
 	return nil

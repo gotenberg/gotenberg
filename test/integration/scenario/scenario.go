@@ -136,6 +136,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the response status code should be (\d+)$`, s.theResponseStatusCodeShouldBe)
 	ctx.Then(`^all concurrent response status codes should be (\d+)$`, s.allConcurrentResponseStatusCodesShouldBe)
 	ctx.Then(`^at least one concurrent response status code should be (\d+)$`, s.someConcurrentResponseStatusCodeShouldBe)
+	ctx.Then(`^at least one concurrent response body should contain string:$`, s.someConcurrentResponseBodyShouldContainString)
 	ctx.Then(`^the (webhook request|file request|server request) method should be "([^"]*)"$`, s.theRequestMethodShouldBe)
 	ctx.Then(`^the helper server (should|should NOT) have received a canary request$`, s.theHelperServerShouldHaveReceivedACanaryRequest)
 	ctx.Then(`^the helper server should have received the following canary request\(s\):$`, s.theHelperServerShouldHaveReceivedTheFollowingCanaryRequests)

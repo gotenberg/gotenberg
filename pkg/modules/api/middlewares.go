@@ -48,7 +48,14 @@ func ParseError(err error) (int, string) {
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
-		return http.StatusServiceUnavailable, "The request exceeded the time limit. Increase it with --api-timeout, or reduce the workload."
+		limit := ""
+
+		var timeoutErr *timeoutError
+		if errors.As(err, &timeoutErr) {
+			limit = " of " + timeoutErr.limit.String()
+		}
+
+		return http.StatusServiceUnavailable, fmt.Sprintf("The request exceeded the time limit%s. Increase it with %s, or reduce the workload.", limit, gotenberg.FlagAndEnvVar("api-timeout"))
 	}
 
 	if errors.Is(err, gotenberg.ErrFiltered) {
@@ -56,7 +63,7 @@ func ParseError(err error) (int, string) {
 	}
 
 	if errors.Is(err, gotenberg.ErrMaximumQueueSizeExceeded) {
-		return http.StatusTooManyRequests, "The request queue is full. Retry shortly, or raise the limit with --chromium-max-queue-size or --libreoffice-max-queue-size."
+		return http.StatusTooManyRequests, queueFullMessage(err)
 	}
 
 	var httpErr HttpError
@@ -66,6 +73,43 @@ func ParseError(err error) (int, string) {
 
 	// Default 500 status code.
 	return http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError)
+}
+
+// queueFullMessage words the answer to a request an engine has no room for,
+// with the engine and its limit when err tells them.
+func queueFullMessage(err error) string {
+	const flagSuffix = "-max-queue-size"
+
+	var full *gotenberg.QueueFullError
+	if !errors.As(err, &full) {
+		return fmt.Sprintf("The request queue is full. Retry shortly, or raise the limit with %s or %s.", gotenberg.FlagAndEnvVar("chromium"+flagSuffix), gotenberg.FlagAndEnvVar("libreoffice"+flagSuffix))
+	}
+
+	return fmt.Sprintf("The request queue is full: it holds %d requests, running ones included, and the limit is %d. Retry shortly, or raise the limit with %s.", full.Held, full.Limit, gotenberg.FlagAndEnvVar(full.Engine+flagSuffix))
+}
+
+// timeoutError is a [context.DeadlineExceeded] that carries the time limit of
+// the request, for the message to the client.
+type timeoutError struct {
+	limit time.Duration
+	err   error
+}
+
+// Error implements the error interface.
+func (e *timeoutError) Error() string { return e.err.Error() }
+
+// Unwrap returns the error the time limit caused.
+func (e *timeoutError) Unwrap() error { return e.err }
+
+// withTimeLimit returns err, with the time limit of the request when ctx ended
+// on it. Another limit may be behind a deadline that ctx did not reach, such
+// as the one on the start of an engine.
+func withTimeLimit(ctx context.Context, limit time.Duration, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+
+	return &timeoutError{limit: limit, err: err}
 }
 
 // statusClientClosedRequest is the non-standard 499 status (nginx convention)
@@ -521,7 +565,7 @@ func oidcAuthMiddleware(verifier *oidc.IDTokenVerifier) echo.MiddlewareFunc {
 //
 //	ctx := c.Get("context").(*api.Context)
 //	cancel := c.Get("cancel").(context.CancelFunc)
-func contextMiddleware(fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit int64, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) echo.MiddlewareFunc {
+func contextMiddleware(fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit gotenberg.Limit, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			logger := c.Get("logger").(*slog.Logger)
@@ -530,6 +574,9 @@ func contextMiddleware(fs *gotenberg.FileSystem, timeout time.Duration, bodyLimi
 			// able to stop early and correctly handle a timeout scenario.
 			ctx, cancel, err := newContext(c, logger, fs, timeout, bodyLimit, downloadFromCfg, archiveCfg)
 			if err != nil {
+				if ctx != nil {
+					err = withTimeLimit(ctx, timeout, err)
+				}
 				cancel()
 
 				return fmt.Errorf("create request context: %w", err)
@@ -608,7 +655,8 @@ var contextKeys = []string{
 }
 
 // hardTimeoutMiddleware manages hard timeout scenarios, i.e., when a route
-// handler fails to timeout as expected.
+// handler fails to timeout as expected. timeout is the time limit of the
+// request, which the message to the client gives.
 //
 // The handler runs on its own goroutine, which outlives the request after a
 // hard timeout. It gets a context from [NewDetachedContext] rather than the
@@ -617,7 +665,7 @@ var contextKeys = []string{
 // the request goroutine alone. A multipart handler sets its answer with
 // [Context.SetAnswer] or registers output files, and contextMiddleware sends
 // them when the handler returns in time.
-func hardTimeoutMiddleware(hardTimeout time.Duration) echo.MiddlewareFunc {
+func hardTimeoutMiddleware(timeout, hardTimeout time.Duration) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			logger := c.Get("logger").(*slog.Logger)
@@ -650,11 +698,16 @@ func hardTimeoutMiddleware(hardTimeout time.Duration) echo.MiddlewareFunc {
 
 			select {
 			case err := <-errChan:
-				return err
+				ctx, ok := c.Get("context").(*Context)
+				if !ok {
+					return err
+				}
+
+				return withTimeLimit(ctx, timeout, err)
 			case <-hardTimeoutCtx.Done():
 				logger.DebugContext(hardTimeoutCtx, "hard timeout as the route handler did not timeout as expected")
 
-				return fmt.Errorf("hard timeout: %w", hardTimeoutCtx.Err())
+				return fmt.Errorf("hard timeout: %w", &timeoutError{limit: timeout, err: hardTimeoutCtx.Err()})
 			}
 		}
 	}

@@ -86,51 +86,87 @@ func clientMessage(err error) string {
 	return err.Error()
 }
 
+// configuredLimits holds the limits a refusal names, as the operator wrote
+// them.
+type configuredLimits struct {
+	stream       gotenberg.Limit
+	imagePixels  gotenberg.Limit
+	renderPixels gotenberg.Limit
+}
+
+// raise names the flag of a limit, its environment variable and its value.
+func raise(name string, limit gotenberg.Limit) string {
+	text := fmt.Sprintf("--%s (env %s)", name, gotenberg.EnvVarName(name))
+	if limit.Value > 0 {
+		text += ", now " + limit.String()
+	}
+
+	return text
+}
+
 // lithoFixes words the fix of the litho errors whose message alone leaves the
 // client without one.
 var lithoFixes = []struct {
 	err error
-	fix func(message string) string
+	fix func(message string, limits configuredLimits) string
 }{
 	{
 		err: litho.ErrTextNotEncodable,
-		fix: func(string) string {
+		fix: func(string, configuredLimits) string {
 			return "the standard fonts draw Windows-1252 text only (Latin letters with their accents, the euro sign and the usual punctuation); stamp other text with a stamp-pdf stage and a page Chromium renders, or with nativeWatermarkText on LibreOffice"
 		},
 	},
 	{
 		err: litho.ErrNoFontCovers,
-		fix: func(message string) string {
+		fix: func(message string, _ configuredLimits) string {
 			return message + "; the fonts installed in the image draw Latin, Greek, Cyrillic, Chinese, Japanese and Korean text, among others: install a font that has these characters, see https://gotenberg.dev/docs/troubleshooting#install-fonts"
 		},
 	},
 	{
 		err: litho.ErrInvalidImage,
-		fix: func(message string) string {
+		fix: func(message string, _ configuredLimits) string {
 			return message + "; send a valid PNG or JPEG image, its extension naming its format (.png, .jpg or .jpeg)"
 		},
 	},
 	{
 		err: litho.ErrNoPageLeft,
-		fix: func(message string) string {
+		fix: func(message string, _ configuredLimits) string {
 			return message + "; leave at least one page out of 'pages'"
 		},
 	},
 	{
 		err: litho.ErrRenderTooLarge,
-		fix: func(message string) string {
-			return message + "; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS)"
+		fix: func(message string, limits configuredLimits) string {
+			return message + "; draw at a lower 'dpi', or raise " + raise("pdf-max-render-pixels", limits.renderPixels)
+		},
+	},
+	{
+		err: litho.ErrImageTooLarge,
+		fix: func(message string, limits configuredLimits) string {
+			return message + "; send a smaller image, or raise " + raise("pdf-max-image-pixels", limits.imagePixels)
+		},
+	},
+	{
+		err: litho.ErrPageContentTooLarge,
+		fix: func(message string, limits configuredLimits) string {
+			return message + "; the content of a page may take a quarter of " + raise("pdf-max-stream-bytes", limits.stream)
+		},
+	},
+	{
+		err: litho.ErrStreamTooLarge,
+		fix: func(message string, limits configuredLimits) string {
+			return message + "; send a smaller file, or raise " + raise("pdf-max-stream-bytes", limits.stream)
 		},
 	},
 	{
 		err: litho.ErrSignaturesDropped,
-		fix: func(string) string {
+		fix: func(string, configuredLimits) string {
 			return `the PDF is signed, and this stage rewrites it, which would remove its signatures; set "dropSignatures" to true to remove them`
 		},
 	},
 	{
 		err: litho.ErrIncompatibleProfiles,
-		fix: func(message string) string {
+		fix: func(message string, _ configuredLimits) string {
 			return message + "; the pairs are " + validPairs()
 		},
 	},
@@ -139,8 +175,8 @@ var lithoFixes = []struct {
 // handleError turns a stage failure the request caused into a 400 response
 // naming the stage and the document. dirPath, the request's working
 // directory, is stripped from the message so that disk paths never reach the
-// client.
-func handleError(err error, dirPath string) error {
+// client. limits are the ones the message may name.
+func handleError(err error, dirPath string, limits configuredLimits) error {
 	if err == nil {
 		return nil
 	}
@@ -194,7 +230,7 @@ func handleError(err error, dirPath string) error {
 		message := strings.ReplaceAll(clientMessage(se.err), dirPath+"/", "")
 		for _, f := range lithoFixes {
 			if errors.Is(err, f.err) {
-				message = f.fix(message)
+				message = f.fix(message, limits)
 				break
 			}
 		}

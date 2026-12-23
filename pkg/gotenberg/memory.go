@@ -248,8 +248,8 @@ var cgroupDir = "/sys/fs/cgroup"
 // memory.max sets no limit, as under cgroup v1, with a cgroup namespace shared
 // with the host, or off Linux.
 func ContainerMemoryLimit() (uint64, bool) {
-	limit, ok := cgroupValue("memory.max")
-	if !ok || limit == 0 {
+	limit, ok := ContainerMemoryMax()
+	if !ok {
 		return 0, false
 	}
 
@@ -260,6 +260,43 @@ func ContainerMemoryLimit() (uint64, bool) {
 	}
 
 	return limit + min(swap, hostSwap()), true
+}
+
+// ContainerMemoryMax returns the memory the container may use without its swap:
+// the memory.max of its cgroup. Size a cache or a pool with it, as swap is no
+// place to work in. It reports false in the cases [ContainerMemoryLimit] does.
+func ContainerMemoryMax() (uint64, bool) {
+	limit, ok := cgroupValue("memory.max")
+
+	return limit, ok && limit > 0
+}
+
+// ContainerCpuLimit returns how many CPUs the container may use, such as 0.5:
+// the quota of the cpu.max of its cgroup over its period. It reports false
+// when cpu.max sets no quota, as under cgroup v1 or off Linux.
+func ContainerCpuLimit() (float64, bool) {
+	content, err := os.ReadFile(filepath.Join(cgroupDir, "cpu.max"))
+	if err != nil {
+		return 0, false
+	}
+
+	// The value reads "200000 100000", or "max 100000" without a quota.
+	fields := bytes.Fields(content)
+	if len(fields) != 2 {
+		return 0, false
+	}
+
+	quota, err := strconv.ParseUint(string(fields[0]), 10, 64)
+	if err != nil || quota == 0 {
+		return 0, false
+	}
+
+	period, err := strconv.ParseUint(string(fields[1]), 10, 64)
+	if err != nil || period == 0 {
+		return 0, false
+	}
+
+	return float64(quota) / float64(period), true
 }
 
 // cgroupValue reads a cgroup file that holds a single number of bytes. It

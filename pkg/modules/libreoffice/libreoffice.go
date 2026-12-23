@@ -18,10 +18,10 @@ func init() {
 // LibreOffice is a module that provides a route for converting documents to
 // PDF with LibreOffice.
 type LibreOffice struct {
-	api           libreofficeapi.Converter
-	processor     *pdf.Processor
-	disableRoutes bool
-	defaults      libreofficeapi.Options
+	api       libreofficeapi.Converter
+	processor *pdf.Processor
+	disabled  bool
+	defaults  libreofficeapi.Options
 }
 
 // Descriptor returns a [LibreOffice]'s module descriptor.
@@ -31,6 +31,7 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("libreoffice", flag.ExitOnError)
 			fs.Bool("libreoffice-disable-routes", false, "Disable the routes")
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureLibreOffice)
 			fs.Int("libreoffice-downscale-images-to", 0, "Set the default of the downscaleImagesTo form field: the JPEG and PNG pictures of an OOXML or ODF document shrink to that many pixels on their longest side before LibreOffice reads them, which bounds the memory a conversion needs. 0 keeps them as they are")
 			fs.Int("libreoffice-pages-per-export", 0, "Set the default of the pagesPerExport form field: a document of more pages exports in parts of that many pages, each from a fresh load, merged into one PDF, which bounds the memory LibreOffice holds for pictures to one part. A document whose pictures fit --libreoffice-max-memory, or else the container's memory, exports in one part. 0 exports in one part")
 
@@ -43,7 +44,13 @@ func (mod *LibreOffice) Descriptor() gotenberg.ModuleDescriptor {
 // Provision sets the module properties.
 func (mod *LibreOffice) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
-	mod.disableRoutes = flags.MustBool("libreoffice-disable-routes")
+
+	// A disabled LibreOffice gives no converter, and has no route to hand it.
+	mod.disabled = flags.Disabled(gotenberg.FeatureLibreOffice)
+	if mod.disabled {
+		return nil
+	}
+
 	mod.defaults = libreofficeapi.DefaultOptions()
 	mod.defaults.DownscaleImagesTo = flags.MustInt("libreoffice-downscale-images-to")
 	mod.defaults.PagesPerExport = flags.MustInt("libreoffice-pages-per-export")
@@ -85,7 +92,7 @@ func (mod *LibreOffice) Validate() error {
 
 // Routes returns the HTTP routes.
 func (mod *LibreOffice) Routes() ([]api.Route, error) {
-	if mod.disableRoutes {
+	if mod.disabled {
 		return nil, nil
 	}
 

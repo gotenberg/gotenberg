@@ -863,17 +863,17 @@ func (e *waitTimeoutError) Is(target error) bool {
 	return target == ErrWaitTimeout
 }
 
-// message returns the client message of the wait, naming the form field and
-// the value waited for.
-func (e *waitTimeoutError) message() string {
-	const remedy = "Increase it with --api-timeout (API_TIMEOUT)"
+// message returns the client message of the wait, naming the form field, the
+// value waited for and limit, the time limit of the request.
+func (e *waitTimeoutError) message(limit time.Duration) string {
+	remedy := fmt.Sprintf("time limit of %s. Increase it with %s", limit, gotenberg.FlagAndEnvVar("api-timeout"))
 
 	switch e.field {
 	case "waitForWindowStatus":
-		return fmt.Sprintf("The window status '%s' (waitForWindowStatus) was not reached within the time limit. %s, or check that the page sets it.", e.value, remedy)
+		return fmt.Sprintf("The window status '%s' (waitForWindowStatus) was not reached within the %s, or check that the page sets it.", e.value, remedy)
 	case "waitForExpression":
-		return fmt.Sprintf("The expression '%s' (waitForExpression) did not become true within the time limit. %s, or check the expression.", e.value, remedy)
+		return fmt.Sprintf("The expression '%s' (waitForExpression) did not become true within the %s, or check the expression.", e.value, remedy)
 	default:
-		return fmt.Sprintf("The selector '%s' (waitForSelector) did not become visible within the time limit. %s, or check the selector.", e.value, remedy)
+		return fmt.Sprintf("The selector '%s' (waitForSelector) did not become visible within the %s, or check the selector.", e.value, remedy)
 	}
 }

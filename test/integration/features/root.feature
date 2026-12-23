@@ -13,7 +13,7 @@ Feature: /
 
   Scenario: GET / (Gotenberg Trace)
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_ROOT_ROUTE_TELEMETRY | false |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | true |
     When I make a "GET" request to Gotenberg at the "/" endpoint with the following header(s):
       | Gotenberg-Trace | root |
     Then the response status code should be 200

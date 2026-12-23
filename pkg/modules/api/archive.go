@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 // ArchivesFormField is the form field whose zip archives the [Context]
@@ -48,7 +50,7 @@ func (ctx *Context) extractArchive(fh *multipart.FileHeader, cfg archiveConfig, 
 	}
 
 	if len(r.File) > cfg.maxEntries {
-		return invalid(fmt.Errorf("%d entries", len(r.File)), fmt.Sprintf("holds more than %d entries", cfg.maxEntries))
+		return invalid(fmt.Errorf("%d entries", len(r.File)), fmt.Sprintf("holds %d entries, over the limit of %d; send fewer, or raise the limit with %s", len(r.File), cfg.maxEntries, gotenberg.FlagAndEnvVar("api-archive-max-entries")))
 	}
 
 	allowance := &unpackAllowance{remaining: cfg.maxRatio * max(fh.Size, 1)}
@@ -77,7 +79,7 @@ func (ctx *Context) extractArchive(fh *multipart.FileHeader, cfg archiveConfig, 
 
 		err = ctx.extractEntry(f, filename, allowance, budget)
 		if errors.Is(err, errArchiveTooLarge) {
-			return invalid(err, fmt.Sprintf("unpacks to more than %d times its size", cfg.maxRatio))
+			return invalid(err, fmt.Sprintf("unpacks to more than %d times its size, the limit; raise it with %s", cfg.maxRatio, gotenberg.FlagAndEnvVar("api-archive-max-ratio")))
 		}
 		if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) {
 			return invalid(err, fmt.Sprintf("has an unreadable entry %q", filename))

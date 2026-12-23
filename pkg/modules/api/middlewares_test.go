@@ -389,8 +389,8 @@ func newMultipartServer(t *testing.T, hardTimeout time.Duration, handler echo.Ha
 	srv.POST(
 		"/forms/test",
 		handler,
-		contextMiddleware(fs, time.Minute, 0, downloadFromConfig{disable: true}, archiveConfig{}),
-		hardTimeoutMiddleware(hardTimeout),
+		contextMiddleware(fs, time.Minute, gotenberg.Limit{}, downloadFromConfig{disable: true}, archiveConfig{}),
+		hardTimeoutMiddleware(hardTimeout, hardTimeout),
 	)
 	srv.POST("/other", func(c *echo.Context) error {
 		time.Sleep(200 * time.Millisecond)
@@ -448,7 +448,7 @@ func TestContextMiddleware_BoundsUnknownLengthMultipartIngress(t *testing.T) {
 				handlerCalled = true
 				c.Get("context").(*Context).SetAnswer(map[string]string{"result": "ok"})
 				return nil
-			}, contextMiddleware(gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)), time.Minute, tc.limit, downloadFromConfig{disable: true}, archiveConfig{}))
+			}, contextMiddleware(gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)), time.Minute, gotenberg.NewLimit(gotenberg.SizeLimit, tc.limit), downloadFromConfig{disable: true}, archiveConfig{}))
 
 			rec := httptest.NewRecorder()
 			server.ServeHTTP(rec, req)
@@ -464,7 +464,7 @@ func TestContextMiddleware_BoundsUnknownLengthMultipartIngress(t *testing.T) {
 			if tc.wantHandler && counted.n != int64(body.Len()) {
 				t.Fatalf("unlimited request read %d/%d bytes", counted.n, body.Len())
 			}
-			if !tc.wantHandler && !strings.Contains(rec.Body.String(), "The request body exceeds the configured size limit") {
+			if !tc.wantHandler && !strings.Contains(rec.Body.String(), "over the size limit of 1024 bytes") {
 				t.Fatalf("limit error = %q", rec.Body.String())
 			}
 		})
@@ -604,7 +604,7 @@ func TestContextMiddleware_SendsAnswer(t *testing.T) {
 }
 
 func TestHardTimeoutMiddleware_PanicReturnsErrorImmediately(t *testing.T) {
-	mw := hardTimeoutMiddleware(time.Minute)
+	mw := hardTimeoutMiddleware(time.Minute, time.Minute)
 	handler := mw(func(c *echo.Context) error { panic("boom") })
 
 	e := echo.New()

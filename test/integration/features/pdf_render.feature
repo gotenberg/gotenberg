@@ -99,7 +99,7 @@ Feature: /forms/pdf/render
       """
     Then the response body should contain string:
       """
-      exceeds 500000 pixels; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS)
+      exceeds 500000 pixels; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS), now 500000 pixels
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/render" endpoint with the following form data and header(s):
       | files | testdata/page_1.pdf | file  |

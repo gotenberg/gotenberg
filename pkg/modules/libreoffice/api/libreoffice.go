@@ -42,7 +42,7 @@ type libreOfficeArguments struct {
 	// maxMemory is the anonymous resident memory, in bytes, lok may hold
 	// during a conversion, 0 to guard the container's memory limit instead
 	// (see --libreoffice-max-memory).
-	maxMemory uint64
+	maxMemory gotenberg.Limit
 	// enableMacros lets lok run the documents' macros. Off by default: a
 	// macro runs code inside the container.
 	enableMacros bool
@@ -611,9 +611,9 @@ func (p *libreOfficeProcess) request(ctx context.Context, logger *slog.Logger, r
 	go func() {
 		defer close(watched)
 
-		if p.arguments.maxMemory > 0 {
-			gotenberg.WatchMemory(watchCtx, logger, cmd.Pid(), p.arguments.maxMemory, func(used uint64) {
-				kill(fmt.Sprintf("LibreOffice holds %s of memory, over the %s of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY)", gotenberg.FormatMemory(used), gotenberg.FormatMemory(p.arguments.maxMemory)))
+		if p.arguments.maxMemory.Value > 0 {
+			gotenberg.WatchMemory(watchCtx, logger, cmd.Pid(), uint64(p.arguments.maxMemory.Value), func(used uint64) {
+				kill(fmt.Sprintf("LibreOffice holds %s of memory, over the %s of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY)", p.arguments.maxMemory.Format(int64(used)), p.arguments.maxMemory)) //nolint:gosec // a memory fits an int64.
 			})
 
 			return
@@ -640,7 +640,7 @@ func (p *libreOfficeProcess) request(ctx context.Context, logger *slog.Logger, r
 	if detail := exceeded.Load(); detail != nil {
 		terminate(ctx, logger, cmd, exited)
 
-		return lokResponse{}, fmt.Errorf("%w: %s", ErrMemoryLimitExceeded, *detail)
+		return lokResponse{}, &MemoryLimitError{Detail: *detail}
 	}
 
 	if err != nil {

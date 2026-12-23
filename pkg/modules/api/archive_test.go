@@ -89,7 +89,7 @@ func newArchiveContext(t *testing.T, field, filename string, archive []byte, cfg
 
 	fs := gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
 
-	ctx, cancel, err := newContext(echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler), fs, 10*time.Second, bodyLimit, downloadFromConfig{disable: true}, cfg)
+	ctx, cancel, err := newContext(echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler), fs, 10*time.Second, gotenberg.NewLimit(gotenberg.SizeLimit, bodyLimit), downloadFromConfig{disable: true}, cfg)
 	t.Cleanup(cancel)
 
 	return ctx, err
@@ -162,7 +162,7 @@ func TestNewContext_Archives(t *testing.T) {
 				}
 				return buildZip(t, entries...)
 			},
-			want: "holds more than 10 entries",
+			want: "holds 11 entries, over the limit of 10; send fewer, or raise the limit with --api-archive-max-entries (API_ARCHIVE_MAX_ENTRIES)",
 		},
 		{
 			name: "zip bomb",
@@ -223,7 +223,7 @@ func TestNewContext_ArchiveStopsWhenCancelled(t *testing.T) {
 
 	fs := gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
 
-	ctx, cancel, err := newContext(echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler), fs, 10*time.Second, 0, downloadFromConfig{disable: true}, archiveConfig{maxEntries: 10, maxRatio: 100})
+	ctx, cancel, err := newContext(echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler), fs, 10*time.Second, gotenberg.Limit{}, downloadFromConfig{disable: true}, archiveConfig{maxEntries: 10, maxRatio: 100})
 	t.Cleanup(cancel)
 
 	if !errors.Is(err, context.Canceled) {

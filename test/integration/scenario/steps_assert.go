@@ -61,6 +61,23 @@ func (s *scenario) someConcurrentResponseStatusCodeShouldBe(expected int) error 
 	return fmt.Errorf("expected at least one concurrent response with status %d, got %v", expected, codes)
 }
 
+func (s *scenario) someConcurrentResponseBodyShouldContainString(expectedDoc *godog.DocString) error {
+	bodies := make([]string, len(s.concurrentResps))
+	for i, resp := range s.concurrentResps {
+		// Most bodies are PDFs, which would drown the failure.
+		if resp.Code < http.StatusBadRequest {
+			continue
+		}
+
+		bodies[i] = resp.Body.String()
+		if strings.Contains(bodies[i], expectedDoc.Content) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("expected at least one concurrent response body to contain %q, got %q", expectedDoc.Content, bodies)
+}
+
 func (s *scenario) theRequestMethodShouldBe(kind, expected string) error {
 	rec, err := s.received(kind)
 	if err != nil {

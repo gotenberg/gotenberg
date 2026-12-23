@@ -19,6 +19,18 @@ type DebugInfo struct {
 	Flags                 map[string]any            `json:"flags"`
 }
 
+// WantsDebugData reports whether to build the debug data: when the debug
+// route, the only one to show it, is enabled, unless the operator turned the
+// data off. A binary without the API has no such route, and builds it.
+func (f *ParsedFlags) WantsDebugData() bool {
+	const routeFlag = "api-enable-debug-route"
+	if f.Lookup(routeFlag) != nil && !f.MustBool(routeFlag) {
+		return false
+	}
+
+	return f.MustBool("gotenberg-build-debug-data")
+}
+
 // BuildDebug builds the debug data from modules.
 func BuildDebug(ctx *Context) {
 	debugMu.Lock()

@@ -8,6 +8,7 @@ import (
 
 	litho "github.com/gotenberg/litho/pkg/pdf"
 
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
@@ -27,7 +28,7 @@ func TestHandleError_Status(t *testing.T) {
 		t.Run(tc.err.Error(), func(t *testing.T) {
 			err := &stageError{op: "rotate", filename: "doc.pdf", err: fmt.Errorf("/tmp/work/doc.pdf: %w", tc.err)}
 
-			status, message := api.ParseError(handleError(err, "/tmp/work"))
+			status, message := api.ParseError(handleError(err, "/tmp/work", configuredLimits{}))
 			if status != tc.expect {
 				t.Fatalf("status = %d, want %d (%s)", status, tc.expect, message)
 			}
@@ -66,7 +67,7 @@ func TestHandleError_LithoSteps(t *testing.T) {
 		{name: "no litho step", err: cause},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := handleError(&stageError{op: "stamp-pdf", filename: "doc.pdf", err: tc.err}, "/tmp/work")
+			err := handleError(&stageError{op: "stamp-pdf", filename: "doc.pdf", err: tc.err}, "/tmp/work", configuredLimits{})
 
 			status, message := api.ParseError(err)
 			want := fmt.Sprintf("Stage 'stamp-pdf' failed on 'doc.pdf': %s", cause)
@@ -81,7 +82,7 @@ func TestHandleError_LithoSteps(t *testing.T) {
 	}
 
 	// A message that only looks like a litho step stays whole.
-	err := handleError(&stageError{op: "rotate", filename: "doc.pdf", err: fmt.Errorf("applying the rotation: %w", litho.ErrInvalidPageNumber)}, "/tmp/work")
+	err := handleError(&stageError{op: "rotate", filename: "doc.pdf", err: fmt.Errorf("applying the rotation: %w", litho.ErrInvalidPageNumber)}, "/tmp/work", configuredLimits{})
 	if _, message := api.ParseError(err); message != fmt.Sprintf("Stage 'rotate' failed on 'doc.pdf': applying the rotation: %s", litho.ErrInvalidPageNumber) {
 		t.Fatalf("message = %q, want it whole", message)
 	}
@@ -102,7 +103,7 @@ func TestHandleError_EncryptedInput(t *testing.T) {
 		t.Run(tc.op, func(t *testing.T) {
 			err := &stageError{op: tc.op, filename: "doc.pdf", err: fmt.Errorf("open PDF: %w", litho.ErrInvalidPassword)}
 
-			status, message := api.ParseError(handleError(err, "/tmp/work"))
+			status, message := api.ParseError(handleError(err, "/tmp/work", configuredLimits{}))
 			if status != http.StatusBadRequest || message != tc.want {
 				t.Fatalf("got %d %q, want 400 %q", status, message, tc.want)
 			}
@@ -113,6 +114,12 @@ func TestHandleError_EncryptedInput(t *testing.T) {
 // TestHandleError_LithoFixes pins the fix the client message of some litho
 // errors adds.
 func TestHandleError_LithoFixes(t *testing.T) {
+	limits := configuredLimits{
+		stream:       gotenberg.NewLimit(gotenberg.SizeLimit, 2048),
+		imagePixels:  gotenberg.NewLimit(gotenberg.PixelLimit, 1000),
+		renderPixels: gotenberg.NewLimit(gotenberg.PixelLimit, 10_000_000),
+	}
+
 	for _, tc := range []struct {
 		op   string
 		err  error
@@ -136,7 +143,17 @@ func TestHandleError_LithoFixes(t *testing.T) {
 		{
 			op:   "render",
 			err:  inputError("render page 1", fmt.Errorf("page 1: %w: surface size out of bounds: 5100x6600 exceeds 10000000 pixels", litho.ErrRenderTooLarge)),
-			want: fmt.Sprintf("Stage 'render' failed on 'doc.pdf': page 1: %s: surface size out of bounds: 5100x6600 exceeds 10000000 pixels; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS)", litho.ErrRenderTooLarge),
+			want: fmt.Sprintf("Stage 'render' failed on 'doc.pdf': page 1: %s: surface size out of bounds: 5100x6600 exceeds 10000000 pixels; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS), now 10000000 pixels", litho.ErrRenderTooLarge),
+		},
+		{
+			op:   "extract-images",
+			err:  fmt.Errorf("%w: 9934x14044 is more than 1000 pixels", litho.ErrImageTooLarge),
+			want: fmt.Sprintf("Stage 'extract-images' failed on 'doc.pdf': %s: 9934x14044 is more than 1000 pixels; send a smaller image, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels", litho.ErrImageTooLarge),
+		},
+		{
+			op:   "redact",
+			err:  fmt.Errorf("%w of 512 bytes", litho.ErrPageContentTooLarge),
+			want: fmt.Sprintf("Stage 'redact' failed on 'doc.pdf': %s of 512 bytes; the content of a page may take a quarter of --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 2048 bytes", litho.ErrPageContentTooLarge),
 		},
 		{
 			op:   "remediate",
@@ -145,7 +162,7 @@ func TestHandleError_LithoFixes(t *testing.T) {
 		},
 	} {
 		t.Run(tc.op, func(t *testing.T) {
-			status, message := api.ParseError(handleError(&stageError{op: tc.op, filename: "doc.pdf", err: tc.err}, "/tmp/work"))
+			status, message := api.ParseError(handleError(&stageError{op: tc.op, filename: "doc.pdf", err: tc.err}, "/tmp/work", limits))
 			if status != http.StatusBadRequest || message != tc.want {
 				t.Fatalf("got %d %q, want 400 %q", status, message, tc.want)
 			}

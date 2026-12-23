@@ -22,6 +22,29 @@ var ErrProcessAlreadyRestarting = errors.New("process already restarting")
 // size is already used.
 var ErrMaximumQueueSizeExceeded = errors.New("maximum queue size exceeded")
 
+// QueueFullError tells which engine refused a run, and how many it held. It
+// matches [ErrMaximumQueueSizeExceeded].
+type QueueFullError struct {
+	// Engine is the engine, as its flags start: chromium or libreoffice.
+	Engine string
+
+	// Held is how many runs the engine held, the running ones included.
+	Held int64
+
+	// Limit is how many it may hold.
+	Limit int64
+}
+
+// Error implements the error interface.
+func (e *QueueFullError) Error() string {
+	return fmt.Sprintf("%s: %s holds %d requests, %d allowed", ErrMaximumQueueSizeExceeded, e.Engine, e.Held, e.Limit)
+}
+
+// Unwrap returns [ErrMaximumQueueSizeExceeded].
+func (e *QueueFullError) Unwrap() error {
+	return ErrMaximumQueueSizeExceeded
+}
+
 // Process is an interface that represents an abstract process
 // and provides methods for starting, stopping, and checking the health of the
 // process.
@@ -380,7 +403,7 @@ func (s *processSupervisor) Run(ctx context.Context, logger *slog.Logger, task f
 	for {
 		current := s.reqQueueSize.Load()
 		if s.maxQueueSize > 0 && current >= s.maxQueueSize {
-			return ErrMaximumQueueSizeExceeded
+			return &QueueFullError{Engine: s.engine, Held: current, Limit: s.maxQueueSize}
 		}
 		if s.reqQueueSize.CompareAndSwap(current, current+1) {
 			break

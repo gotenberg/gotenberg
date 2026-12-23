@@ -385,7 +385,7 @@ func TestRunClientErrors(t *testing.T) {
 		t.Fatal("a page past the end must fail")
 	}
 
-	status, message := api.ParseError(handleError(err, ctx.DirPath()))
+	status, message := api.ParseError(handleError(err, ctx.DirPath(), configuredLimits{}))
 	if status != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (message: %s)", status, message)
 	}
@@ -490,7 +490,7 @@ func TestRunEditAttribution(t *testing.T) {
 				t.Fatal("a source page past the end must fail")
 			}
 
-			status, message := api.ParseError(handleError(err, ctx.DirPath()))
+			status, message := api.ParseError(handleError(err, ctx.DirPath(), configuredLimits{}))
 			want := "Stage 'stamp-pdf' failed on 'pages_3.pdf': pdf stamp: source page 9: page number out of bounds (source has 1 pages)"
 			if status != http.StatusBadRequest || message != want {
 				t.Fatalf("got %d %q, want 400 %q (error: %v)", status, message, want, err)
@@ -1369,7 +1369,7 @@ func TestRunSetFormValues(t *testing.T) {
 
 			_, err := testProcessor().Run(ctx, mustStages(t, tc.stages), []string{paths[tc.fixture]}, nil)
 
-			status, message := api.ParseError(handleError(err, ctx.DirPath()))
+			status, message := api.ParseError(handleError(err, ctx.DirPath(), configuredLimits{}))
 			if status != http.StatusBadRequest || message != tc.wantErr {
 				t.Fatalf("got %d %q, want 400 %q", status, message, tc.wantErr)
 			}

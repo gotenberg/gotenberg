@@ -75,8 +75,26 @@ func (e *MissingFontsError) Error() string {
 	return "missing fonts: " + strings.Join(e.Fonts, ", ")
 }
 
+// MemoryLimitError tells which memory limit a conversion ran into. It matches
+// [ErrMemoryLimitExceeded].
+type MemoryLimitError struct {
+	// Detail tells how much memory was held, and how much is allowed.
+	Detail string
+}
+
+// Error implements the error interface.
+func (e *MemoryLimitError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrMemoryLimitExceeded, e.Detail)
+}
+
+// Unwrap returns [ErrMemoryLimitExceeded].
+func (e *MemoryLimitError) Unwrap() error {
+	return ErrMemoryLimitExceeded
+}
+
 // Api is a module that provides a [Converter] backed by LibreOffice.
 type Api struct {
+	disabled  bool
 	autoStart bool
 	args      libreOfficeArguments
 
@@ -452,8 +470,8 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("api", flag.ExitOnError)
 			fs.Int64("libreoffice-restart-after", 10, "Number of conversions after which LibreOffice will automatically restart. 0 never restarts it")
-			fs.Int64("libreoffice-max-queue-size", 0, "Maximum request queue size for LibreOffice. 0 means no limit")
-			fs.String("libreoffice-max-memory", "", "Set the anonymous resident memory LibreOffice may hold during a conversion - it accepts values like 900MB, 1GB, etc. Over it, Gotenberg kills LibreOffice, answers 422 and restarts it. Empty guards the container's memory limit instead, on cgroup v2: Gotenberg kills LibreOffice when the container comes within a 24th (128 MiB to 512 MiB) of the memory and swap it may use, so that a runaway conversion fails alone rather than getting the container OOM-killed")
+			gotenberg.AddLimitFlag(fs, "libreoffice-max-queue-size", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "none", AllowNone: true, AllowNegative: true}, "Most requests LibreOffice holds, the running one included. Past it: 429. Give a number, or none")
+			gotenberg.AddLimitFlag(fs, "libreoffice-max-memory", gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "auto", AllowAuto: true, AllowNegative: true}, "Anonymous resident memory LibreOffice may hold during a conversion. Past it, Gotenberg kills LibreOffice, answers 422 and restarts it. Give a size such as 900MB or 1GiB. auto stops it just before the container's own limit, on cgroup v2: when the container comes within a 24th (128 MiB to 512 MiB) of the memory and swap it may use, so that a runaway conversion fails alone rather than getting the container OOM-killed")
 			fs.Duration("libreoffice-idle-shutdown-timeout", 0, "Shutdown LibreOffice after being idle for the given duration. 0 keeps it running")
 			fs.Bool("libreoffice-auto-start", false, "Automatically launch LibreOffice upon initialization if set to true; otherwise, LibreOffice will start at the time of the first conversion")
 			fs.Duration("libreoffice-start-timeout", time.Duration(20)*time.Second, "Maximum duration to wait for LibreOffice to start or restart")
@@ -474,6 +492,13 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 // Provision sets the module properties.
 func (a *Api) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
+
+	// Nothing of a disabled LibreOffice runs, so it needs none of what follows.
+	a.disabled = flags.Disabled(gotenberg.FeatureLibreOffice)
+	if a.disabled {
+		return nil
+	}
+
 	a.autoStart = flags.MustBool("libreoffice-auto-start")
 
 	libreOfficeBinPath, ok := os.LookupEnv("LIBREOFFICE_BIN_PATH")
@@ -495,7 +520,7 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 		binPath:      libreOfficeBinPath,
 		lokBinPath:   lokBinPath,
 		startTimeout: flags.MustDuration("libreoffice-start-timeout"),
-		maxMemory:    uint64(max(flags.MustHumanReadableBytes("libreoffice-max-memory"), 0)),
+		maxMemory:    flags.MustLimit("libreoffice-max-memory"),
 		enableMacros: flags.MustBool("libreoffice-enable-macros"),
 		outbound:     outbound,
 	}
@@ -511,7 +536,7 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 	a.libreOffice = newLibreOfficeProcess(a.args)
 	supervisor, err := gotenberg.NewProcessSupervisor(a.logger, "libreoffice", a.libreOffice, gotenberg.SupervisorOptions{
 		RestartAfter:        flags.MustInt64("libreoffice-restart-after"),
-		MaxQueueSize:        flags.MustInt64("libreoffice-max-queue-size"),
+		MaxQueueSize:        flags.MustLimit("libreoffice-max-queue-size").Value,
 		IdleShutdownTimeout: flags.MustDuration("libreoffice-idle-shutdown-timeout"),
 		ErrorType:           libreofficeErrorType,
 	})
@@ -546,6 +571,10 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 
 // Validate validates the module properties.
 func (a *Api) Validate() error {
+	if a.disabled {
+		return nil
+	}
+
 	var err error
 
 	_, statErr := os.Stat(a.args.binPath)
@@ -561,10 +590,10 @@ func (a *Api) Validate() error {
 	return err
 }
 
-// Start does nothing if auto-start is not enabled. Otherwise, it starts a
-// LibreOffice instance.
+// Start does nothing if LibreOffice is disabled, or auto-start is not enabled.
+// Otherwise, it starts a LibreOffice instance.
 func (a *Api) Start() error {
-	if !a.autoStart {
+	if a.disabled || !a.autoStart {
 		return nil
 	}
 
@@ -579,6 +608,10 @@ func (a *Api) Start() error {
 
 // Report describes the LibreOffice version, and when it starts.
 func (a *Api) Report() gotenberg.Report {
+	if a.disabled {
+		return gotenberg.Report{Name: "LibreOffice", Fields: []gotenberg.ReportField{{Key: "start", Value: "disabled"}}}
+	}
+
 	version := a.detectVersion()
 
 	start := gotenberg.ReportField{Key: "start", Value: "on_demand", Text: "starts on demand"}
@@ -598,6 +631,10 @@ func (a *Api) Report() gotenberg.Report {
 // Stop stops the current LibreOffice instance. [gotenberg.StopApps] calls it
 // once the API no longer hands it work.
 func (a *Api) Stop(_ context.Context) error {
+	if a.disabled {
+		return nil
+	}
+
 	err := a.supervisor.Shutdown()
 	if err == nil {
 		return nil
@@ -624,6 +661,11 @@ func (a *Api) detectLokVersion() string {
 			return
 		}
 
+		if a.disabled {
+			a.lokVersion = "disabled"
+			return
+		}
+
 		cmd := exec.Command(a.args.lokBinPath, "--version") //nolint:gosec
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -646,6 +688,11 @@ func (a *Api) detectVersion() string {
 	a.versionOnce.Do(func() {
 		if v, ok := gotenberg.BuildVersion("libreoffice-api"); ok {
 			a.version = v
+			return
+		}
+
+		if a.disabled {
+			a.version = "disabled"
 			return
 		}
 
@@ -678,8 +725,13 @@ func (a *Api) spanAttrs(extra ...attribute.KeyValue) []attribute.KeyValue {
 	return append(attrs, extra...)
 }
 
-// Checks adds a health check that verifies if LibreOffice is healthy.
+// Checks adds a health check that verifies if LibreOffice is healthy, unless
+// it is disabled.
 func (a *Api) Checks() ([]health.CheckerOption, error) {
+	if a.disabled {
+		return nil, nil
+	}
+
 	return []health.CheckerOption{
 		health.WithCheck(health.Check{
 			Name: "libreoffice",
@@ -696,7 +748,7 @@ func (a *Api) Checks() ([]health.CheckerOption, error) {
 
 // Ready blocks until LibreOffice is ready, or until ctx is done.
 func (a *Api) Ready(ctx context.Context) error {
-	if !a.autoStart {
+	if a.disabled || !a.autoStart {
 		return nil
 	}
 
@@ -722,8 +774,13 @@ func (a *Api) Ready(ctx context.Context) error {
 	}
 }
 
-// LibreOffice returns a [Converter] backed by LibreOffice.
+// LibreOffice returns a [Converter] backed by LibreOffice. It returns an error
+// when LibreOffice is disabled.
 func (a *Api) LibreOffice() (Converter, error) {
+	if a.disabled {
+		return nil, fmt.Errorf("LibreOffice is disabled by %s or %s", gotenberg.FlagAndEnvVar("api-disable"), gotenberg.FlagAndEnvVar("libreoffice-disable-routes"))
+	}
+
 	return a, nil
 }
 
@@ -1052,8 +1109,8 @@ func fitsOneExport(pixels int64, budget uint64) bool {
 // before its memory guard kills LibreOffice. It reports false when no limit
 // is known.
 func (a *Api) memoryBudget() (uint64, bool) {
-	if a.args.maxMemory > 0 {
-		return a.args.maxMemory, true
+	if a.args.maxMemory.Value > 0 {
+		return uint64(a.args.maxMemory.Value), true
 	}
 
 	return containerRoom()

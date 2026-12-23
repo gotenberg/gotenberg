@@ -6,7 +6,7 @@ Feature: /health
 
   Scenario: GET /health
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | false |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | true |
     When I make a "GET" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/json; charset=utf-8"
@@ -31,15 +31,25 @@ Feature: /health
 
   Scenario: GET /health (No Logging)
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | true |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | false |
     When I make a "GET" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
     Then the Gotenberg container should NOT log the following entries:
       | "path":"/health" |
 
-  Scenario: GET /health (Gotenberg Trace)
+  # The deprecated variable of the route still turns its telemetry on.
+  Scenario: GET /health (Deprecated Telemetry Variable)
     Given I have a Gotenberg container with the following environment variable(s):
       | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | false |
+    When I make a "GET" request to Gotenberg at the "/health" endpoint
+    Then the response status code should be 200
+    Then the Gotenberg container should log the following entries:
+      | "path":"/health"                                                                                    |
+      | --api-disable-health-check-route-telemetry (API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY) is deprecated |
+
+  Scenario: GET /health (Gotenberg Trace)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | true |
     When I make a "GET" request to Gotenberg at the "/health" endpoint with the following header(s):
       | Gotenberg-Trace | get_health |
     Then the response status code should be 200
@@ -76,7 +86,7 @@ Feature: /health
 
   Scenario: HEAD /health
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | false |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | true |
     When I make a "HEAD" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
     Then the response body should match string:
@@ -88,7 +98,7 @@ Feature: /health
 
   Scenario: HEAD /health (Gotenberg Trace)
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | false |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | true |
     When I make a "HEAD" request to Gotenberg at the "/health" endpoint with the following header(s):
       | Gotenberg-Trace | head_health |
     Then the response status code should be 200
@@ -98,7 +108,7 @@ Feature: /health
 
   Scenario: HEAD /health (No Logging)
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_DISABLE_HEALTH_CHECK_ROUTE_TELEMETRY | true |
+      | API_ENABLE_SYSTEM_ROUTES_TELEMETRY | false |
     When I make a "HEAD" request to Gotenberg at the "/health" endpoint
     Then the response status code should be 200
     Then the Gotenberg container should NOT log the following entries:

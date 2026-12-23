@@ -627,3 +627,46 @@ func TestApplyEnvOverrides(t *testing.T) {
 		}
 	})
 }
+
+// TestParseCommandLine pins that a value that makes no sense is refused in one
+// line that names the flag, its variable, the value and what to write.
+func TestParseCommandLine(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want string
+	}{
+		{"--port=foo", "invalid value 'foo' for --port (PORT): must be an integer"},
+		{"--on=maybe", "invalid value 'maybe' for --on (ON): must be true or false"},
+		{"--wait=30", `invalid value '30' for --wait (WAIT): must be a duration like "30s" or "5m"`},
+		{"--port", "flag needs an argument: --port (PORT)"},
+		{"--nope", "unknown flag: --nope; --help lists the flags"},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			fs := flag.NewFlagSet("tests", flag.ContinueOnError)
+			fs.Int("port", 3000, "")
+			fs.Bool("on", false, "")
+			fs.Duration("wait", time.Second, "")
+
+			var output strings.Builder
+			fs.SetOutput(&output)
+
+			err := ParseCommandLine(fs, []string{tc.arg})
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+			if output.Len() > 0 {
+				t.Errorf("printed %q", output.String())
+			}
+		})
+	}
+}
+
+func TestParsedFlags_RegexpSlice(t *testing.T) {
+	fs := flag.NewFlagSet("tests", flag.ContinueOnError)
+	fs.StringSlice("some-list", []string{"^ok$", "("}, "")
+
+	_, err := (&ParsedFlags{FlagSet: fs}).RegexpSlice("some-list")
+	if err == nil || !strings.Contains(err.Error(), "--some-list (SOME_LIST) entry 2 '(' is not a regular expression") {
+		t.Fatalf("got %v, want an error naming the flag, its variable and the entry", err)
+	}
+}

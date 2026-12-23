@@ -335,7 +335,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      The selector '#never' (waitForSelector) did not become visible within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the selector.
+      The selector '#never' (waitForSelector) did not become visible within the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or check the selector.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files             | testdata/page-1-html/index.html | file  |
@@ -344,7 +344,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      The expression 'window.never === true' (waitForExpression) did not become true within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the expression.
+      The expression 'window.never === true' (waitForExpression) did not become true within the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or check the expression.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files             | testdata/page-1-html/index.html | file  |
@@ -353,7 +353,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      The expression 'new Promise(() => {})' (waitForExpression) did not become true within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the expression.
+      The expression 'new Promise(() => {})' (waitForExpression) did not become true within the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or check the expression.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files               | testdata/page-1-html/index.html | file  |
@@ -362,7 +362,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      The window status 'never' (waitForWindowStatus) was not reached within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.
+      The window status 'never' (waitForWindowStatus) was not reached within the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
       | files           | testdata/page-1-html/index.html | file  |
@@ -371,7 +371,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      The selector '#never' (waitForSelector) did not become visible within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the selector.
+      The selector '#never' (waitForSelector) did not become visible within the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or check the selector.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files             | testdata/page-1-html/index.html | file  |
@@ -2058,9 +2058,13 @@ Feature: /forms/chromium/convert/html
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files | testdata/page-1-html/index.html | file |
     Then the response status code should be 503
-    Then the response body should match string:
+    Then the response body should contain string:
       """
-      Chromium exceeded its memory limit while processing the request, and Gotenberg restarted it. Retry; if the request alone exceeds it, reduce the page, or raise --chromium-max-memory (env CHROMIUM_MAX_MEMORY) on the server.
+      Chromium exceeded its memory limit while processing the request (it held
+      """
+    Then the response body should contain string:
+      """
+      MB, over the 1MB allowed), and Gotenberg restarted it. Retry; if the request alone exceeds it, reduce the page, or raise --chromium-max-memory (env CHROMIUM_MAX_MEMORY) on the server.
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files | testdata/page-1-html/index.html | file |

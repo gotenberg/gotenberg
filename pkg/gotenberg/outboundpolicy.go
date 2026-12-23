@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/dlclark/regexp2/v2"
 	flag "github.com/spf13/pflag"
@@ -110,14 +111,22 @@ func DeprecateModuleOutboundFlags(fs *flag.FlagSet, prefix string) {
 // prefix, from the shared flags ([AddOutboundFlags]) and its own. The module's
 // deny and except values add to the shared ones.
 //
-// It returns an error naming the flag and its environment variable for a value
-// that [ParseOutboundRule] refuses, for an exception without anything to
-// except from, and for an environment proxy whose variables are not usable,
-// see [ValidateEnvironmentProxyVariables].
+// It returns an error naming the flag and its environment variable for a list
+// entry that is no regular expression, for a value that [ParseOutboundRule]
+// refuses, for an exception without anything to except from, and for an
+// environment proxy whose variables are not usable, see
+// [ValidateEnvironmentProxyVariables].
 func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error) {
+	allowList, allowErr := flags.RegexpSlice(prefix + "-allow-list")
+	denyList, denyListErr := flags.RegexpSlice(prefix + "-deny-list")
+	err := errors.Join(allowErr, denyListErr)
+	if err != nil {
+		return OutboundPolicy{}, err
+	}
+
 	policy := OutboundPolicy{
-		AllowList:      flags.MustRegexpSlice(prefix + "-allow-list"),
-		DenyList:       flags.MustRegexpSlice(prefix + "-deny-list"),
+		AllowList:      allowList,
+		DenyList:       denyList,
 		DenyPrivateIPs: flags.MustBool(prefix + "-deny-private-ips"),
 		DenyPublicIPs:  flags.MustBool(prefix + "-deny-public-ips"),
 	}
@@ -131,7 +140,7 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 
 	deny, denyErr := outboundRules(flags, denyFlags)
 	except, exceptErr := outboundRules(flags, exceptFlags)
-	err := errors.Join(denyErr, exceptErr)
+	err = errors.Join(denyErr, exceptErr)
 	if err != nil {
 		return OutboundPolicy{}, err
 	}
@@ -187,12 +196,13 @@ func outboundRules(flags *ParsedFlags, names []string) ([]OutboundRule, error) {
 
 // orFlags names flags as alternatives.
 func orFlags(names []string) string {
-	text := FlagAndEnvVar(names[0])
+	var text strings.Builder
+	text.WriteString(FlagAndEnvVar(names[0]))
 	for _, name := range names[1:] {
-		text += " or " + FlagAndEnvVar(name)
+		text.WriteString(" or " + FlagAndEnvVar(name))
 	}
 
-	return text
+	return text.String()
 }
 
 // RestrictsNetwork reports whether the policy can refuse a network URL.

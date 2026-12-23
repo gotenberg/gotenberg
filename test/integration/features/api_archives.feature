@@ -50,5 +50,16 @@ Feature: Archives
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form field 'archives' is invalid: 'bomb.zip' unpacks to more than 100 times its size
+      Invalid form data: form field 'archives' is invalid: 'bomb.zip' unpacks to more than 100 times its size, the limit; raise it with --api-archive-max-ratio (API_ARCHIVE_MAX_RATIO)
+      """
+
+  Scenario: POST /forms/pdf/merge (Archive Entries)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_ARCHIVE_MAX_ENTRIES | 1 |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/merge" endpoint with the following form data and header(s):
+      | archives | testdata/pages_1_2.zip | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'archives' is invalid: 'pages_1_2.zip' holds 2 entries, over the limit of 1; send fewer, or raise the limit with --api-archive-max-entries (API_ARCHIVE_MAX_ENTRIES)
       """

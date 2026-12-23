@@ -8,7 +8,7 @@ import (
 	flag "github.com/spf13/pflag"
 )
 
-// deprecationAnnotation is the pflag annotation that holds what replaces a
+// deprecationAnnotation is the pflag annotation that holds what to do about a
 // deprecated flag.
 const deprecationAnnotation = "gotenberg_deprecated"
 
@@ -24,13 +24,27 @@ const deprecationAnnotation = "gotenberg_deprecated"
 //
 // It panics if fs has no such flag.
 func DeprecateFlag(fs *flag.FlagSet, name, replacement string) {
-	err := fs.SetAnnotation(name, deprecationAnnotation, []string{replacement})
+	deprecateFlag(fs, name, fmt.Sprintf("use %s instead", replacement))
+}
+
+// DeprecateFlagWithoutReplacement does what [DeprecateFlag] does for a flag
+// nothing replaces. outcome is a clause that tells what happens without it,
+// such as "the startup summary always shows the banner".
+//
+// It panics if fs has no such flag.
+func DeprecateFlagWithoutReplacement(fs *flag.FlagSet, name, outcome string) {
+	deprecateFlag(fs, name, outcome)
+}
+
+// deprecateFlag marks a flag as deprecated, with what to do about it.
+func deprecateFlag(fs *flag.FlagSet, name, advice string) {
+	err := fs.SetAnnotation(name, deprecationAnnotation, []string{advice})
 	if err != nil {
 		panic(err)
 	}
 
 	f := fs.Lookup(name)
-	f.Usage = fmt.Sprintf("Deprecated, use %s instead. %s", replacement, f.Usage)
+	f.Usage = fmt.Sprintf("Deprecated, %s. %s", advice, f.Usage)
 }
 
 // FlagAndEnvVar returns how a message names a flag: with its environment
@@ -43,19 +57,40 @@ func FlagAndEnvVar(name string) string {
 // the operator set, on the command line or by its environment variable, to
 // something other than its default. Compose files often spell every default
 // out, and those need no change to behave the same.
+//
+// It also logs one warning per [LimitFlag] whose value works but should be
+// written another way, such as a negative number for no limit.
 func (f *ParsedFlags) WarnDeprecated(ctx context.Context, logger *slog.Logger) {
 	f.VisitAll(func(fl *flag.Flag) {
-		replacement, deprecated := fl.Annotations[deprecationAnnotation]
-		if !deprecated || !differsFromDefault(fl) {
+		limit, ok := fl.Value.(*limitValue)
+		if ok && limit.notice != "" {
+			logger.WarnContext(ctx,
+				fmt.Sprintf("%s: %s", FlagAndEnvVar(fl.Name), limit.notice),
+				slog.String("flag", "--"+fl.Name),
+				slog.String("env", EnvVarName(fl.Name)),
+			)
+		}
+
+		advice, deprecated := fl.Annotations[deprecationAnnotation]
+		if !deprecated || !differsFromDefault(fl) || f.saysTheSame(fl) {
 			return
 		}
 
 		logger.WarnContext(ctx,
-			fmt.Sprintf("%s is deprecated and will be removed in the next major version of Gotenberg; use %s instead", FlagAndEnvVar(fl.Name), replacement[0]),
+			fmt.Sprintf("%s is deprecated and will be removed in the next major version of Gotenberg; %s", FlagAndEnvVar(fl.Name), advice[0]),
 			slog.String("flag", "--"+fl.Name),
 			slog.String("env", EnvVarName(fl.Name)),
 		)
 	})
+}
+
+// saysTheSame reports whether fl, a deprecated flag, repeats what its
+// replacement says already. The Cloud Run images set both, so that a format
+// the operator picks keeps the Google Cloud field names.
+func (f *ParsedFlags) saysTheSame(fl *flag.Flag) bool {
+	format := f.Lookup(stdFormatFlag)
+
+	return fl.Name == gcpFieldsFlag && format != nil && format.Value.String() == GcpLoggingFormat && fl.Value.String() == "true"
 }
 
 // differsFromDefault reports whether f holds another value than its default.

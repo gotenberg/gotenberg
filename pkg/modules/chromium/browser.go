@@ -71,7 +71,7 @@ type browserArguments struct {
 	binPath string
 	// maxMemory is the anonymous resident memory, in bytes, Chromium may
 	// hold while it converts, 0 for no limit (see --chromium-max-memory).
-	maxMemory                uint64
+	maxMemory                gotenberg.Limit
 	allowInsecureLocalhost   bool
 	ignoreCertificateErrors  bool
 	disableWebSecurity       bool
@@ -847,7 +847,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	// creating the tab included.
 	defer func() {
 		if used := b.memoryExceeded.Load(); err != nil && used > 0 {
-			err = fmt.Errorf("handle tasks: %w: %s held, %s allowed: %w", ErrChromiumMemoryLimitExceeded, gotenberg.FormatMemory(used), gotenberg.FormatMemory(b.arguments.maxMemory), err)
+			err = fmt.Errorf("handle tasks: %w: %w", &memoryLimitError{held: used, limit: b.arguments.maxMemory}, err)
 		}
 	}()
 
@@ -895,7 +895,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 // fails conversions rather than restarting it forever. The caller holds ctxMu
 // for reading, and calls the returned function once the conversion ends.
 func (b *chromiumBrowser) watchMemory(logger *slog.Logger) func() {
-	if b.arguments.maxMemory == 0 || b.pid == 0 {
+	if b.arguments.maxMemory.Value == 0 || b.pid == 0 {
 		return func() {}
 	}
 
@@ -908,9 +908,9 @@ func (b *chromiumBrowser) watchMemory(logger *slog.Logger) func() {
 		b.stopWatching = cancel
 		pid := b.pid
 
-		go gotenberg.WatchMemory(ctx, logger, pid, b.arguments.maxMemory, func(used uint64) {
+		go gotenberg.WatchMemory(ctx, logger, pid, uint64(b.arguments.maxMemory.Value), func(used uint64) { //nolint:gosec // a memory fits an int64.
 			b.memoryExceeded.Store(used)
-			logger.WarnContext(ctx, fmt.Sprintf("Chromium holds %s of memory, over the %s of --chromium-max-memory (env CHROMIUM_MAX_MEMORY): kill it", gotenberg.FormatMemory(used), gotenberg.FormatMemory(b.arguments.maxMemory)))
+			logger.WarnContext(ctx, fmt.Sprintf("Chromium holds %s of memory, over the %s of --chromium-max-memory (env CHROMIUM_MAX_MEMORY): kill it", b.arguments.maxMemory.Format(int64(used)), b.arguments.maxMemory)) //nolint:gosec // a memory fits an int64.
 
 			// The renderers exit with the browser, and Stop kills any that
 			// linger when the supervisor restarts it.

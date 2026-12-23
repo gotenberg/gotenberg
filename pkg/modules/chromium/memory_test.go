@@ -42,7 +42,7 @@ func TestChromiumBrowser_WatchMemory(t *testing.T) {
 		// the in-flight case. The browser the supervisor runs next, idle,
 		// must not be watched.
 		first, _ := start(t)
-		b := &chromiumBrowser{arguments: browserArguments{maxMemory: 1}, pid: first.Process.Pid}
+		b := &chromiumBrowser{arguments: browserArguments{maxMemory: gotenberg.NewLimit(gotenberg.SizeLimit, 1)}, pid: first.Process.Pid}
 
 		b.watchMemory(logger)()
 
@@ -62,7 +62,7 @@ func TestChromiumBrowser_WatchMemory(t *testing.T) {
 
 	t.Run("in flight, over the limit", func(t *testing.T) {
 		cmd, exited := start(t)
-		b := &chromiumBrowser{arguments: browserArguments{maxMemory: 1}, pid: cmd.Process.Pid}
+		b := &chromiumBrowser{arguments: browserArguments{maxMemory: gotenberg.NewLimit(gotenberg.SizeLimit, 1)}, pid: cmd.Process.Pid}
 
 		releaseFirst := b.watchMemory(logger)
 		releaseSecond := b.watchMemory(logger)

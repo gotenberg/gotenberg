@@ -92,7 +92,7 @@ func TestApi_Provision_OutboundPolicy(t *testing.T) {
 
 			_, cancel, err := newContext(
 				echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler),
-				gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)), 10*time.Second, 0, a.downloadFromCfg, a.archiveCfg,
+				gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll)), 10*time.Second, gotenberg.Limit{}, a.downloadFromCfg, a.archiveCfg,
 			)
 			if cancel != nil {
 				defer cancel()

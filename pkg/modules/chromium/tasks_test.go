@@ -113,19 +113,19 @@ func TestWaitTimeout(t *testing.T) {
 			name:        "expression out of time",
 			wait:        waitForExpressionBeforePrintActionFunc(logger, false, "window.ready === true"),
 			ctx:         ended(context.DeadlineExceeded),
-			wantTimeout: "The expression 'window.ready === true' (waitForExpression) did not become true within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the expression.",
+			wantTimeout: "The expression 'window.ready === true' (waitForExpression) did not become true within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check the expression.",
 		},
 		{
 			name:        "window status out of time",
 			wait:        waitForWindowStatusBeforePrintActionFunc(logger, false, "ready"),
 			ctx:         ended(context.DeadlineExceeded),
-			wantTimeout: "The window status 'ready' (waitForWindowStatus) was not reached within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.",
+			wantTimeout: "The window status 'ready' (waitForWindowStatus) was not reached within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.",
 		},
 		{
 			name:        "selector out of time",
 			wait:        waitForSelectorVisibleBeforePrintActionFunc(logger, "#never"),
 			ctx:         ended(context.DeadlineExceeded),
-			wantTimeout: "The selector '#never' (waitForSelector) did not become visible within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the selector.",
+			wantTimeout: "The selector '#never' (waitForSelector) did not become visible within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check the selector.",
 		},
 		{
 			name:    "expression, client gone",
@@ -165,7 +165,7 @@ func TestWaitTimeout(t *testing.T) {
 				t.Fatalf("err = %v, want a wait timeout", err)
 			}
 
-			if got := timeout.message(); got != tc.wantTimeout {
+			if got := timeout.message(30 * time.Second); got != tc.wantTimeout {
 				t.Errorf("message = %q, want %q", got, tc.wantTimeout)
 			}
 		})
@@ -258,7 +258,7 @@ func TestHandleChromiumErrorAnswersARefusedCookieWith400(t *testing.T) {
 		index: 1,
 		name:  "session",
 		err:   &cdproto.Error{Code: cdpInvalidParams, Message: "Sanitizing cookie failed"},
-	}), Options{})
+	}), Options{}, 30*time.Second)
 
 	var httpErr api.HttpError
 	if !errors.As(err, &httpErr) {

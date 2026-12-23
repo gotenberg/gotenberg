@@ -24,7 +24,7 @@ import (
 // See https://github.com/gotenberg/gotenberg/issues/1640.
 func TestHandleChromiumError_Crashed(t *testing.T) {
 	// Mirror the wrapping done by [chromiumBrowser.do].
-	err := handleChromiumError(fmt.Errorf("handle tasks: %w", ErrChromiumCrashed), Options{})
+	err := handleChromiumError(fmt.Errorf("handle tasks: %w", ErrChromiumCrashed), Options{}, 30*time.Second)
 	if err == nil {
 		t.Fatal("expected an error, got none")
 	}
@@ -48,6 +48,7 @@ func TestHandleChromiumError_CrashedTakesPrecedence(t *testing.T) {
 	err := handleChromiumError(
 		fmt.Errorf("handle tasks: %w; %w", ErrChromiumCrashed, ErrInvalidHttpStatusCode),
 		Options{},
+		30*time.Second,
 	)
 	if err == nil {
 		t.Fatal("expected an error, got none")
@@ -64,7 +65,7 @@ func TestHandleChromiumError_CrashedTakesPrecedence(t *testing.T) {
 // See https://github.com/gotenberg/gotenberg/issues/1667.
 func TestHandleChromiumError_ConsoleMessages(t *testing.T) {
 	// Mirror the wrapping done by [chromiumBrowser.do].
-	err := handleChromiumError(fmt.Errorf("%s: %w", "[warning] foo\n[error] bar", ErrConsoleMessages), Options{})
+	err := handleChromiumError(fmt.Errorf("%s: %w", "[warning] foo\n[error] bar", ErrConsoleMessages), Options{}, 30*time.Second)
 	if err == nil {
 		t.Fatal("expected an error, got none")
 	}
@@ -104,19 +105,19 @@ func TestHandleChromiumError_Wait(t *testing.T) {
 			name:       "selector out of time",
 			err:        run(&waitTimeoutError{field: "waitForSelector", value: "#never"}),
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   "The selector '#never' (waitForSelector) did not become visible within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the selector.",
+			wantBody:   "The selector '#never' (waitForSelector) did not become visible within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check the selector.",
 		},
 		{
 			name:       "expression out of time",
 			err:        run(&waitTimeoutError{field: "waitForExpression", value: "window.ready === true"}),
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   "The expression 'window.ready === true' (waitForExpression) did not become true within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check the expression.",
+			wantBody:   "The expression 'window.ready === true' (waitForExpression) did not become true within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check the expression.",
 		},
 		{
 			name:       "window status out of time",
 			err:        run(&waitTimeoutError{field: "waitForWindowStatus", value: "ready"}),
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   "The window status 'ready' (waitForWindowStatus) was not reached within the time limit. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.",
+			wantBody:   "The window status 'ready' (waitForWindowStatus) was not reached within the time limit of 30s. Increase it with --api-timeout (API_TIMEOUT), or check that the page sets it.",
 		},
 		{
 			name:       "expression throws",
@@ -128,11 +129,11 @@ func TestHandleChromiumError_Wait(t *testing.T) {
 			name:       "out of time outside a wait",
 			err:        run(fmt.Errorf("wait delay: %w", context.Canceled)),
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   "The request exceeded the time limit. Increase it with --api-timeout, or reduce the workload.",
+			wantBody:   "The request exceeded the time limit. Increase it with --api-timeout (API_TIMEOUT), or reduce the workload.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, message := api.ParseError(handleChromiumError(tc.err, options))
+			status, message := api.ParseError(handleChromiumError(tc.err, options, 30*time.Second))
 			if status != tc.wantStatus || message != tc.wantBody {
 				t.Errorf("got %d %q, want %d %q", status, message, tc.wantStatus, tc.wantBody)
 			}
@@ -146,13 +147,13 @@ func TestHandleChromiumError_Wait(t *testing.T) {
 func TestHandleChromiumError_UnresolvableHost(t *testing.T) {
 	unresolvable := fmt.Errorf("filter URL: validate 'https://nope.invalid/' host: %w", &gotenberg.UnresolvableHostError{Host: "nope.invalid", Err: errors.New("no such host")})
 
-	status, message := api.ParseError(handleChromiumError(unresolvable, Options{}))
+	status, message := api.ParseError(handleChromiumError(unresolvable, Options{}, 30*time.Second))
 	want := "Invalid form data: form field 'url' is invalid: the host 'nope.invalid' does not resolve"
 	if status != http.StatusBadRequest || message != want {
 		t.Errorf("unresolvable: got %d %q, want 400 %q", status, message, want)
 	}
 
-	status, message = api.ParseError(handleChromiumError(fmt.Errorf("filter URL: %w", gotenberg.ErrFiltered), Options{}))
+	status, message = api.ParseError(handleChromiumError(fmt.Errorf("filter URL: %w", gotenberg.ErrFiltered), Options{}, 30*time.Second))
 	if status != http.StatusForbidden || message != http.StatusText(http.StatusForbidden) {
 		t.Errorf("filtered: got %d %q, want the generic 403", status, message)
 	}
@@ -162,7 +163,7 @@ func TestHandleChromiumError_UnresolvableHost(t *testing.T) {
 	for _, host := range []string{"2130706433", "0x7f000001", "127.1", "0x7f.1.", "10.0.0.010"} {
 		err := fmt.Errorf("filter URL: %w", &gotenberg.UnresolvableHostError{Host: host, Err: errors.New("no such host")})
 
-		status, message := api.ParseError(handleChromiumError(err, Options{}))
+		status, message := api.ParseError(handleChromiumError(err, Options{}, 30*time.Second))
 		if status != http.StatusForbidden || message != http.StatusText(http.StatusForbidden) {
 			t.Errorf("%s: got %d %q, want the generic 403", host, status, message)
 		}

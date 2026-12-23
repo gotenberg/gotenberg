@@ -186,29 +186,35 @@ type downloadFrom struct {
 // API_BODY_LIMIT): form fields (keys, values, files) and files downloaded
 // remotely ("download from" feature). A limit of 0 means no limit.
 type bodyBudget struct {
-	limit int64
+	limit gotenberg.Limit
 	read  atomic.Int64
 }
 
 // add counts n more bytes, and returns an error once over the limit.
 func (b *bodyBudget) add(n int64) error {
 	total := b.read.Add(n)
-	if b.limit != 0 && total > b.limit {
-		return b.exceeded()
+	if b.limit.Value != 0 && total > b.limit.Value {
+		return b.exceeded(0)
 	}
 	return nil
 }
 
-// exceeded returns the error of a request over the limit.
-func (b *bodyBudget) exceeded() error {
+// exceeded returns the error of a request over the limit. found is its size,
+// or 0 when the reading stopped at the limit.
+func (b *bodyBudget) exceeded(found int64) error {
+	size := "is"
+	if found > 0 {
+		size = "is " + b.limit.Format(found) + ","
+	}
+
 	return WrapError(
-		fmt.Errorf("body limit reached (> %d)", b.limit),
-		NewSentinelHttpError(http.StatusRequestEntityTooLarge, "The request body exceeds the configured size limit. Increase it with --api-body-limit, or send a smaller request."),
+		fmt.Errorf("body limit reached (> %d)", b.limit.Value),
+		NewSentinelHttpError(http.StatusRequestEntityTooLarge, fmt.Sprintf("The request %s over the size limit of %s, which counts its files, what its archives unpack to and what downloadFrom fetches. Raise it with %s, or send a smaller request.", size, b.limit, gotenberg.FlagAndEnvVar("api-body-limit"))),
 	)
 }
 
 // newContext returns a [Context] by parsing a "multipart/form-data" request.
-func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit int64, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) (*Context, context.CancelFunc, error) {
+func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit gotenberg.Limit, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) (*Context, context.CancelFunc, error) {
 	processCtx, processCancel := context.WithTimeout(echoCtx.Request().Context(), timeout)
 	budget := &bodyBudget{limit: bodyLimit}
 
@@ -331,19 +337,19 @@ func parseMultipartForm(echoCtx *echo.Context, budget *bodyBudget) (*multipart.F
 	// disk before the budget sees a single byte, so the limit must also bound
 	// the raw body itself. Content-Length allows an early rejection, but it
 	// may be absent or lie, hence the reader.
-	if budget.limit > 0 {
+	if budget.limit.Value > 0 {
 		req := echoCtx.Request()
-		if req.ContentLength > budget.limit {
-			return nil, fmt.Errorf("check content length: %w", budget.exceeded())
+		if req.ContentLength > budget.limit.Value {
+			return nil, fmt.Errorf("check content length: %w", budget.exceeded(req.ContentLength))
 		}
-		req.Body = http.MaxBytesReader(echoCtx.Response(), req.Body, budget.limit)
+		req.Body = http.MaxBytesReader(echoCtx.Response(), req.Body, budget.limit.Value)
 	}
 
 	form, err := echoCtx.MultipartForm()
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return nil, fmt.Errorf("get multipart form: %w", budget.exceeded())
+			return nil, fmt.Errorf("get multipart form: %w", budget.exceeded(0))
 		}
 
 		if errors.Is(err, http.ErrNotMultipart) {
@@ -398,7 +404,7 @@ func (ctx *Context) downloadFrom(raw string, cfg downloadFromConfig, budget *bod
 	if errors.Is(err, errTooManyDownloadFromEntries) {
 		return WrapError(
 			fmt.Errorf("decode downloadFrom: %w", err),
-			NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data: form field 'downloadFrom' is invalid (too many entries, the maximum is %d)", cfg.maxEntries)),
+			NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data: form field 'downloadFrom' is invalid (more than %d entries); send fewer, or raise the limit with %s", cfg.maxEntries, gotenberg.FlagAndEnvVar("api-download-from-max-entries"))),
 		)
 	}
 	if err != nil {

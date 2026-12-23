@@ -2,6 +2,7 @@ package gotenbergcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -22,36 +23,48 @@ const telemetryShutdownTimeout = 5 * time.Second
 // build stage of the Docker image.
 var Version = "snapshot"
 
+// addFlags adds the flags of Gotenberg and of its modules to fs.
+func addFlags(fs *flag.FlagSet, descriptors []gotenberg.ModuleDescriptor) {
+	fs.Bool("gotenberg-hide-banner", false, "Hide the ASCII art banner above the startup summary")
+	gotenberg.AddGracefulShutdownFlag(fs)
+	fs.Bool("gotenberg-build-debug-data", true, "Set if build data is needed")
+
+	// Logging & telemetry flags.
+	fs.String("log-level", gotenberg.InfoLoggingLevel, "Set the level of the logs, on the standard output (stdout or stderr) and in OpenTelemetry: error, warn, info or debug")
+	fs.String("log-fields-prefix", "", "Prepend a specified prefix to each log field key, on the standard output (stdout or stderr) and in OpenTelemetry")
+	fs.String("log-std-format", gotenberg.AutoLoggingFormat, "Set the format for the logs on the standard output (stdout or stderr): text, json, auto for text on a terminal and JSON elsewhere, or gcp for auto with the field names of Google Cloud Logging")
+	fs.Bool("log-std-enable-gcp-fields", false, "Use GCP-compatible field names for the logs on the standard output (stdout or stderr)")
+	fs.String("log-std-level-case", gotenberg.LowerLevelCase, "Set the case of the level field for the logs on the standard output (stdout or stderr), either lower or upper")
+
+	gotenberg.DeprecateFlagWithoutReplacement(fs, "gotenberg-hide-banner", "the banner always shows on a terminal, and never in the logs")
+	gotenberg.DeprecateFlagWithoutReplacement(fs, "gotenberg-build-debug-data", "the data is built when "+gotenberg.FlagAndEnvVar("api-enable-debug-route")+" enables the route that shows it")
+	gotenberg.DeprecateFlag(fs, "log-std-enable-gcp-fields", gotenberg.FlagAndEnvVar("log-std-format")+" with the value 'gcp'")
+
+	gotenberg.AddDisableFlag(fs)
+	gotenberg.AddOutboundFlags(fs)
+
+	for _, desc := range descriptors {
+		fs.AddFlagSet(desc.FlagSet)
+	}
+}
+
 // Run starts the Gotenberg application. Call this in the main of your program.
 func Run() {
 	startedAt := time.Now()
 	gotenberg.Version = Version
 
-	// Create the root FlagSet and adds the modules flags to it.
-	fs := flag.NewFlagSet("gotenberg", flag.ExitOnError)
-	fs.Bool("gotenberg-hide-banner", false, "Hide the ASCII art banner above the startup summary")
-	fs.Duration("gotenberg-graceful-shutdown-duration", time.Duration(30)*time.Second, "Set the graceful shutdown duration")
-	fs.Bool("gotenberg-build-debug-data", true, "Set if build data is needed")
-
-	// Logging & telemetry flags.
-	fs.String("log-level", gotenberg.InfoLoggingLevel, "Set the log level")
-	fs.String("log-fields-prefix", "", "Prepend a specified prefix to each log field key")
-	fs.String("log-std-format", gotenberg.AutoLoggingFormat, "Set the format of the logs Gotenberg writes to standard error")
-	fs.Bool("log-std-enable-gcp-fields", false, "Use GCP-compatible field names in log output")
-	fs.String("log-std-level-case", gotenberg.LowerLevelCase, "Set the case of the level field in the logs Gotenberg writes to standard error, either lower or upper")
-
-	gotenberg.AddOutboundFlags(fs)
-
+	fs := flag.NewFlagSet("gotenberg", flag.ContinueOnError)
 	descriptors := gotenberg.GetModuleDescriptors()
-	for _, desc := range descriptors {
-		fs.AddFlagSet(desc.FlagSet)
-	}
+	addFlags(fs, descriptors)
 
 	// Parse the flags.
-	err := fs.Parse(os.Args[1:])
+	err := gotenberg.ParseCommandLine(fs, os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		os.Exit(0)
+	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "[FATAL] %v\n", err)
+		os.Exit(2)
 	}
 
 	// Override their values if the corresponding environment variables are
@@ -64,8 +77,16 @@ func Run() {
 
 	// Create a wrapper around our flags.
 	parsedFlags := gotenberg.ParsedFlags{FlagSet: fs}
+
+	err = parsedFlags.ValidateDisabled()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[FATAL] %v\n", err)
+		os.Exit(1)
+	}
+
 	hideBanner := parsedFlags.MustBool("gotenberg-hide-banner")
-	gracefulShutdownDuration := parsedFlags.MustDuration("gotenberg-graceful-shutdown-duration")
+	gracefulShutdownDuration, _ := parsedFlags.GracefulShutdownDuration()
+	logStdFormat, logStdGcpFields := parsedFlags.StdLogFormat()
 
 	// Initialize telemetry (logging + OTEL).
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
@@ -78,8 +99,8 @@ func Run() {
 		ServiceVersion:        Version,
 		LogLevel:              parsedFlags.MustString("log-level"),
 		LogFieldsPrefix:       parsedFlags.MustString("log-fields-prefix"),
-		LogStdFormat:          parsedFlags.MustString("log-std-format"),
-		LogStdEnableGcpFields: parsedFlags.MustBool("log-std-enable-gcp-fields"),
+		LogStdFormat:          logStdFormat,
+		LogStdEnableGcpFields: logStdGcpFields,
 		LogStdLevelCase:       parsedFlags.MustString("log-std-level-case"),
 	}
 
@@ -104,6 +125,8 @@ func Run() {
 	}
 
 	parsedFlags.WarnDeprecated(bgCtx, logger)
+	parsedFlags.LogDisabled(bgCtx, logger)
+	parsedFlags.SetAutoValues(bgCtx, logger, descriptors)
 
 	ctx := gotenberg.NewContext(parsedFlags, descriptors)
 
@@ -146,8 +169,7 @@ func Run() {
 		startup.Log(bgCtx, logger)
 	}
 
-	if parsedFlags.MustBool("gotenberg-build-debug-data") {
-		// Build the debug data.
+	if parsedFlags.WantsDebugData() {
 		gotenberg.BuildDebug(ctx)
 	}
 

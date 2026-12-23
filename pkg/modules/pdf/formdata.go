@@ -20,9 +20,9 @@ const StagesFormField = "stages"
 // FormDataStages parses the optional "stages" form field of a conversion
 // route and resolves the uploaded files the stages read. An invalid "stages"
 // field returns a 400 error right away, and so does any "stages" field when
-// --pdf-disable-stages is set. A missing file is recorded on the form instead,
-// so that the route's own [api.FormData.Validate] reports it with the other
-// form errors.
+// --api-disable (env API_DISABLE) lists stages. A missing file is recorded on
+// the form instead, so that the route's own [api.FormData.Validate] reports it
+// with the other form errors.
 func (p *Processor) FormDataStages(form *api.FormData) (Stages, map[string]string, error) {
 	if p.disableStages && strings.TrimSpace(stagesField(form)) != "" {
 		return nil, nil, api.NewSentinelHttpError(
@@ -35,12 +35,12 @@ func (p *Processor) FormDataStages(form *api.FormData) (Stages, map[string]strin
 }
 
 // formDataStages parses the "stages" form field and resolves the uploaded
-// files the stages read, whatever --pdf-disable-stages says: the PDF routes
-// answer to --pdf-disable-routes instead.
+// files the stages read, whether or not the stages are
+// disabled: the PDF routes are disabled on their own.
 func formDataStages(form *api.FormData) (Stages, map[string]string, error) {
 	stages, err := ParseStages(stagesField(form))
 	if err != nil {
-		return nil, nil, handleError(err, "")
+		return nil, nil, handleError(err, "", configuredLimits{})
 	}
 
 	return stages, stageFiles(form, stages), nil

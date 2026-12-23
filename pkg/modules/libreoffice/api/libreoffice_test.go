@@ -447,7 +447,7 @@ func TestLibreOfficeProcess_MemoryLimit(t *testing.T) {
 	}
 
 	p := startFakeLok(t)
-	p.arguments.maxMemory = 64 << 20
+	p.arguments.maxMemory = gotenberg.NewLimit(gotenberg.SizeLimit, 64<<20)
 	logger := slog.New(slog.DiscardHandler)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -479,7 +479,7 @@ func TestLibreOfficeProcess_MemoryLimitWatchesConversionsOnly(t *testing.T) {
 	}
 
 	p := startFakeLok(t)
-	p.arguments.maxMemory = 1
+	p.arguments.maxMemory = gotenberg.NewLimit(gotenberg.SizeLimit, 1)
 	logger := slog.New(slog.DiscardHandler)
 
 	time.Sleep(5 * gotenberg.MemoryWatchInterval)
@@ -573,7 +573,7 @@ func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
 	t.Run("flag", func(t *testing.T) {
 		guarded.Store(false)
 		p := startFakeLok(t)
-		p.arguments.maxMemory = 1 << 40
+		p.arguments.maxMemory = gotenberg.NewLimit(gotenberg.SizeLimit, 1<<40)
 
 		_, err := p.pdf(context.Background(), logger, "ok.docx", t.TempDir()+"/out.pdf", DefaultOptions())
 		if err != nil {

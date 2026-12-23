@@ -2,6 +2,7 @@ package gotenberg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -87,8 +88,9 @@ func (f *ParsedFlags) MustDuration(name string) time.Duration {
 	return val
 }
 
-// MustHumanReadableBytes returns the human-readable bytes string of a flag
-// given by name.
+// MustHumanReadableBytes returns the human-readable bytes string of a string
+// flag given by name. A limit is better held by a [LimitFlag], which refuses a
+// bad value when the flags are parsed.
 // It panics if an error occurs.
 func (f *ParsedFlags) MustHumanReadableBytes(name string) int64 {
 	val, err := f.GetString(name)
@@ -118,44 +120,59 @@ func (f *ParsedFlags) MustHumanReadableBytes(name string) int64 {
 // default. The ceiling mirrors the one the Chromium module already applies to
 // the per-request extraHttpHeaders scope pattern.
 //
-// [ParsedFlags.MustRegexp] and [ParsedFlags.MustRegexpSlice] stamp this onto
-// every pattern they compile, which is how all four production lists are
-// built. Patterns compiled any other way keep regexp2's default of
-// math.MaxInt64, which it treats as no timeout at all, so a hand-built slice
-// must set this itself before reaching [OutboundPolicy.Decide].
+// [ParsedFlags.RegexpSlice] stamps this onto every pattern it compiles, which
+// is how the production lists are built. Patterns compiled any other way keep
+// regexp2's default of math.MaxInt64, which it treats as no timeout at all, so
+// a hand-built slice must set this itself before reaching
+// [OutboundPolicy.Decide].
 //
 // The ceiling is wall-clock. Match through [MatchPattern] rather than calling
 // regexp2 directly: a match that never approaches the ceiling still aborts if
 // the process loses the CPU at the wrong moment.
 const PatternMatchTimeout = 250 * time.Millisecond
 
-// MustRegexpSlice returns a slice of compiled regular expressions from a
-// string-slice flag given by name. Empty strings are skipped.
-// It panics if an error occurs.
+// MustRegexpSlice does what [ParsedFlags.RegexpSlice] does, and panics if an
+// error occurs.
+func (f *ParsedFlags) MustRegexpSlice(name string) []*regexp2.Regexp {
+	regexps, err := f.RegexpSlice(name)
+	if err != nil {
+		panic(err)
+	}
+
+	return regexps
+}
+
+// RegexpSlice returns a slice of compiled regular expressions from a
+// string-slice flag given by name. Empty strings are skipped. It returns an
+// error naming the flag, its environment variable and the first entry that is
+// no regular expression, and panics if there is no such flag.
 //
 // Every allow-list and deny-list in Gotenberg is read through this method, so
 // it is also where allow-list patterns are audited. See [AuditAllowList].
 //
 // The returned expressions carry [PatternMatchTimeout] and are safe to match
 // on concurrently: callers must not compile a private copy per match.
-func (f *ParsedFlags) MustRegexpSlice(name string) []*regexp2.Regexp {
+func (f *ParsedFlags) RegexpSlice(name string) ([]*regexp2.Regexp, error) {
 	vals := f.MustStringSlice(name)
 
 	f.warnRiskyAllowList(name, vals)
 
 	var regexps []*regexp2.Regexp
-	for _, val := range vals {
+	for i, val := range vals {
 		if val == "" {
 			continue
 		}
 
-		re := regexp2.MustCompile(val, regexp2.None)
+		re, err := regexp2.Compile(val, regexp2.None)
+		if err != nil {
+			return nil, fmt.Errorf(`%s entry %d '%s' is not a regular expression, give one such as ^https?://example\.com(:|/|$): %w`, FlagAndEnvVar(name), i+1, val, err)
+		}
 		re.MatchTimeout = PatternMatchTimeout
 
 		regexps = append(regexps, re)
 	}
 
-	return regexps
+	return regexps, nil
 }
 
 // allowListFlagSuffix identifies the flags whose patterns grant an IP-check
@@ -256,6 +273,29 @@ func (f *ParsedFlags) bypassSentence(name string) string {
 // can name both without drifting.
 func EnvVarName(name string) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// ParseCommandLine parses the command line arguments args into fs. For a value
+// that does not parse, it returns an error naming the flag, its environment
+// variable, the value and what to write. It returns [flag.ErrHelp], once fs
+// printed its usage, when args ask for help.
+func ParseCommandLine(fs *flag.FlagSet, args []string) error {
+	err := fs.Parse(args)
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+
+	var invalid *flag.InvalidValueError
+	if errors.As(err, &invalid) {
+		return fmt.Errorf("invalid value '%s' for %s: %w", invalid.GetValue(), FlagAndEnvVar(invalid.GetFlag().Name), invalid.Unwrap())
+	}
+
+	var missing *flag.ValueRequiredError
+	if errors.As(err, &missing) {
+		return fmt.Errorf("%w (%s)", err, EnvVarName(missing.GetFlag().Name))
+	}
+
+	return fmt.Errorf("%w; --help lists the flags", err)
 }
 
 // ApplyEnvOverrides sets every flag of fs whose environment variable, see

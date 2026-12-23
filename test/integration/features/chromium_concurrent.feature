@@ -28,3 +28,7 @@ Feature: Chromium concurrent conversions
       | files     | testdata/page-1-html/index.html | file  |
       | waitDelay | 3s                              | field |
     Then at least one concurrent response status code should be 429
+    Then at least one concurrent response body should contain string:
+      """
+      , running ones included, and the limit is 1. Retry shortly, or raise the limit with --chromium-max-queue-size (CHROMIUM_MAX_QUEUE_SIZE).
+      """

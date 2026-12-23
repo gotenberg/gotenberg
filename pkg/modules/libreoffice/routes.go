@@ -198,6 +198,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					// See https://github.com/gotenberg/gotenberg/issues/1588.
 					var sentinel api.SentinelHttpError
 					var missingFonts *libreofficeapi.MissingFontsError
+					var memoryLimit *libreofficeapi.MemoryLimitError
 					switch {
 					case errors.Is(err, libreofficeapi.ErrInvalidPassword):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The password for the document '%s' is incorrect. Check the 'password' form field.", filename))
@@ -212,7 +213,12 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					case errors.Is(err, libreofficeapi.ErrMemoryLimitExceeded):
 						// The same document runs out again: a 4xx tells the
 						// client not to retry it as is.
-						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice ran out of memory converting the document '%s'. Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).", filename))
+						found := ""
+						if errors.As(err, &memoryLimit) {
+							found = ": " + memoryLimit.Detail
+						}
+
+						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice ran out of memory converting the document '%s'%s. Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).", filename, found))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed), errors.Is(err, libreofficeapi.ErrCrashed):
 						sentinel = api.NewSentinelHttpError(http.StatusInternalServerError, fmt.Sprintf(unattributableFailureMessage, filename))
 					default:

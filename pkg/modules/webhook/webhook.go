@@ -45,6 +45,9 @@ func (w *Webhook) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Duration("webhook-retry-max-wait", time.Duration(30)*time.Second, "Set the maximum duration to wait before trying to call the webhook again")
 			fs.Duration("webhook-client-timeout", time.Duration(30)*time.Second, "Set the time limit for requests to the webhook")
 			fs.Bool("webhook-disable", false, "Disable the webhook feature")
+			gotenberg.DeprecateFlagWithoutReplacement(fs, "webhook-retry-min-wait", "the wait before the first retry is always 1s")
+			gotenberg.DeprecateFlagWithoutReplacement(fs, "webhook-retry-max-wait", "the wait between two retries is always 30s at most")
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureWebhook)
 			gotenberg.AddModuleOutboundFlags(fs, "webhook", "the webhook requests")
 
 			return fs
@@ -61,7 +64,7 @@ func (w *Webhook) Provision(ctx *gotenberg.Context) error {
 	w.retryMinWait = flags.MustDuration("webhook-retry-min-wait")
 	w.retryMaxWait = flags.MustDuration("webhook-retry-max-wait")
 	w.clientTimeout = flags.MustDuration("webhook-client-timeout")
-	w.disable = flags.MustBool("webhook-disable")
+	w.disable = flags.Disabled(gotenberg.FeatureWebhook)
 	w.asyncCount.Store(0)
 
 	outbound, err := gotenberg.NewOutboundPolicy(&flags, "webhook")

@@ -148,7 +148,7 @@ func readRoute(processor *Processor, name string, newRead func(form *api.FormDat
 				return nil
 			})
 			if err != nil {
-				return fmt.Errorf("read PDFs: %w", handleError(err, ctx.DirPath()))
+				return fmt.Errorf("read PDFs: %w", handleError(err, ctx.DirPath(), processor.configured))
 			}
 
 			res := make(map[string]any, len(inputPaths))

@@ -39,6 +39,10 @@ type Processor struct {
 	textFonts  litho.FontSource
 	httpClient func(ctx context.Context) *http.Client
 	files      fileConcurrency
+	// configured holds the limits as the operator wrote them, for the
+	// messages.
+	configured configuredLimits
+
 	// disableStages refuses the "stages" field of the conversion routes.
 	disableStages bool
 }
@@ -82,7 +86,7 @@ func (p *Processor) Run(ctx *api.Context, stages Stages, inputPaths []string, fi
 
 	paths, err := p.run(ctx, stages, inputPaths, files, outcome)
 	if err != nil {
-		return nil, handleError(err, ctx.DirPath())
+		return nil, handleError(err, ctx.DirPath(), p.configured)
 	}
 
 	if stages.remediates() {

@@ -121,7 +121,7 @@ const defaultDenyListPattern = `^file:(?!//\/tmp/).*`
 // an HTML document to PDF.
 type Chromium struct {
 	autoStart      bool
-	disableRoutes  bool
+	disabled       bool
 	maxConcurrency int64
 	args           browserArguments
 
@@ -509,6 +509,23 @@ func (h ExtraHttpHeader) String() string {
 	return fmt.Sprintf("{Name:%s Value:*** Scope:%s}", h.Name, scope)
 }
 
+// memoryLimitError tells how much memory Chromium held past its limit. It
+// matches [ErrChromiumMemoryLimitExceeded].
+type memoryLimitError struct {
+	held  uint64
+	limit gotenberg.Limit
+}
+
+// Error implements the error interface.
+func (e *memoryLimitError) Error() string {
+	return fmt.Sprintf("%s: %s held, %s allowed", ErrChromiumMemoryLimitExceeded, e.limit.Format(int64(e.held)), e.limit) //nolint:gosec // a memory fits an int64.
+}
+
+// Unwrap returns [ErrChromiumMemoryLimitExceeded].
+func (e *memoryLimitError) Unwrap() error {
+	return ErrChromiumMemoryLimitExceeded
+}
+
 // Api helps to interact with Chromium for converting HTML documents to PDF.
 type Api interface {
 	Pdf(ctx context.Context, logger *slog.Logger, url, outputPath string, options PdfOptions) error
@@ -533,10 +550,10 @@ func (mod *Chromium) Descriptor() gotenberg.ModuleDescriptor {
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("chromium", flag.ExitOnError)
 			fs.Int64("chromium-restart-after", 100, "Number of conversions after which Chromium will automatically restart. 0 never restarts it")
-			fs.Int64("chromium-max-queue-size", 0, "Maximum request queue size for Chromium. 0 means no limit")
+			gotenberg.AddLimitFlag(fs, "chromium-max-queue-size", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "none", AllowNone: true, AllowNegative: true}, "Most requests Chromium holds, running ones included. Past it: 429. Give a number, or none")
 			fs.Duration("chromium-idle-shutdown-timeout", 0, "Shutdown Chromium after being idle for the given duration. 0 keeps it running")
-			fs.Int64("chromium-max-concurrency", 6, "Maximum number of concurrent conversions. Chromium supports up to 6")
-			fs.String("chromium-max-memory", "", "Set the anonymous resident memory Chromium, all its processes together, may hold while it converts - it accepts values like 1500MB, 2GB, etc. Over it, Gotenberg kills Chromium, which fails every conversion in flight with a 503, and restarts it. Keep it under the container's memory limit, so that a runaway page does not get the container OOM-killed. Empty disables this feature")
+			gotenberg.AddLimitFlag(fs, "chromium-max-concurrency", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "auto", AllowAuto: true, Min: 1, Max: gotenberg.MaxAutoConcurrency}, "Most conversions Chromium runs at once, from 1 to 6; the others wait. auto counts one per 512 MiB of the container's memory and two per CPU, whichever is less, and 6 without a container limit")
+			gotenberg.AddLimitFlag(fs, "chromium-max-memory", gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "none", AllowNone: true, AllowNegative: true}, "Anonymous resident memory Chromium, all its processes and conversions together, may hold while it converts. Past it, Gotenberg kills Chromium, which fails every conversion in flight with a 503, and restarts it. Keep it under the container's memory limit, so that a runaway page does not get the container OOM-killed. Give a size such as 1500MB or 2GiB, or none")
 			fs.Bool("chromium-auto-start", false, "Automatically launch Chromium upon initialization if set to true; otherwise, Chromium will start at the time of the first conversion")
 			fs.Duration("chromium-start-timeout", time.Duration(20)*time.Second, "Maximum duration to wait for Chromium to start or restart")
 			fs.Bool("chromium-allow-insecure-localhost", false, "Ignore TLS/SSL errors on localhost")
@@ -557,6 +574,7 @@ func (mod *Chromium) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("chromium-disable-javascript", false, "Disable JavaScript")
 			fs.Bool("chromium-disable-routes", false, "Disable the routes")
 			fs.Bool("chromium-debug-protocol", false, "Log every DevTools Protocol message between Gotenberg and Chromium at the debug level of --log-level (LOG_LEVEL). The messages carry URLs, cookies and header values whole, credentials included: enable it only to troubleshoot")
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureChromium)
 			gotenberg.AddModuleOutboundFlags(fs, "chromium", "the Chromium requests")
 
 			return fs
@@ -568,9 +586,20 @@ func (mod *Chromium) Descriptor() gotenberg.ModuleDescriptor {
 // Provision sets the module properties.
 func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
+
+	// Nothing of a disabled Chromium runs, so it needs none of what follows.
+	mod.disabled = flags.Disabled(gotenberg.FeatureChromium)
+	if mod.disabled {
+		return nil
+	}
+
 	mod.autoStart = flags.MustBool("chromium-auto-start")
-	mod.disableRoutes = flags.MustBool("chromium-disable-routes")
-	mod.maxConcurrency = flags.MustInt64("chromium-max-concurrency")
+
+	concurrency := flags.MustLimit("chromium-max-concurrency")
+	mod.maxConcurrency = concurrency.Value
+	if concurrency.Auto {
+		mod.maxConcurrency = gotenberg.AutoConcurrency()
+	}
 
 	binPath, ok := os.LookupEnv("CHROMIUM_BIN_PATH")
 	if !ok {
@@ -598,7 +627,7 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		hostResolverRules:        flags.MustString("chromium-host-resolver-rules"),
 		proxyServer:              flags.MustString("chromium-proxy-server"),
 		wsUrlReadTimeout:         flags.MustDuration("chromium-start-timeout"),
-		maxMemory:                uint64(max(flags.MustHumanReadableBytes("chromium-max-memory"), 0)),
+		maxMemory:                flags.MustLimit("chromium-max-memory"),
 		hyphenDataDirPath:        hyphenDataDirPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
@@ -629,11 +658,16 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		mod.logger.WarnContext(context.Background(), "--chromium-proxy-server (env CHROMIUM_PROXY_SERVER) replaces Gotenberg's pinning proxy: a page's WebSocket the outbound policy refuses fails the conversion, but a Web Worker's WebSocket reaches that proxy unchecked; enforce the policy on that proxy")
 	}
 
+	maxQueueSize := flags.MustLimit("chromium-max-queue-size").Value
+	if maxQueueSize > 0 && maxQueueSize < mod.maxConcurrency {
+		mod.logger.WarnContext(context.Background(), fmt.Sprintf("%s is %d, under the %d conversions of %s: the queue counts the running requests, so Chromium never runs more than %d at once and refuses the next one with a 429. Raise the queue size to the concurrency at least", gotenberg.FlagAndEnvVar("chromium-max-queue-size"), maxQueueSize, mod.maxConcurrency, gotenberg.FlagAndEnvVar("chromium-max-concurrency"), maxQueueSize))
+	}
+
 	// Process.
 	mod.browser = newChromiumBrowser(mod.args)
 	supervisor, err := gotenberg.NewProcessSupervisor(mod.logger, "chromium", mod.browser, gotenberg.SupervisorOptions{
 		RestartAfter:        flags.MustInt64("chromium-restart-after"),
-		MaxQueueSize:        flags.MustInt64("chromium-max-queue-size"),
+		MaxQueueSize:        maxQueueSize,
 		MaxConcurrency:      mod.maxConcurrency,
 		IdleShutdownTimeout: flags.MustDuration("chromium-idle-shutdown-timeout"),
 		ErrorType:           chromiumErrorType,
@@ -694,8 +728,8 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 
 // Validate validates the module properties.
 func (mod *Chromium) Validate() error {
-	if mod.maxConcurrency < 1 || mod.maxConcurrency > 6 {
-		return fmt.Errorf("chromium-max-concurrency must be between 1 and 6, got %d", mod.maxConcurrency)
+	if mod.disabled {
+		return nil
 	}
 
 	_, err := os.Stat(mod.args.binPath)
@@ -711,10 +745,10 @@ func (mod *Chromium) Validate() error {
 	return nil
 }
 
-// Start does nothing if auto-start is not enabled. Otherwise, it starts a
-// browser instance.
+// Start does nothing if Chromium is disabled, or auto-start is not enabled.
+// Otherwise, it starts a browser instance.
 func (mod *Chromium) Start() error {
-	if !mod.autoStart {
+	if mod.disabled || !mod.autoStart {
 		return nil
 	}
 
@@ -730,6 +764,10 @@ func (mod *Chromium) Start() error {
 // Report describes the Chromium version, when it starts, and the module's
 // concurrency.
 func (mod *Chromium) Report() gotenberg.Report {
+	if mod.disabled {
+		return gotenberg.Report{Name: "Chromium", Fields: []gotenberg.ReportField{{Key: "start", Value: "disabled"}}}
+	}
+
 	version := mod.detectVersion()
 
 	start := gotenberg.ReportField{Key: "start", Value: "on_demand", Text: "starts on demand"}
@@ -750,6 +788,10 @@ func (mod *Chromium) Report() gotenberg.Report {
 // Stop stops the current browser instance. [gotenberg.StopApps] calls it once
 // the API no longer hands it work.
 func (mod *Chromium) Stop(_ context.Context) error {
+	if mod.disabled {
+		return nil
+	}
+
 	err := mod.supervisor.Shutdown()
 	if err == nil {
 		return nil
@@ -770,6 +812,11 @@ func (mod *Chromium) detectVersion() string {
 	mod.versionOnce.Do(func() {
 		if v, ok := gotenberg.BuildVersion("chromium"); ok {
 			mod.version = v
+			return
+		}
+
+		if mod.disabled {
+			mod.version = "disabled"
 			return
 		}
 
@@ -802,8 +849,13 @@ func (mod *Chromium) spanAttrs(extra ...attribute.KeyValue) []attribute.KeyValue
 	return append(attrs, extra...)
 }
 
-// Checks adds a health check that verifies if Chromium is healthy.
+// Checks adds a health check that verifies if Chromium is healthy, unless it
+// is disabled.
 func (mod *Chromium) Checks() ([]health.CheckerOption, error) {
+	if mod.disabled {
+		return nil, nil
+	}
+
 	return []health.CheckerOption{
 		health.WithCheck(health.Check{
 			Name: "chromium",
@@ -820,7 +872,7 @@ func (mod *Chromium) Checks() ([]health.CheckerOption, error) {
 
 // Ready blocks until Chromium is ready, or until ctx is done.
 func (mod *Chromium) Ready(ctx context.Context) error {
-	if !mod.autoStart {
+	if mod.disabled || !mod.autoStart {
 		return nil
 	}
 
@@ -847,14 +899,18 @@ func (mod *Chromium) Ready(ctx context.Context) error {
 }
 
 // Chromium returns an [Api] for interacting with Chromium for converting HTML
-// documents to PDF.
+// documents to PDF. It returns an error when Chromium is disabled.
 func (mod *Chromium) Chromium() (Api, error) {
+	if mod.disabled {
+		return nil, fmt.Errorf("Chromium is disabled by %s or %s", gotenberg.FlagAndEnvVar("api-disable"), gotenberg.FlagAndEnvVar("chromium-disable-routes"))
+	}
+
 	return mod, nil
 }
 
 // Routes returns the HTTP routes.
 func (mod *Chromium) Routes() ([]api.Route, error) {
-	if mod.disableRoutes {
+	if mod.disabled {
 		return nil, nil
 	}
 

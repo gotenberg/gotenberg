@@ -28,7 +28,7 @@ func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
 
 	for _, tt := range []struct {
 		name      string
-		maxMemory uint64
+		maxMemory int64
 		want      int
 	}{
 		{name: "within", maxMemory: 600 << 20, want: 1},
@@ -37,7 +37,7 @@ func TestApi_Pdf_PartsWithinMemory(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			exports := 0
 			a := &Api{
-				args: libreOfficeArguments{maxMemory: tt.maxMemory},
+				args: libreOfficeArguments{maxMemory: gotenberg.NewLimit(gotenberg.SizeLimit, tt.maxMemory)},
 				supervisor: &gotenberg.ProcessSupervisorMock{
 					RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
 				},

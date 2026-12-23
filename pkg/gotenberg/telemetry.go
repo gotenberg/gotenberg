@@ -25,6 +25,10 @@ const (
 	AutoLoggingFormat = "auto"
 	JsonLoggingFormat = "json"
 	TextLoggingFormat = "text"
+
+	// GcpLoggingFormat is [AutoLoggingFormat] with the field names of Google
+	// Cloud Logging.
+	GcpLoggingFormat = "gcp"
 )
 
 // The logging levels, see [TelemetryConfig].
@@ -51,6 +55,26 @@ type TelemetryConfig struct {
 	LogStdFormat          string
 	LogStdEnableGcpFields bool
 	LogStdLevelCase       string
+}
+
+// The flags [ParsedFlags.StdLogFormat] reads.
+const (
+	stdFormatFlag = "log-std-format"
+	gcpFieldsFlag = "log-std-enable-gcp-fields"
+)
+
+// StdLogFormat returns the format of the logs on the standard output, and
+// whether they take the field names of Google Cloud Logging: the values of
+// [TelemetryConfig] for --log-std-format (LOG_STD_FORMAT) and the deprecated
+// --log-std-enable-gcp-fields (LOG_STD_ENABLE_GCP_FIELDS). The deprecated flag,
+// set to false, still turns the names off.
+func (f *ParsedFlags) StdLogFormat() (format string, gcpFields bool) {
+	format, gcpFields = f.MustString(stdFormatFlag), f.MustBool(gcpFieldsFlag)
+	if format != GcpLoggingFormat {
+		return format, gcpFields
+	}
+
+	return AutoLoggingFormat, gcpFields || !f.Changed(gcpFieldsFlag)
 }
 
 func (cfg TelemetryConfig) slogLevel() slog.Level {
@@ -92,7 +116,7 @@ func (cfg TelemetryConfig) Validate() error {
 	default:
 		err = errors.Join(
 			err,
-			fmt.Errorf("log level must be either %s, %s, %s or %s", ErrorLoggingLevel, WarnLoggingLevel, InfoLoggingLevel, DebugLoggingLevel),
+			fmt.Errorf("invalid value '%s' for %s: give %s, %s, %s or %s", cfg.LogLevel, FlagAndEnvVar("log-level"), ErrorLoggingLevel, WarnLoggingLevel, InfoLoggingLevel, DebugLoggingLevel),
 		)
 	}
 
@@ -102,7 +126,7 @@ func (cfg TelemetryConfig) Validate() error {
 	default:
 		err = errors.Join(
 			err,
-			fmt.Errorf("standard log format must be either %s, %s or %s", AutoLoggingFormat, JsonLoggingFormat, TextLoggingFormat),
+			fmt.Errorf("invalid value '%s' for %s: give %s, %s, %s or %s", cfg.LogStdFormat, FlagAndEnvVar("log-std-format"), AutoLoggingFormat, JsonLoggingFormat, TextLoggingFormat, GcpLoggingFormat),
 		)
 	}
 
@@ -112,7 +136,7 @@ func (cfg TelemetryConfig) Validate() error {
 	default:
 		err = errors.Join(
 			err,
-			fmt.Errorf("standard log level case must be either %s or %s", LowerLevelCase, UpperLevelCase),
+			fmt.Errorf("invalid value '%s' for %s: give %s or %s", cfg.LogStdLevelCase, FlagAndEnvVar("log-std-level-case"), LowerLevelCase, UpperLevelCase),
 		)
 	}
 

@@ -999,7 +999,7 @@ func convertUrl(ctx *api.Context, chromium Api, processor *pdf.Processor, url st
 	outputPath = ctx.GeneratePathFromFilename(filename)
 
 	err := chromium.Pdf(ctx, ctx.Log(), url, outputPath, options)
-	err = handleChromiumError(err, options.Options)
+	err = handleChromiumError(err, options.Options, ctx.Timeout())
 	if err != nil {
 		if errors.Is(err, ErrOmitBackgroundWithoutPrintBackground) {
 			return api.WrapError(
@@ -1081,7 +1081,7 @@ func screenshotUrl(ctx *api.Context, chromium Api, url string, options Screensho
 			),
 		)
 	} else {
-		err = handleChromiumError(err, options.Options)
+		err = handleChromiumError(err, options.Options, ctx.Timeout())
 	}
 	if err != nil {
 		return fmt.Errorf("screenshot: %w", err)
@@ -1111,7 +1111,10 @@ func endsInANumber(host string) bool {
 	return ipv4Part.MatchString(labels[len(labels)-1])
 }
 
-func handleChromiumError(err error, options Options) error {
+// handleChromiumError words the answer to a conversion that failed on
+// something the client or the operator can fix. limit is the time limit of the
+// request.
+func handleChromiumError(err error, options Options, limit time.Duration) error {
 	if err == nil {
 		return nil
 	}
@@ -1119,11 +1122,18 @@ func handleChromiumError(err error, options Options) error {
 	// Gotenberg cannot tell which page held the memory: every conversion in
 	// flight fails, and each may succeed once retried on its own.
 	if errors.Is(err, ErrChromiumMemoryLimitExceeded) {
+		found := ""
+
+		var memoryErr *memoryLimitError
+		if errors.As(err, &memoryErr) {
+			found = fmt.Sprintf(" (it held %s, over the %s allowed)", memoryErr.limit.Format(int64(memoryErr.held)), memoryErr.limit) //nolint:gosec // a memory fits an int64.
+		}
+
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(
 				http.StatusServiceUnavailable,
-				"Chromium exceeded its memory limit while processing the request, and Gotenberg restarted it. Retry; if the request alone exceeds it, reduce the page, or raise --chromium-max-memory (env CHROMIUM_MAX_MEMORY) on the server.",
+				fmt.Sprintf("Chromium exceeded its memory limit while processing the request%s, and Gotenberg restarted it. Retry; if the request alone exceeds it, reduce the page, or raise --chromium-max-memory (env CHROMIUM_MAX_MEMORY) on the server.", found),
 			),
 		)
 	}
@@ -1166,7 +1176,7 @@ func handleChromiumError(err error, options Options) error {
 	if errors.As(err, &waitTimeout) {
 		return api.WrapError(
 			err,
-			api.NewSentinelHttpError(http.StatusServiceUnavailable, waitTimeout.message()),
+			api.NewSentinelHttpError(http.StatusServiceUnavailable, waitTimeout.message(limit)),
 		)
 	}
 

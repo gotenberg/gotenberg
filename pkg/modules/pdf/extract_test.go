@@ -201,7 +201,7 @@ func TestExtractAttachmentsStreamBudget(t *testing.T) {
 	_, err = processor.Run(ctx, mustStages(t, `[{"op":"extract-attachments"}]`), []string{path}, nil)
 
 	status, message := api.ParseError(err)
-	want := `Stage 'extract-attachments' failed on 'bomb.pdf': attachment "a.bin": FlateDecode output exceeds 1048576 bytes: decoded stream exceeds the stream size limit`
+	want := `Stage 'extract-attachments' failed on 'bomb.pdf': attachment "a.bin": FlateDecode output exceeds 1048576 bytes: decoded stream exceeds the stream size limit; send a smaller file, or raise --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES)`
 	if status != http.StatusBadRequest || message != want {
 		t.Fatalf("got %d %q, want 400 %q", status, message, want)
 	}

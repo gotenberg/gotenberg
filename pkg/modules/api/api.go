@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -34,7 +35,7 @@ type Api struct {
 	tlsCertFile                      string
 	tlsKeyFile                       string
 	startTimeout                     time.Duration
-	bodyLimit                        int64
+	bodyLimit                        gotenberg.Limit
 	timeout                          time.Duration
 	rootPath                         string
 	correlationIdHeader              string
@@ -222,6 +223,42 @@ type AsynchronousCounter interface {
 	AsyncCount() int64
 }
 
+// The environment variables that hold the credentials of basic
+// authentication.
+const (
+	basicAuthUsernameEnvVar = "GOTENBERG_API_BASIC_AUTH_USERNAME"
+	basicAuthPasswordEnvVar = "GOTENBERG_API_BASIC_AUTH_PASSWORD" //nolint:gosec
+)
+
+// The flags that bound the start of the engines the API waits for.
+const (
+	chromiumStartTimeoutFlag    = "chromium-start-timeout"
+	libreOfficeStartTimeoutFlag = "libreoffice-start-timeout"
+)
+
+// minStartTimeout is the least the API waits for the modules to be ready,
+// unless --api-start-timeout (API_START_TIMEOUT) says otherwise.
+const minStartTimeout = 30 * time.Second
+
+// startTimeout returns how long the API waits for the modules to be ready:
+// what --api-start-timeout (API_START_TIMEOUT) says or, by default, as long as
+// the slowest engine may take, and never under [minStartTimeout].
+func startTimeout(flags *gotenberg.ParsedFlags) time.Duration {
+	if flags.Changed("api-start-timeout") {
+		return flags.MustDuration("api-start-timeout")
+	}
+
+	timeout := minStartTimeout
+	for _, name := range []string{chromiumStartTimeoutFlag, libreOfficeStartTimeoutFlag} {
+		// A binary may hold one engine only.
+		if flags.Lookup(name) != nil {
+			timeout = max(timeout, flags.MustDuration(name))
+		}
+	}
+
+	return timeout
+}
+
 // Descriptor returns an [Api]'s module descriptor.
 func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 	return gotenberg.ModuleDescriptor{
@@ -233,11 +270,11 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 			fs.String("api-bind-ip", "", "Set the IP address the API should bind to for incoming connections")
 			fs.String("api-tls-cert-file", "", "Path to the TLS/SSL certificate file - for HTTPS support")
 			fs.String("api-tls-key-file", "", "Path to the TLS/SSL key file - for HTTPS support")
-			fs.Duration("api-start-timeout", time.Duration(30)*time.Second, "Set the time limit for the API to start")
+			fs.Duration("api-start-timeout", minStartTimeout, "Set the time limit for the API to start")
 			fs.Duration("api-timeout", time.Duration(30)*time.Second, "Set the time limit for requests")
-			fs.String("api-body-limit", "", "Set the body limit for multipart/form-data requests - it accepts values like 5MB, 1GB, etc")
-			fs.Int("api-archive-max-entries", 10000, "Set the maximum number of entries of a zip archive sent in the archives form field")
-			fs.Int64("api-archive-max-ratio", 100, "Set how many times its own size a zip archive sent in the archives form field may unpack to - guards against zip bombs")
+			gotenberg.AddLimitFlag(fs, "api-body-limit", gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "none", AllowNone: true}, "Largest request: its files, what its archives unpack to and what downloadFrom fetches, together. Past it: 413. Give a size such as 50MB or 1GiB, or none")
+			fs.Int("api-archive-max-entries", 10000, "Set the maximum number of entries of a zip archive sent in the archives form field. Past it: 400")
+			fs.Int64("api-archive-max-ratio", 100, "Set how many times its own size a zip archive sent in the archives form field may unpack to - guards against zip bombs. Past it: 400")
 			fs.String("api-root-path", "/", "Set the root path of the API - for service discovery via URL paths")
 			fs.String("api-correlation-id-header", "Gotenberg-Trace", "Set the header name to use for identifying requests")
 			fs.Bool("api-enable-basic-auth", false, "Enable basic authentication - will look for the GOTENBERG_API_BASIC_AUTH_USERNAME and GOTENBERG_API_BASIC_AUTH_PASSWORD environment variables")
@@ -251,14 +288,23 @@ func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("api-download-from-deny-public-ips", false, "Reject downloadFrom URLs whose host resolves to a public IP address. Enable on air-gapped or data-governed deployments to prevent downloads from reaching the public internet")
 			fs.Bool("api-download-from-enable-environment-proxy", false, "Route downloadFrom fetches through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials")
 			fs.Int("api-download-from-max-retry", 4, "Set the maximum number of retries for the download from feature")
-			fs.Int("api-download-from-max-concurrency", 10, "Set the maximum number of downloadFrom entries fetched concurrently per request - bounds the outbound fan-out. 0 means no limit; --api-disable-download-from (API_DISABLE_DOWNLOAD_FROM) turns downloadFrom off")
-			fs.Int("api-download-from-max-entries", 0, "Set the maximum number of downloadFrom entries allowed per request. 0 means no limit; --api-disable-download-from (API_DISABLE_DOWNLOAD_FROM) turns downloadFrom off")
+			gotenberg.AddLimitFlag(fs, "api-download-from-max-concurrency", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "10", AllowNone: true, Max: math.MaxInt}, "Most downloadFrom entries a request fetches at once; the others wait. Give a number, or none. --api-disable (API_DISABLE) with the value download-from turns downloadFrom off")
+			gotenberg.AddLimitFlag(fs, "api-download-from-max-entries", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "none", AllowNone: true, Max: math.MaxInt}, "Most downloadFrom entries in a request. Past it: 400. Give a number, or none. --api-disable (API_DISABLE) with the value download-from turns downloadFrom off")
 			fs.Bool("api-disable-download-from", false, "Disable the download from feature")
 			fs.Bool("api-disable-health-check-route-telemetry", true, "Disable telemetry for health check route")
 			fs.Bool("api-disable-root-route-telemetry", true, "Disable telemetry for the root route")
 			fs.Bool("api-disable-debug-route-telemetry", true, "Disable telemetry for the debug route")
 			fs.Bool("api-disable-version-route-telemetry", true, "Disable telemetry for the version route")
+			fs.Bool("api-enable-system-routes-telemetry", false, "Enable telemetry (access logs, traces and metrics) for the health check, root, debug and version routes")
 			fs.Bool("api-enable-debug-route", false, "Enable the debug route")
+
+			gotenberg.DeprecateFlagWithoutReplacement(fs, "api-start-timeout", "the API waits for as long as the engines it starts may take: "+gotenberg.FlagAndEnvVar(chromiumStartTimeoutFlag)+" and "+gotenberg.FlagAndEnvVar(libreOfficeStartTimeoutFlag))
+			gotenberg.DeprecateFlagWithoutReplacement(fs, "api-enable-basic-auth", "but keep it in this one: the next one turns basic authentication on when "+basicAuthUsernameEnvVar+" and "+basicAuthPasswordEnvVar+" are set")
+			gotenberg.DeprecateFlagWithoutReplacement(fs, "api-enable-oidc-auth", "but keep it in this one: the next one turns OIDC authentication on when "+gotenberg.FlagAndEnvVar("api-oidc-issuer")+" is set")
+			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureDownloadFrom)
+			for _, route := range []string{"health-check", "root", "debug", "version"} {
+				gotenberg.DeprecateFlag(fs, "api-disable-"+route+"-route-telemetry", gotenberg.FlagAndEnvVar("api-enable-system-routes-telemetry"))
+			}
 			gotenberg.AddModuleOutboundFlags(fs, "api-download-from", "the downloadFrom requests")
 
 			return fs
@@ -274,9 +320,9 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 	a.bindIp = flags.MustString("api-bind-ip")
 	a.tlsCertFile = flags.MustString("api-tls-cert-file")
 	a.tlsKeyFile = flags.MustString("api-tls-key-file")
-	a.startTimeout = flags.MustDuration("api-start-timeout")
+	a.startTimeout = startTimeout(&flags)
 	a.timeout = flags.MustDuration("api-timeout")
-	a.bodyLimit = flags.MustHumanReadableBytes("api-body-limit")
+	a.bodyLimit = flags.MustLimit("api-body-limit")
 	a.rootPath = flags.MustString("api-root-path")
 	a.correlationIdHeader = flags.MustString("api-correlation-id-header")
 	a.archiveCfg = archiveConfig{
@@ -292,14 +338,15 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 	a.downloadFromCfg = downloadFromConfig{
 		outbound:       outbound,
 		maxRetry:       flags.MustInt("api-download-from-max-retry"),
-		maxConcurrency: flags.MustInt("api-download-from-max-concurrency"),
-		maxEntries:     flags.MustInt("api-download-from-max-entries"),
-		disable:        flags.MustBool("api-disable-download-from"),
+		maxConcurrency: int(flags.MustLimit("api-download-from-max-concurrency").Value),
+		maxEntries:     int(flags.MustLimit("api-download-from-max-entries").Value),
+		disable:        flags.Disabled(gotenberg.FeatureDownloadFrom),
 	}
-	a.disableHealthCheckRouteTelemetry = flags.MustBool("api-disable-health-check-route-telemetry")
-	a.disableRootRouteTelemetry = flags.MustBool("api-disable-root-route-telemetry")
-	a.disableDebugRouteTelemetry = flags.MustBool("api-disable-debug-route-telemetry")
-	a.disableVersionRouteTelemetry = flags.MustBool("api-disable-version-route-telemetry")
+	systemRoutesTelemetry := flags.MustBool("api-enable-system-routes-telemetry")
+	a.disableHealthCheckRouteTelemetry = !systemRoutesTelemetry && flags.MustBool("api-disable-health-check-route-telemetry")
+	a.disableRootRouteTelemetry = !systemRoutesTelemetry && flags.MustBool("api-disable-root-route-telemetry")
+	a.disableDebugRouteTelemetry = !systemRoutesTelemetry && flags.MustBool("api-disable-debug-route-telemetry")
+	a.disableVersionRouteTelemetry = !systemRoutesTelemetry && flags.MustBool("api-disable-version-route-telemetry")
 	a.enableDebugRoute = flags.MustBool("api-enable-debug-route")
 
 	// Port from env?
@@ -315,11 +362,11 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 	// Enable basic auth?
 	enableBasicAuth := flags.MustBool("api-enable-basic-auth")
 	if enableBasicAuth {
-		basicAuthUsername, err := gotenberg.StringEnv("GOTENBERG_API_BASIC_AUTH_USERNAME")
+		basicAuthUsername, err := gotenberg.StringEnv(basicAuthUsernameEnvVar)
 		if err != nil {
 			return fmt.Errorf("get basic auth username from env: %w", err)
 		}
-		basicAuthPassword, err := gotenberg.StringEnv("GOTENBERG_API_BASIC_AUTH_PASSWORD")
+		basicAuthPassword, err := gotenberg.StringEnv(basicAuthPasswordEnvVar)
 		if err != nil {
 			return fmt.Errorf("get basic auth password from env: %w", err)
 		}
@@ -417,6 +464,7 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 	a.logger = gotenberg.Logger(a)
 
 	a.warnInsecureDebugRoute()
+	a.warnUnusedCredentials(flags.MustString("api-oidc-issuer"))
 
 	// File system.
 	a.fs = gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
@@ -447,24 +495,42 @@ func (a *Api) warnInsecureDebugRoute() {
 	)
 }
 
+// warnUnusedCredentials logs a warning when the credentials of an
+// authentication are set and the flag that turns it on is not: the API answers
+// anyone, which is easy to miss, and the next major version of Gotenberg turns
+// the authentication on.
+func (a *Api) warnUnusedCredentials(oidcIssuer string) {
+	const next = "the next major version of Gotenberg turns it on in that case. Set the flag, or unset the credentials"
+
+	if a.basicAuthUsername == "" && os.Getenv(basicAuthUsernameEnvVar) != "" && os.Getenv(basicAuthPasswordEnvVar) != "" {
+		a.logger.WarnContext(context.Background(),
+			fmt.Sprintf("%s and %s are set, but %s is not, so basic authentication is off; %s", basicAuthUsernameEnvVar, basicAuthPasswordEnvVar, gotenberg.FlagAndEnvVar("api-enable-basic-auth"), next),
+			slog.String("flag", "--api-enable-basic-auth"),
+			slog.String("env", "API_ENABLE_BASIC_AUTH"),
+		)
+	}
+
+	if !a.oidcEnabled && oidcIssuer != "" {
+		a.logger.WarnContext(context.Background(),
+			fmt.Sprintf("%s is set, but %s is not, so OIDC authentication is off; %s", gotenberg.FlagAndEnvVar("api-oidc-issuer"), gotenberg.FlagAndEnvVar("api-enable-oidc-auth"), next),
+			slog.String("flag", "--api-enable-oidc-auth"),
+			slog.String("env", "API_ENABLE_OIDC_AUTH"),
+		)
+	}
+}
+
 // Validate validates the module properties.
 func (a *Api) Validate() error {
 	var err error
 
 	if a.port < 1 || a.port > 65535 {
 		err = errors.Join(err,
-			errors.New("port must be more than 1 and less than 65535"),
+			fmt.Errorf("invalid port %d: set %s, or the variable %s names, to a number from 1 to 65535", a.port, gotenberg.FlagAndEnvVar("api-port"), gotenberg.FlagAndEnvVar("api-port-from-env")),
 		)
 	}
 
 	if a.bindIp != "" && net.ParseIP(a.bindIp) == nil {
-		err = errors.Join(err, errors.New("IP must be a valid IP address"))
-	}
-
-	if a.downloadFromCfg.maxConcurrency < 0 {
-		err = errors.Join(err,
-			fmt.Errorf("download from max concurrency must not be negative, got %d; set --api-download-from-max-concurrency (env API_DOWNLOAD_FROM_MAX_CONCURRENCY) to 0 to disable the limit", a.downloadFromCfg.maxConcurrency),
-		)
+		err = errors.Join(err, fmt.Errorf("invalid value '%s' for %s: give an IP address such as 127.0.0.1 or ::1", a.bindIp, gotenberg.FlagAndEnvVar("api-bind-ip")))
 	}
 
 	if a.archiveCfg.maxEntries <= 0 {
@@ -479,51 +545,45 @@ func (a *Api) Validate() error {
 		)
 	}
 
-	if a.downloadFromCfg.maxEntries < 0 {
-		err = errors.Join(err,
-			fmt.Errorf("download from max entries must not be negative, got %d; set --api-download-from-max-entries (env API_DOWNLOAD_FROM_MAX_ENTRIES) to 0 to disable the limit", a.downloadFromCfg.maxEntries),
-		)
-	}
-
 	if (a.tlsCertFile != "" && a.tlsKeyFile == "") || (a.tlsCertFile == "" && a.tlsKeyFile != "") {
 		err = errors.Join(err,
-			errors.New("both TLS certificate and key files must be set"),
+			fmt.Errorf("set both %s and %s, or neither", gotenberg.FlagAndEnvVar("api-tls-cert-file"), gotenberg.FlagAndEnvVar("api-tls-key-file")),
 		)
 	}
 
 	if !strings.HasPrefix(a.rootPath, "/") {
 		err = errors.Join(err,
-			errors.New("root path must start with /"),
+			fmt.Errorf("invalid value '%s' for %s: it must start with /, such as /gotenberg/", a.rootPath, gotenberg.FlagAndEnvVar("api-root-path")),
 		)
 	}
 
 	if !strings.HasSuffix(a.rootPath, "/") {
 		err = errors.Join(err,
-			errors.New("root path must end with /"),
+			fmt.Errorf("invalid value '%s' for %s: it must end with /, such as /gotenberg/", a.rootPath, gotenberg.FlagAndEnvVar("api-root-path")),
 		)
 	}
 
 	if len(strings.TrimSpace(a.correlationIdHeader)) == 0 {
 		err = errors.Join(err,
-			errors.New("trace header must not be empty"),
+			fmt.Errorf("%s must not be empty; give a header name such as Gotenberg-Trace", gotenberg.FlagAndEnvVar("api-correlation-id-header")),
 		)
 	}
 
 	if a.basicAuthUsername != "" && a.oidcEnabled {
 		err = errors.Join(err,
-			errors.New("basic authentication and OIDC authentication cannot both be enabled"),
+			fmt.Errorf("basic authentication and OIDC authentication cannot both be enabled; unset %s or %s", gotenberg.FlagAndEnvVar("api-enable-basic-auth"), gotenberg.FlagAndEnvVar("api-enable-oidc-auth")),
 		)
 	}
 
 	if a.oidcEnabled {
 		if a.oidcIssuer == "" {
 			err = errors.Join(err,
-				errors.New("OIDC issuer must not be empty when OIDC auth is enabled; set --api-oidc-issuer"),
+				fmt.Errorf("OIDC issuer must not be empty when OIDC auth is enabled; set %s", gotenberg.FlagAndEnvVar("api-oidc-issuer")),
 			)
 		}
 		if a.oidcAudience == "" {
 			err = errors.Join(err,
-				errors.New("OIDC audience must not be empty when OIDC auth is enabled; set --api-oidc-audience"),
+				fmt.Errorf("OIDC audience must not be empty when OIDC auth is enabled; set %s", gotenberg.FlagAndEnvVar("api-oidc-audience")),
 			)
 		}
 	}
@@ -708,7 +768,7 @@ func (a *Api) Start() error {
 				middlewares = append(middlewares, externalMultipartMiddleware.Handler)
 			}
 
-			middlewares = append(middlewares, hardTimeoutMiddleware(hardTimeout))
+			middlewares = append(middlewares, hardTimeoutMiddleware(a.timeout, hardTimeout))
 		}
 
 		a.srv.Add(
@@ -747,7 +807,7 @@ func (a *Api) Start() error {
 	// The health handler writes its own response, so the hard timeout is
 	// [http.TimeoutHandler]'s: it buffers what the handler writes and drops it
 	// once the time is up, rather than let a late answer reach the response.
-	_, hardTimeoutMessage := ParseError(context.DeadlineExceeded)
+	_, hardTimeoutMessage := ParseError(&timeoutError{limit: a.timeout, err: context.DeadlineExceeded})
 	healthCheckHandler := echo.WrapHandler(http.TimeoutHandler(health.NewHandler(checker), hardTimeout, hardTimeoutMessage))
 
 	a.srv.GET(fmt.Sprintf("%s%s", a.rootPath, "health"), healthCheckHandler)
@@ -788,7 +848,7 @@ func (a *Api) Start() error {
 
 	err := eg.Wait()
 	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("modules not ready within %s, increase it with --api-start-timeout (API_START_TIMEOUT): %w", a.startTimeout, err)
+		return fmt.Errorf("modules not ready within %s, increase the time limit of the engine that is slow to start, %s or %s, and %s if it is set: %w", a.startTimeout, gotenberg.FlagAndEnvVar(chromiumStartTimeoutFlag), gotenberg.FlagAndEnvVar(libreOfficeStartTimeoutFlag), gotenberg.FlagAndEnvVar("api-start-timeout"), err)
 	}
 	if err != nil {
 		return fmt.Errorf("waiting for modules readiness: %w", err)
