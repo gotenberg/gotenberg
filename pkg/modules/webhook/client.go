@@ -69,8 +69,9 @@ func startDeliverySpan(ctx context.Context, name, rawURL string) (context.Contex
 	)
 }
 
-// send sends the output file to the webhook URL.
-func (c client) send(ctx context.Context, body io.Reader, headers map[string]string) (err error) {
+// send sends the output file to the webhook URL. body opens the file anew for
+// each attempt, so that the file is never held in memory.
+func (c client) send(ctx context.Context, body retryablehttp.ReaderFunc, headers map[string]string) (err error) {
 	url, method := c.url, c.method
 	// Messages and logs name the URL without its credentials, query and
 	// fragment, which may hold a token.
@@ -104,13 +105,8 @@ func (c client) send(ctx context.Context, body io.Reader, headers map[string]str
 
 	contentLength, ok := headers[echo.HeaderContentLength]
 	if ok {
-		// Golang "http" package should automatically calculate the size of the
-		// body. But when using a buffered file reader, it does not work.
-		// Worse, the "Content-Length" header is also removed. Therefore,
-		// to keep this valuable information, we have to trust the caller
-		// by reading the value of the "Content-Length" entry and set it as the
-		// content length of the request. It's kinda suboptimal, but hey, at
-		// least it works.
+		// The http package cannot tell the size of a file, and drops the
+		// Content-Length header: without this, the body goes out chunked.
 
 		bodySize, err := strconv.ParseInt(contentLength, 10, 64)
 		if err != nil {

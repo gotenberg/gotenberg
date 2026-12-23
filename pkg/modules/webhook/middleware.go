@@ -1,11 +1,11 @@
 package webhook
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -63,13 +63,6 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						return
 					}
 
-					_, err = outputFile.Seek(0, 0)
-					if err != nil {
-						params.ctx.Log().Error(fmt.Sprintf("reset output file reader: %s", err))
-						params.handleError(err)
-						return
-					}
-
 					headers := params.ctx.OutputHeaders()
 					if headers == nil {
 						headers = make(map[string]string)
@@ -82,7 +75,7 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						headers[echo.HeaderContentDisposition] = api.ContentDisposition(params.ctx.OutputFilename(params.outputPath))
 					}
 
-					err = params.client.send(params.ctx, bufio.NewReader(outputFile), headers)
+					err = params.client.send(params.ctx, func() (io.Reader, error) { return os.Open(params.outputPath) }, headers)
 					if err != nil {
 						params.ctx.Log().Error(fmt.Sprintf("send output file to webhook: %s", err))
 						params.handleError(err)

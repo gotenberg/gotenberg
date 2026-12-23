@@ -5,11 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,7 +80,7 @@ func TestClient_SendFailure(t *testing.T) {
 				logger: slog.New(slog.DiscardHandler),
 			}
 
-			err := c.send(context.Background(), strings.NewReader("%PDF-1.7"), map[string]string{})
+			err := c.send(context.Background(), body("%PDF-1.7"), map[string]string{})
 
 			status, message := api.ParseError(err)
 			if status != http.StatusInternalServerError || message != tc.want {
@@ -145,7 +149,7 @@ func TestClient_Spans(t *testing.T) {
 		{
 			name:         "send",
 			path:         "/webhook",
-			send:         func(c client) { _ = c.send(context.Background(), strings.NewReader("%PDF-1.7"), map[string]string{}) },
+			send:         func(c client) { _ = c.send(context.Background(), body("%PDF-1.7"), map[string]string{}) },
 			wantSpan:     "webhook.send",
 			wantAttempts: 1,
 			wantCode:     codes.Unset,
@@ -153,7 +157,7 @@ func TestClient_Spans(t *testing.T) {
 		{
 			name:          "send failure",
 			path:          "/fail",
-			send:          func(c client) { _ = c.send(context.Background(), strings.NewReader("%PDF-1.7"), map[string]string{}) },
+			send:          func(c client) { _ = c.send(context.Background(), body("%PDF-1.7"), map[string]string{}) },
 			wantSpan:      "webhook.send",
 			wantAttempts:  2,
 			wantCode:      codes.Error,
@@ -295,7 +299,7 @@ func TestClient_RedactsURLs(t *testing.T) {
 				logger: logger,
 			}
 
-			err := c.send(context.Background(), strings.NewReader("%PDF-1.7"), map[string]string{})
+			err := c.send(context.Background(), body("%PDF-1.7"), map[string]string{})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("send() error = %v, want an error: %t", err, tc.wantErr)
 			}
@@ -326,5 +330,59 @@ func TestClient_RedactsURLs(t *testing.T) {
 				t.Errorf("expected the redacted URL %q in the logs %q", tc.url, logs.String())
 			}
 		})
+	}
+}
+
+// body returns what [client.send] sends: data, read anew for each attempt.
+func body(data string) retryablehttp.ReaderFunc {
+	return func() (io.Reader, error) { return strings.NewReader(data), nil }
+}
+
+// TestClient_SendRetriesTheWholeFile checks that each attempt sends the file
+// from its start, with its length, and closes it.
+func TestClient_SendRetriesTheWholeFile(t *testing.T) {
+	const pdf = "%PDF-1.7\nfake document"
+	path := filepath.Join(t.TempDir(), "out.pdf")
+	err := os.WriteFile(path, []byte(pdf), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, fmt.Sprintf("%d %s", r.ContentLength, got))
+		if len(bodies) < 3 {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	var opened []*os.File
+	c := client{
+		url: srv.URL, method: http.MethodPost, deliveryTimeout: 5 * time.Second, startTime: time.Now(),
+		client: &retryablehttp.Client{
+			HTTPClient: srv.Client(), RetryMax: 2, RetryWaitMin: time.Millisecond, RetryWaitMax: time.Millisecond,
+			CheckRetry: retryablehttp.DefaultRetryPolicy, Backoff: gotenberg.ClampedBackoff,
+		},
+		logger: slog.New(slog.DiscardHandler),
+	}
+	err = c.send(context.Background(), func() (io.Reader, error) {
+		f, err := os.Open(path)
+		opened = append(opened, f)
+		return f, err
+	}, map[string]string{"Content-Length": strconv.Itoa(len(pdf))})
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	want := fmt.Sprintf("%d %s", len(pdf), pdf)
+	if !slices.Equal(bodies, []string{want, want, want}) {
+		t.Errorf("bodies = %q, want three times %q", bodies, want)
+	}
+	for i, f := range opened {
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("file %d is still open: %v", i, err)
+		}
 	}
 }

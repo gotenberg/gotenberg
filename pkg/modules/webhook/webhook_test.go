@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +112,7 @@ func TestClient_VersionHeader(t *testing.T) {
 		{
 			scenario: "output file",
 			deliver: func(c client) error {
-				return c.send(context.Background(), strings.NewReader("%PDF-1.7"), nil)
+				return c.send(context.Background(), body("%PDF-1.7"), nil)
 			},
 		},
 		{
