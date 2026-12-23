@@ -19,6 +19,7 @@ import (
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/hashicorp/go-retryablehttp"
+	"golang.org/x/net/proxy"
 )
 
 // ErrNonPublicIP indicates that an outbound URL targets an IP address that
@@ -1010,13 +1011,17 @@ func DialPinned(ctx context.Context, network string, addrs []netip.Addr, port st
 }
 
 // DialThroughProxy opens a TCP tunnel to target (a host:port) through the
-// HTTP CONNECT proxy at proxyURL, authenticating with any credentials
-// embedded in proxyURL. dialProxy dials the proxy's own address; callers pass
-// a plain dialer. Chromium and soffice cannot authenticate to a proxy
-// themselves, so Gotenberg performs the CONNECT handshake on their behalf.
-// The returned connection carries the raw tunnel for the caller to splice
-// with the client. See https://github.com/gotenberg/gotenberg/issues/1592.
+// proxy at proxyURL, with SOCKS5 for a socks5 or socks5h URL and HTTP CONNECT
+// otherwise, authenticating with any credentials embedded in proxyURL. dialProxy
+// dials the proxy's own address; callers pass a plain dialer. Chromium and
+// soffice cannot authenticate to a proxy themselves, so Gotenberg performs the
+// handshake on their behalf. The returned connection carries the raw tunnel for
+// the caller to splice with the client. See https://github.com/gotenberg/gotenberg/issues/1592.
 func DialThroughProxy(ctx context.Context, proxyURL *url.URL, target string, dialProxy func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+	if proxyURL.Scheme == "socks5" || proxyURL.Scheme == "socks5h" {
+		return dialThroughSOCKS(ctx, proxyURL, target, dialProxy)
+	}
+
 	conn, err := dialProxy(ctx, "tcp", proxyHostPort(proxyURL))
 	if err != nil {
 		return nil, fmt.Errorf("dial proxy: %w", err)
@@ -1075,14 +1080,64 @@ func DialThroughProxy(ctx context.Context, proxyURL *url.URL, target string, dia
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
 
+// dialThroughSOCKS is [DialThroughProxy] for a SOCKS5 proxy. The proxy resolves
+// the target for both schemes, as it does with net/http.
+func dialThroughSOCKS(ctx context.Context, proxyURL *url.URL, target string, dialProxy func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+	var auth *proxy.Auth
+	if user := proxyURL.User; user != nil {
+		password, _ := user.Password()
+		auth = &proxy.Auth{User: user.Username(), Password: password}
+	}
+
+	// Splicing needs the half-close of the connection to the proxy, which the
+	// one the dialer returns hides. The handshake leaves no byte behind.
+	var tunnel net.Conn
+	forward := contextDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialProxy(ctx, network, addr)
+		tunnel = conn
+
+		return conn, err
+	})
+
+	dialer, err := proxy.SOCKS5("tcp", proxyHostPort(proxyURL), auth, forward)
+	if err != nil {
+		return nil, fmt.Errorf("create SOCKS dialer: %w", err)
+	}
+
+	// The dialer bounds the handshake by the deadline of ctx, and clears it.
+	_, err = dialer.(proxy.ContextDialer).DialContext(ctx, "tcp", target)
+	if err != nil {
+		return nil, fmt.Errorf("dial through SOCKS proxy: %w", err)
+	}
+
+	return tunnel, nil
+}
+
+// contextDialerFunc makes a dial function a [proxy.ContextDialer].
+type contextDialerFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// Dial implements [proxy.Dialer].
+func (f contextDialerFunc) Dial(network, addr string) (net.Conn, error) {
+	return f(context.Background(), network, addr)
+}
+
+// DialContext implements [proxy.ContextDialer].
+func (f contextDialerFunc) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return f(ctx, network, addr)
+}
+
 // proxyHostPort returns proxyURL's host:port, defaulting the port from the
 // scheme when the URL omits it.
 func proxyHostPort(proxyURL *url.URL) string {
 	port := proxyURL.Port()
 	if port == "" {
-		port = "80"
-		if proxyURL.Scheme == "https" {
+		switch proxyURL.Scheme {
+		case "https":
 			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "80"
 		}
 	}
 	return net.JoinHostPort(proxyURL.Hostname(), port)
