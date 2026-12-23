@@ -532,10 +532,7 @@ func TestPlaceholderPictures(t *testing.T) {
 		}
 	}
 
-	chunks := make(map[string][]byte)
-	for kind, data := range pngChunks(entries["Pictures/chart.png"]) {
-		chunks[kind] = data
-	}
+	chunks := maps.Collect(pngChunks(entries["Pictures/chart.png"]))
 	if _, has := chunks["sRGB"]; has {
 		t.Error("the PNG placeholder kept its color chunk")
 	}
@@ -599,6 +596,53 @@ func TestDownscalePictures_MemoryLeft(t *testing.T) {
 				if cfg, ok := pictureConfig(r.File[i]); !ok || cfg.Width != want {
 					t.Errorf("%s is %d pixels wide, want %d", r.File[i].Name, cfg.Width, want)
 				}
+			}
+		})
+	}
+}
+
+// A picture whose metadata or bytes outweigh its pixels stays as it is.
+func TestDownscaleEntry_Oversized(t *testing.T) {
+	exif := append([]byte("Exif\x00\x00"), make([]byte, 65000)...)
+	withExif := func(count int) []byte {
+		picture := testJpeg(t, 200, 200)
+		var segments bytes.Buffer
+		for range count {
+			writeJpegSegment(&segments, 0xe1, exif)
+		}
+		return slices.Concat(picture[:2], segments.Bytes(), picture[2:])
+	}
+	withProfile := func(size int) []byte {
+		picture := testPng(t, 1500, 1500)
+		var chunks bytes.Buffer
+		writePngChunk(&chunks, "iCCP", make([]byte, size))
+		return slices.Concat(picture[:33], chunks.Bytes(), picture[33:])
+	}
+	filled := func(size int) []byte {
+		return append(testPng(t, 200, 200), make([]byte, size)...)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		picture []byte
+		err     string
+	}{
+		{name: "EXIF data", picture: withExif(1)},
+		{name: "too much EXIF data", picture: withExif(maxPictureMetadata/65000 + 1), err: errPictureMetadata.Error()},
+		{name: "color profile", picture: withProfile(1 << 20)},
+		{name: "too large a color profile", picture: withProfile(maxPictureMetadata + 1), err: errPictureMetadata.Error()},
+		{name: "more bytes than pixels", picture: filled(maxPictureMetadata + 8*200*200), err: "larger than its pixels"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := zip.OpenReader(testPackage(t, []testEntry{{name: "word/media/a.png", method: zip.Deflate, content: tc.picture}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+
+			_, err = downscaleEntry(t.Context(), r.File[0], 100, noLimit)
+			if (tc.err == "") != (err == nil) || (err != nil && err.Error() != tc.err) {
+				t.Errorf("downscaleEntry = %v, want %q", err, tc.err)
 			}
 		})
 	}

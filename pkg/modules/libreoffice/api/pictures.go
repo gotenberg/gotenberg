@@ -53,6 +53,14 @@ var pictureDecodes = semaphore.NewWeighted(1)
 // collector sees fit.
 const largeDecode = 64 << 20
 
+// maxPictureMetadata bounds the EXIF data and color profiles
+// [downscalePictures] copies from one picture to its smaller version. A picture
+// with more stays as it is: real ones hold a few MB at most.
+const maxPictureMetadata = 16 << 20
+
+// errPictureMetadata reports a picture with more than [maxPictureMetadata].
+var errPictureMetadata = errors.New("too much metadata to copy")
+
 // errPictureMemory reports a picture that takes more memory than the container
 // can spare.
 var errPictureMemory = errors.New("not enough memory left to decode it")
@@ -299,9 +307,19 @@ func downscaleEntry(ctx context.Context, f *zip.File, edge int, room func() (uin
 	}
 
 	// The header bounds the pixels, not the bytes: an encoded picture is
-	// smaller than its pixels, unless crafted.
-	if f.UncompressedSize64 > 4*maxPicturePixels {
+	// smaller than its pixels, 8 bytes each at most, and its metadata, unless
+	// crafted.
+	cfg, ok := pictureConfig(f)
+	if !ok || cfg.Width < 1 || cfg.Height < 1 {
+		return nil, errors.New("unreadable header")
+	}
+	// #nosec: G115 -- both sides are positive.
+	most := 8*uint64(cfg.Width)*uint64(cfg.Height) + maxPictureMetadata
+	if f.UncompressedSize64 > min(most, 4*maxPicturePixels) {
 		return nil, errors.New("larger than its pixels")
+	}
+	if f.UncompressedSize64 > largeDecode {
+		defer debug.FreeOSMemory()
 	}
 	if !fits(f.UncompressedSize64) {
 		return nil, errPictureMemory
@@ -312,11 +330,15 @@ func downscaleEntry(ctx context.Context, f *zip.File, edge int, room func() (uin
 		return nil, err
 	}
 
+	if metadataSize(original) > maxPictureMetadata {
+		return nil, errPictureMetadata
+	}
+
 	need, err := decodeMemory(original, edge)
 	if err != nil {
 		return nil, err
 	}
-	if need > largeDecode {
+	if need > largeDecode && f.UncompressedSize64 <= largeDecode {
 		defer debug.FreeOSMemory()
 	}
 	if !fits(need) {
@@ -354,7 +376,9 @@ func entryContent(f *zip.File) ([]byte, error) {
 
 // decodeMemory returns the most memory [downscalePicture] holds at once for
 // the picture original: its bytes, its pixels as Go's decoders keep them, and
-// the downscaled picture, both as pixels and encoded.
+// the downscaled picture, both as pixels and encoded. The copies of its
+// metadata come once the pixels are no longer needed, and
+// [maxPictureMetadata] bounds them.
 func decodeMemory(original []byte, edge int) (uint64, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(original))
 	if err != nil {
@@ -405,6 +429,34 @@ func decodeMemory(original []byte, edge int) (uint64, error) {
 
 	// #nosec: G115 -- every factor is positive.
 	return uint64(len(original)) + uint64(perPixel)*uint64(cfg.Width)*uint64(cfg.Height) + 3*4*uint64(w2)*uint64(h2), nil
+}
+
+// metadataSize returns the bytes [downscalePicture] copies from the picture
+// original to its smaller version.
+func metadataSize(original []byte) int {
+	var size int
+	for marker, payload := range jpegSegments(original) {
+		if isExif(marker, payload) || isJpegProfile(marker, payload) {
+			size += len(payload)
+		}
+	}
+	for kind, data := range pngChunks(original) {
+		if pngColorChunks[kind] {
+			size += len(data)
+		}
+	}
+
+	return size
+}
+
+// isExif reports whether a JPEG segment holds EXIF data.
+func isExif(marker byte, payload []byte) bool {
+	return marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00"))
+}
+
+// isJpegProfile reports whether a JPEG segment holds a part of a color profile.
+func isJpegProfile(marker byte, payload []byte) bool {
+	return marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
 }
 
 // isBaselineJpeg reports whether the JPEG data is surely a sequential one. It
@@ -574,8 +626,7 @@ func withJpegSegments(encoded, original []byte, w, h, w2, h2 int, colors bool) [
 					units, densityX, densityY = payload[7], uint32(x), uint32(y)
 				}
 			}
-		case marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")),
-			colors && marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")):
+		case isExif(marker, payload), colors && isJpegProfile(marker, payload):
 			writeJpegSegment(&segments, marker, payload)
 		}
 	}
