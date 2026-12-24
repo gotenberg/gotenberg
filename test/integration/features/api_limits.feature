@@ -26,6 +26,21 @@ Feature: API limits
       The request exceeded the time limit of 5s. Increase it with --api-timeout (API_TIMEOUT), or reduce the workload.
       """
 
+  # A page that never stops sending requests holds its conversion past the
+  # timeout: the client still gets an answer, even under a short timeout.
+  Scenario: Request Timeout Of A Page That Never Stops
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_TIMEOUT        | 3s                 |
+      | CHROMIUM_DENY_LIST | ^http://192\\.0\\. |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files             | testdata/canary-flood-html/index.html | file  |
+      | waitForExpression | window.never === true                 | field |
+    Then the response status code should be 503
+    Then the response body should contain string:
+      """
+      the time limit of 3s. Increase it with --api-timeout (API_TIMEOUT)
+      """
+
   Scenario: Download From Entries
     Given I have a Gotenberg container with the following environment variable(s):
       | API_DOWNLOAD_FROM_MAX_ENTRIES | 1 |

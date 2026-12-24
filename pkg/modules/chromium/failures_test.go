@@ -52,14 +52,22 @@ func TestConversionFailures_err(t *testing.T) {
 		},
 		{
 			scenario: "then the browser going away during a failed run",
-			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil; return f },
-			runErr:   runErr, browserGone: true, failOnRes: true,
+			failures: func() *conversionFailures {
+				f := all()
+				f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil
+				return f
+			},
+			runErr: runErr, browserGone: true, failOnRes: true,
 			expect: ErrChromiumCrashed,
 		},
 		{
 			scenario: "then the main page status",
-			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil; return f },
-			runErr:   runErr, failOnRes: true,
+			failures: func() *conversionFailures {
+				f := all()
+				f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil
+				return f
+			},
+			runErr: runErr, failOnRes: true,
 			expect: ErrInvalidHttpStatusCode,
 		},
 		{

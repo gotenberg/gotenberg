@@ -603,6 +603,28 @@ func TestContextMiddleware_SendsAnswer(t *testing.T) {
 	}
 }
 
+func TestWriteTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		timeout, expect time.Duration
+	}{
+		{timeout: time.Second, expect: 11 * time.Second},
+		{timeout: 5 * time.Second, expect: 15 * time.Second},
+		{timeout: 10 * time.Second, expect: 20 * time.Second},
+		{timeout: 30 * time.Second, expect: 60 * time.Second},
+	} {
+		t.Run(tc.timeout.String(), func(t *testing.T) {
+			got := writeTimeout(tc.timeout)
+			if got != tc.expect {
+				t.Errorf("got %s, want %s", got, tc.expect)
+			}
+
+			if hardTimeout := tc.timeout + hardTimeoutDelay; got <= hardTimeout {
+				t.Errorf("got %s, not after the hard timeout of %s", got, hardTimeout)
+			}
+		})
+	}
+}
+
 func TestHardTimeoutMiddleware_PanicReturnsErrorImmediately(t *testing.T) {
 	mw := hardTimeoutMiddleware(time.Minute, time.Minute)
 	handler := mw(func(c *echo.Context) error { panic("boom") })

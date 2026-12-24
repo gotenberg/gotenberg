@@ -654,6 +654,18 @@ var contextKeys = []string{
 	AnswersDirectlyKey,
 }
 
+// hardTimeoutDelay is how long after the time limit of a request the hard
+// timeout answers in place of its route handler.
+const hardTimeoutDelay = 5 * time.Second
+
+// writeTimeout returns how long the server keeps the connection of a request
+// open for its response, given the time limit of the request. A response takes
+// time to send, see https://github.com/gotenberg/gotenberg/issues/396, and the
+// one of the hard timeout must not come after the connection is gone.
+func writeTimeout(timeout time.Duration) time.Duration {
+	return max(2*timeout, timeout+2*hardTimeoutDelay)
+}
+
 // hardTimeoutMiddleware manages hard timeout scenarios, i.e., when a route
 // handler fails to timeout as expected. timeout is the time limit of the
 // request, which the message to the client gives.

@@ -924,8 +924,8 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
 
-  # A page in an endless loop, and its iframe in another, close as soon as the
-  # request times out, and their filters hold until then.
+  # The filters of a page in an endless loop, and of its iframe in another, hold
+  # until both are gone.
   @chromium-ssrf
   Scenario: POST /forms/chromium/convert/html (Canary in a page stuck in an endless loop never leaves)
     Given I have a static server
@@ -939,6 +939,22 @@ Feature: /forms/chromium/convert/html
       | files | testdata/canary-stuck-html/index.html | file |
     Then the response status code should be 503
     Then the helper server should NOT have received a canary request
+
+  # Chromium does not end the processes of a page on ppc64le: Gotenberg kills it
+  # there, once the page has had its time to close.
+  @chromium-ssrf
+  @except-ppc64le
+  Scenario: POST /forms/chromium/convert/html (Page stuck in an endless loop closes at once)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_TIMEOUT           | 5s                                     |
+      | LOG_LEVEL             | debug                                  |
+      | CHROMIUM_AUTO_START   | true                                   |
+      | CHROMIUM_PROXY_SERVER | {helper}                               |
+      | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/canary-stuck-html/index.html | file |
+    Then the response status code should be 503
     Then the Gotenberg container should log the following entries:
       | the tab is slow to close, end its processes |
     Then the Gotenberg container should NOT log the following entries:
@@ -947,8 +963,7 @@ Feature: /forms/chromium/convert/html
 
   # A page that never stops sending requests cannot close. Chromium goes before
   # the filters of the page do, and serves the next conversion. The webhook event
-  # tells when the page is gone: a client waiting that long may lose its
-  # connection.
+  # tells when the page is gone.
   @chromium-ssrf
   Scenario: POST /forms/chromium/convert/html (Canary in a page that never stops sending never leaves)
     Given I have a webhook server

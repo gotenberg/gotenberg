@@ -726,7 +726,7 @@ func (a *Api) Start() error {
 		}
 	}
 
-	hardTimeout := a.timeout + (time.Duration(5) * time.Second)
+	hardTimeout := a.timeout + hardTimeoutDelay
 
 	// Authentication?
 	var securityMiddleware echo.MiddlewareFunc
@@ -883,8 +883,7 @@ func (a *Api) Start() error {
 
 			s.ReadTimeout = a.timeout
 			s.IdleTimeout = a.timeout
-			// See https://github.com/gotenberg/gotenberg/issues/396.
-			s.WriteTimeout = a.timeout + a.timeout
+			s.WriteTimeout = writeTimeout(a.timeout)
 
 			// Advertise the HTTP/2 default SETTINGS_MAX_FRAME_SIZE (16 KiB)
 			// instead of Go's 1 MiB default. Proxies such as Cloud Run's honor

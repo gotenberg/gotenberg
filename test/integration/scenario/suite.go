@@ -43,6 +43,12 @@ func RunSuite(name string) {
 		}
 	}
 
+	// A scenario tagged @except-ppc64le describes what Chromium does not do on
+	// that platform.
+	if *platform == "linux/ppc64le" {
+		*tags = excludeTag(*tags, "@except-ppc64le")
+	}
+
 	GotenbergDockerRepository = *repository
 	GotenbergVersion = *version
 	GotenbergVariant = *variant
@@ -162,4 +168,21 @@ func RunSuite(name string) {
 	}
 
 	exit(1)
+}
+
+// excludeTag returns the godog tag filter that keeps what filter does, except
+// the scenarios with the given tag. A comma separates alternatives, each with
+// its own conditions: every one of them takes the exclusion.
+func excludeTag(filter, tag string) string {
+	exclusion := "~" + tag
+	if filter == "" {
+		return exclusion
+	}
+
+	alternatives := strings.Split(filter, ",")
+	for i, alternative := range alternatives {
+		alternatives[i] = alternative + " && " + exclusion
+	}
+
+	return strings.Join(alternatives, ",")
 }
