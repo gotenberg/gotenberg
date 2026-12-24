@@ -191,16 +191,38 @@ func (s *tabSessions) kill(ctx, patience context.Context, logger *slog.Logger) b
 	// An iframe ends before the page that holds it, whose end would take its
 	// session, and its filters, away.
 	for _, session := range slices.Backward(s.open()) {
+		running := func() bool {
+			return ctx.Err() == nil && slices.Contains(s.open(), session)
+		}
 		go func() {
-			// The process that would answer is the one that ends.
-			_ = page.Crash().Do(cdp.WithExecutor(ctx, chromedp.FromContext(session).Target))
+			// Chromium answers only a refusal, such as for a navigation the
+			// page started since the last stop: the process that would answer
+			// otherwise is the one that ends.
+			for running() {
+				err := page.Crash().Do(cdp.WithExecutor(ctx, chromedp.FromContext(session).Target))
+				if err != nil && running() {
+					logger.DebugContext(ctx, fmt.Sprintf("end a process of a closing tab: %s", err))
+					s.stopLoading(ctx, logger)
+					time.Sleep(tabSettleDelay)
+				}
+			}
 		}()
-		for ctx.Err() == nil && slices.Contains(s.open(), session) {
+		for running() {
 			time.Sleep(time.Millisecond)
 		}
 	}
 
 	return true
+}
+
+// stopLoading cancels the navigations of the page and its iframes. Until a slow
+// one ends, Chromium neither passes [tabSessions.block] on to the page nor
+// accepts to end its process.
+func (s *tabSessions) stopLoading(ctx context.Context, logger *slog.Logger) {
+	err := page.StopLoading().Do(cdp.WithExecutor(ctx, chromedp.FromContext(s.page).Target))
+	if err != nil {
+		logger.DebugContext(ctx, fmt.Sprintf("stop loading a closing tab: %s", err))
+	}
 }
 
 // quiet waits for tabQuietDelay, and reports whether Chromium held no
@@ -243,6 +265,10 @@ func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) (killed bo
 	defer cancel()
 	answerCtx, answerCancel := context.WithCancel(blockCtx)
 	defer answerCancel()
+
+	if s.page.Err() == nil {
+		s.stopLoading(blockCtx, logger)
+	}
 
 	kill := make(chan bool, 1)
 	go func() {

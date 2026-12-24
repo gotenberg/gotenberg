@@ -3,10 +3,12 @@ package chromium
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,20 +90,32 @@ func TestTabSessions_block(t *testing.T) {
 	})
 }
 
-// TestChromiumBrowser_live_stuckPage converts pages in an endless loop, and
+// TestChromiumBrowser_live_stuckPage converts pages that never finish, and
 // checks that each gives its slot back when the request times out, not once
 // block has waited tabBlockTimeout for it.
 func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 	b := startLiveBrowser(t, browserArguments{})
 	logger := slog.New(slog.DiscardHandler)
 
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
+
 	for _, tc := range []struct {
 		scenario string
-		script   string
+		page     string
 	}{
-		{scenario: "loop", script: `while(true){}`},
-		{scenario: "a loop after each loop", script: `setInterval(()=>{while(true){}},0)`},
-		{scenario: "a loop as the page closes", script: `addEventListener("pagehide",()=>{while(true){}});while(true){}`},
+		{scenario: "loop", page: `<script>while(true){}</script>`},
+		{scenario: "a loop after each loop", page: `<script>setInterval(()=>{while(true){}},0)</script>`},
+		{scenario: "a loop as the page closes", page: `<script>addEventListener("pagehide",()=>{while(true){}});while(true){}</script>`},
+		{scenario: "a server that never answers", page: ""},
+		{scenario: "a redirect to a server that never answers", page: `<script>location.href="{server}"</script>`},
+		{scenario: "a loop after such a redirect", page: `<script>location.href="{server}";setTimeout(()=>{while(true){}},200)</script>`},
+		{scenario: "an iframe that never loads", page: `<iframe src="{server}"></iframe>`},
+		{scenario: "a loop next to such an iframe", page: `<iframe src="{server}"></iframe><script>setTimeout(()=>{while(true){}},200)</script>`},
+		{scenario: "an image that never loads", page: `<img src="{server}">`},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -109,9 +123,13 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 				t.Fatalf("resolve temporary directory: %v", err)
 			}
 			path := filepath.Join(root, "index.html")
-			err = os.WriteFile(path, fmt.Appendf(nil, "<script>%s</script>", tc.script), 0o600)
+			err = os.WriteFile(path, []byte(strings.ReplaceAll(tc.page, "{server}", server.URL)), 0o600)
 			if err != nil {
 				t.Fatalf("write page: %v", err)
+			}
+			url := "file://" + path
+			if tc.page == "" {
+				url = server.URL
 			}
 
 			options := DefaultOptions()
@@ -121,10 +139,10 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 			defer cancel()
 			deadline, _ := ctx.Deadline()
 
-			err = b.do(ctx, logger, "file://"+path, options, newNetworkAggregate(), chromedp.Tasks{
+			err = b.do(ctx, logger, url, options, newNetworkAggregate(), chromedp.Tasks{
 				network.Enable(),
 				fetch.Enable(),
-				chromedp.Navigate("file://" + path),
+				chromedp.Navigate(url),
 				chromedp.WaitVisible("#never"),
 			})
 			late := time.Since(deadline)
@@ -136,6 +154,25 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 				t.Errorf("expected the tab to close within %s of the deadline, took %s", tabBlockTimeout, late)
 			}
 		})
+	}
+}
+
+// TestChromiumBrowser_live_deadlineWhileOpening checks that a request that
+// times out while its tab opens reports the timeout, whatever step it reached.
+func TestChromiumBrowser_live_deadlineWhileOpening(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+	logger := slog.New(slog.DiscardHandler)
+
+	for timeout := time.Duration(0); timeout < 30*time.Millisecond; timeout += 100 * time.Microsecond {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		err := b.do(ctx, logger, "about:blank", DefaultOptions(), newNetworkAggregate(), chromedp.Tasks{
+			chromedp.WaitVisible("#never"),
+		})
+		cancel()
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected the deadline of %s to end the conversion, got: %v", timeout, err)
+		}
 	}
 }
 

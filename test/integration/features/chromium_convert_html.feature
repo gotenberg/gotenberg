@@ -915,6 +915,7 @@ Feature: /forms/chromium/convert/html
     Given I have a Gotenberg container with the following environment variable(s):
       | API_TIMEOUT           | 5s                                     |
       | LOG_LEVEL             | debug                                  |
+      | CHROMIUM_AUTO_START   | true                                   |
       | CHROMIUM_PROXY_SERVER | {helper}                               |
       | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
@@ -935,7 +936,8 @@ Feature: /forms/chromium/convert/html
   Scenario: POST /forms/chromium/convert/html (Canary in a page that never stops sending never leaves)
     Given I have a webhook server
     Given I have a Gotenberg container with the following environment variable(s):
-      | API_TIMEOUT           | 5s                                     |
+      | API_TIMEOUT           | 15s                                    |
+      | CHROMIUM_AUTO_START   | true                                   |
       | CHROMIUM_PROXY_SERVER | {helper}                               |
       | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):

@@ -904,7 +904,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	if !b.arguments.sharedBrowserContext {
 		browserContextID, targetID, err := b.newIsolatedTarget(openCtx, logger)
 		if err != nil {
-			return fmt.Errorf("create isolated browser context: %w", err)
+			return fmt.Errorf("create isolated browser context: %w", requestError(ctx, err))
 		}
 		// Deferred before closeTab, so it runs after the tab is closed.
 		defer b.disposeBrowserContext(logger, browserContextID)
@@ -1074,11 +1074,20 @@ func killChromium(ctx context.Context, logger *slog.Logger, pid int) {
 // and a client that went away to a 499. A wait that ran out of time already
 // says so, and names its form field.
 func requestError(ctx context.Context, runErr error) error {
-	if runErr == nil || ctx.Err() == nil || errors.Is(runErr, ErrWaitTimeout) {
+	if runErr == nil || errors.Is(runErr, ErrWaitTimeout) {
 		return runErr
 	}
 
-	return fmt.Errorf("%w: %w", ctx.Err(), runErr)
+	ctxErr := ctx.Err()
+	if deadline, ok := ctx.Deadline(); ctxErr == nil && ok && !time.Now().Before(deadline) {
+		// The tab has the same deadline, on a timer that may fire first.
+		ctxErr = context.DeadlineExceeded
+	}
+	if ctxErr == nil {
+		return runErr
+	}
+
+	return fmt.Errorf("%w: %w", ctxErr, runErr)
 }
 
 // listen registers the event listeners of one conversion. Those that filter
