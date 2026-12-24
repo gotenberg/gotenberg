@@ -2265,6 +2265,25 @@ func TestFormData_RejectUnknown(t *testing.T) {
 			want:       "form file field 'watermark' is unknown to this route; upload it under files",
 		},
 		{
+			scenario:   "a field read, sent as a file",
+			fileFields: []string{"files", "foo", "zed"},
+			read:       func(form *FormData) { form.String("foo", new(string)) },
+			want:       "form field 'foo' arrived as a file; send it as text, without a filename",
+		},
+		{
+			scenario:   "a field read, sent as text and as a file",
+			values:     map[string][]string{"image": {"logo.png"}},
+			fileFields: []string{"image"},
+			read:       func(form *FormData) { form.String("image", new(string)) },
+		},
+		{
+			scenario:   "downloadFrom sent as a file",
+			fileFields: []string{"downloadFrom"},
+			read:       func(*FormData) {},
+			hint:       hint,
+			want:       "form field 'downloadFrom' arrived as a file; send it as text, without a filename",
+		},
+		{
 			scenario:   "no hint",
 			values:     map[string][]string{"merge": {"true"}},
 			fileFields: []string{"watermark"},

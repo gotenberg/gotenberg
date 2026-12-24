@@ -33,6 +33,13 @@ func pipeRoute(processor *Processor) api.Route {
 			}
 
 			if len(stages) == 0 {
+				// A misspelled field, or one sent as a file, explains the
+				// missing stages better.
+				err = form.RejectUnknown(FormFieldHintOf(form)).Validate()
+				if err != nil {
+					return err
+				}
+
 				return api.NewSentinelHttpError(
 					http.StatusBadRequest,
 					"Invalid form data: form field 'stages' is required, for example [{\"op\":\"merge\"}]",

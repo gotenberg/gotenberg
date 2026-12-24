@@ -84,8 +84,8 @@ func (f *formFields) wasRead(key string) bool {
 // tells a file field, the multipart field files arrived under, from a value
 // field. Routes
 // read files by filename, whatever field they arrive under, so a file field
-// is rejected only when hint returns a fix for it. A nil hint gives none, and
-// rejects no file field.
+// is rejected only when hint returns a fix for it, or when the route reads a
+// value from it and the client sent a file alone. A nil hint gives no fix.
 //
 //	err := form.
 //	  MandatoryString("url", &url).
@@ -119,6 +119,13 @@ func (form *FormData) RejectUnknown(hint func(field, value string, file bool) st
 	}
 
 	for _, field := range slices.Sorted(maps.Keys(form.fileFields)) {
+		// The route read the field, found no value and went on without it: a
+		// stage that encrypts the result would be dropped with a 200.
+		if len(form.values[field]) == 0 && (field == DownloadFromFormField || form.fields.wasRead(field)) {
+			form.append(fmt.Errorf("form field '%s' arrived as a file; send it as text, without a filename", field))
+			continue
+		}
+
 		h := fix(field, "", true)
 		if h == "" {
 			continue

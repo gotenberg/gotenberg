@@ -589,6 +589,13 @@ func TestUnknownFields(t *testing.T) {
 			wantBody: "Invalid form data: form field 'watermarkSource' is unknown to this route; Gotenberg 9 moved it to a stage: add a stamp-text, stamp-image or stamp-pdf stage to 'stages'",
 		},
 		{
+			name:       "stages sent as a file on the pipe route",
+			route:      pipeRoute(testProcessor()),
+			fileFields: []string{"stages"},
+			fixtures:   []string{"page_1.pdf"},
+			wantBody:   "Invalid form data: form field 'stages' arrived as a file; send it as text, without a filename",
+		},
+		{
 			name:     "read route",
 			route:    infoRoute(testProcessor()),
 			values:   map[string][]string{"pages": {"1"}},

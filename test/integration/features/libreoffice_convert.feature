@@ -424,6 +424,17 @@ Feature: /forms/libreoffice/convert
 
   # A field the route does not read answers 400, and a Gotenberg 8 one says what
   # replaced it, a file field included.
+  Scenario: POST /forms/libreoffice/convert (Stages Sent As A File)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/page_1.docx | file |
+      | stages | testdata/page_1.docx | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'stages' arrived as a file; send it as text, without a filename
+      """
+
   Scenario: POST /forms/libreoffice/convert (Unknown Form Fields)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

@@ -1299,6 +1299,18 @@ Feature: /forms/chromium/convert/html
       form field 'pdfa' is unknown to this route; Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":"PDF/A-3b"} to 'stages'
       """
 
+  # Ignoring the field would drop the encryption and still answer 200.
+  Scenario: POST /forms/chromium/convert/html (Stages Sent As A File)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files  | testdata/page-1-html/index.html | file |
+      | stages | testdata/page-1-html/index.html | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'stages' arrived as a file; send it as text, without a filename
+      """
+
   # Chromium answers a generic error for these, so Gotenberg names the field.
   Scenario: POST /forms/chromium/convert/html (Out Of Range Values)
     Given I have a default Gotenberg container
