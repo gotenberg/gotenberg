@@ -16,6 +16,7 @@ type conversionFailures struct {
 
 	crashed                       error
 	webSocketDenied               error
+	mainPageDenied                error
 	headerRefused                 error
 	invalidHttpStatusCode         error
 	invalidResourceHttpStatusCode error
@@ -39,6 +40,16 @@ func (f *conversionFailures) denyWebSocket(err error) {
 	defer f.mu.Unlock()
 	if f.webSocketDenied == nil {
 		f.webSocketDenied = fmt.Errorf("WebSocket handshake: %w", err)
+	}
+}
+
+// denyMainPage records the first address the policy refuses to the main page,
+// where a redirect or a script leads it.
+func (f *conversionFailures) denyMainPage(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mainPageDenied == nil {
+		f.mainPageDenied = fmt.Errorf("main page: %w", err)
 	}
 }
 
@@ -103,8 +114,8 @@ func (f *conversionFailures) addConsoleMessage(message string) {
 // fails to load fails the conversion.
 //
 // The order matters. A crashed renderer is the root cause of every other
-// failure, and a refused WebSocket or header cancels the conversion, so they
-// come before the cancellation they cause. Event-driven main page failures come
+// failure, and a refused WebSocket, main page or header cancels the
+// conversion, so they come before the cancellation they cause. Event-driven main page failures come
 // before the run error, since canceling the run on them turns it into a less
 // informative context error. See
 // https://github.com/gotenberg/gotenberg/issues/1492 and
@@ -119,6 +130,10 @@ func (f *conversionFailures) err(runErr error, browserGone, failOnResourceLoadin
 
 	if f.webSocketDenied != nil {
 		return fmt.Errorf("handle tasks: %w", f.webSocketDenied)
+	}
+
+	if f.mainPageDenied != nil {
+		return fmt.Errorf("handle tasks: %w", f.mainPageDenied)
 	}
 
 	if f.headerRefused != nil {

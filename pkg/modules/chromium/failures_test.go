@@ -17,6 +17,7 @@ func TestConversionFailures_err(t *testing.T) {
 		f := new(conversionFailures)
 		f.crash()
 		f.denyWebSocket(errWebSocketDenied)
+		f.denyMainPage(errMainPageDenied)
 		f.failMainPageStatus(errors.New("500: Internal Server Error"))
 		f.failResourceStatus(errors.New("https://cdn/a.css - 404: Not Found"))
 		f.failMainPageLoading(errors.New("net::ERR_CONNECTION_REFUSED"))
@@ -44,14 +45,20 @@ func TestConversionFailures_err(t *testing.T) {
 			expect: errWebSocketDenied,
 		},
 		{
-			scenario: "then the browser going away during a failed run",
+			scenario: "then a refused main page",
 			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied = nil, nil; return f },
+			runErr:   runErr, browserGone: true, failOnRes: true,
+			expect: errMainPageDenied,
+		},
+		{
+			scenario: "then the browser going away during a failed run",
+			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil; return f },
 			runErr:   runErr, browserGone: true, failOnRes: true,
 			expect: ErrChromiumCrashed,
 		},
 		{
 			scenario: "then the main page status",
-			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied = nil, nil; return f },
+			failures: func() *conversionFailures { f := all(); f.crashed, f.webSocketDenied, f.mainPageDenied = nil, nil, nil; return f },
 			runErr:   runErr, failOnRes: true,
 			expect: ErrInvalidHttpStatusCode,
 		},
@@ -59,7 +66,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then a resource status",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode = nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode = nil, nil, nil, nil
 				return f
 			},
 			runErr: runErr, failOnRes: true,
@@ -69,7 +76,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then the main page loading",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode = nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode = nil, nil, nil, nil, nil
 				return f
 			},
 			runErr: runErr, failOnRes: true,
@@ -79,7 +86,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then the run error",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil, nil
 				return f
 			},
 			runErr: runErr, failOnRes: true,
@@ -89,7 +96,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then console exceptions",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil, nil
 				return f
 			},
 			failOnRes: true,
@@ -99,7 +106,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then console messages",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions = nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions = nil, nil, nil, nil, nil, nil, nil
 				return f
 			},
 			failOnRes: true,
@@ -109,7 +116,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then resource loading, when it fails the conversion",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions, f.consoleMessages = nil, nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions, f.consoleMessages = nil, nil, nil, nil, nil, nil, nil, nil
 				return f
 			},
 			failOnRes: true,
@@ -145,7 +152,10 @@ func TestConversionFailures_err(t *testing.T) {
 }
 
 // errWebSocketDenied stands for the refusal a WebSocket listener records.
-var errWebSocketDenied = errors.New("ws://internal is denied")
+var (
+	errWebSocketDenied = errors.New("ws://internal is denied")
+	errMainPageDenied  = errors.New("http://internal is denied")
+)
 
 func TestConversionFailures_ConsoleMessagesCap(t *testing.T) {
 	f := new(conversionFailures)

@@ -185,8 +185,8 @@ type eventRequestPausedOptions struct {
 	scopeBudget *scopeMatchBudget
 	// sessions counts the paused requests that wait for their answer.
 	sessions *tabSessions
-	// failures records an extra HTTP header Chromium refuses, and cancel stops
-	// the conversion then.
+	// failures records an extra HTTP header Chromium refuses, and an address
+	// the policy refuses to the main page. cancel stops the conversion then.
 	failures *conversionFailures
 	cancel   context.CancelFunc
 }
@@ -231,24 +231,28 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 					return
 				}
 
+				// The route checks the main URL before it navigates: a main page
+				// refused here is where a redirect or a script leads.
+				mainPage := e.ResourceType == network.ResourceTypeDocument && options.sessions.isMainFrame(e.FrameID)
+
 				var err error
 				if !isLocalPage(e.Request.URL, options.localPage) {
 					err = options.outbound.Filter(ctx, e.Request.URL, deadline)
 				}
 				if err != nil {
-					// The page renders without the request: only the logs
-					// tell. The main URL never gets here refused, as the
-					// route answers 403 for it before navigating.
+					// The page renders without the request, and only the logs
+					// tell, unless the page itself is what the policy refuses.
 					gotenberg.LogOutboundRefusal(options.logContext(ctx), logger, "outbound request blocked by the Chromium filters", e.Request.URL, err)
 					allow = false
 				}
 
 				reason := network.ErrorReasonAccessDenied
-				if errors.Is(err, gotenberg.ErrUnresolvableHost) && e.ResourceType != network.ResourceTypeDocument {
+				if errors.Is(err, gotenberg.ErrUnresolvableHost) && (mainPage || e.ResourceType != network.ResourceTypeDocument) {
 					// Without the pinning proxy, Chromium would have reported
-					// the failed lookup itself, and failOnResourceLoadingFailed
-					// would catch it. A Document keeps AccessDenied for the
-					// reason below.
+					// the failed lookup itself: the main page would fail to
+					// load, and failOnResourceLoadingFailed would catch a
+					// resource. An iframe keeps AccessDenied for the reason
+					// below.
 					reason = network.ErrorReasonNameNotResolved
 				}
 
@@ -266,6 +270,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 						slog.String("url", gotenberg.RedactURL(e.Request.URL)),
 						slog.String("rule", "file-prefix"),
 					)
+					err = fmt.Errorf("file outside of the request's: %w", gotenberg.ErrFiltered)
 					allow = false
 				}
 
@@ -282,10 +287,20 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 					// would attribute the iframe failure to the main page.
 					// Filter-block observability is provided by the warn log
 					// above instead.
+					denied := mainPage && reason == network.ErrorReasonAccessDenied
+					if denied {
+						// Chromium would draw its own error page, which is not
+						// the client's.
+						options.failures.denyMainPage(err)
+					}
+
 					req := fetch.FailRequest(e.RequestID, reason)
 					err = req.Do(executorCtx)
 					if err != nil {
 						logger.ErrorContext(ctx, fmt.Sprintf("fail request: %s", err))
+					}
+					if denied {
+						options.cancel()
 					}
 					return
 				}
@@ -689,7 +704,8 @@ func (m *mainPageRequests) settled(id network.RequestID) bool {
 var mainPageErrorsToSkip = []string{
 	// The page went elsewhere before it loaded.
 	"net::ERR_ABORTED",
-	// The outbound policy refused where the page leads: the logs tell.
+	// The outbound policy refused where the page leads, which
+	// [listenForEventRequestPaused] reports.
 	"net::ERR_ACCESS_DENIED",
 	// An error status without a body, which failOnHttpStatusCodes governs.
 	"net::ERR_HTTP_RESPONSE_CODE_FAILURE",

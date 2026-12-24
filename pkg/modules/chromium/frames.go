@@ -115,6 +115,15 @@ type tabSessions struct {
 	crashed map[context.Context]bool
 }
 
+// isMainFrame reports whether frame is the main frame of the tab, which bears
+// the ID of the tab's target. The frame of an iframe never does, even in a
+// session of its own.
+func (s *tabSessions) isMainFrame(frame cdp.FrameID) bool {
+	targetID := tabTargetID(s.page)
+
+	return targetID != "" && frame == cdp.FrameID(targetID)
+}
+
 // listenForCrash records the end of the process behind the session of ctx.
 func (s *tabSessions) listenForCrash(ctx context.Context) {
 	chromedp.ListenTarget(ctx, func(ev any) {

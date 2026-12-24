@@ -893,6 +893,23 @@ Feature: /forms/chromium/convert/html
       | inline     |
       | cross-site |
 
+  # A script leads the page to a refused address: Chromium would print its own
+  # error page.
+  @chromium-ssrf
+  Scenario: POST /forms/chromium/convert/html (Page that leaves for a refused address)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper}                               |
+      | CHROMIUM_DENY_LIST    | ^http://192\\.0\\.2\\.\\d:8080/canary/ |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/canary-navigate-html/index.html | file |
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
+    Then the helper server should NOT have received a canary request
+
   # An iframe with a process of its own, a popup, and what a page requests as it
   # closes are out of reach of the filters of the page alone.
   @chromium-ssrf

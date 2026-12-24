@@ -458,8 +458,7 @@ Feature: /forms/chromium/convert/url
   # A classic SSRF vector: an allow-listed URL that redirects to an internal
   # address. The redirected request must not inherit the initial URL's
   # allow-list pass. listenForEventRequestPaused re-validates it; it does not
-  # match the allow-list, so it is blocked (Chromium reports ERR_ACCESS_DENIED
-  # and the conversion renders the resulting error page).
+  # match the allow-list, so it is blocked, as the initial URL would be.
   @chromium-ssrf
   Scenario: POST /forms/chromium/convert/url (Redirect to a non-allow-listed address is re-filtered)
     Given I have a Gotenberg container with the following environment variable(s):
@@ -467,7 +466,11 @@ Feature: /forms/chromium/convert/url
     Given I have a static server
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
       | url | {helper}/redirect-to-private | field |
-    Then the response status code should be 200
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
     Then the Gotenberg container should log the following entries:
       | "url":"http://127.0.0.1:9999/redirected","rule":"allow-list" |
 
@@ -558,7 +561,11 @@ Feature: /forms/chromium/convert/url
       | CHROMIUM_DENY_LIST | ^{helper}/canary/ |
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
       | url | {helper}/canary-redirect/main | field |
-    Then the response status code should be 200
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
     Then the helper server should NOT have received a canary request
 
   # The helper server resolves to a non-public address: the main URL must be
@@ -621,7 +628,11 @@ Feature: /forms/chromium/convert/url
     Given I have a static server
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
       | url | {helper}/redirect-to-private | field |
-    Then the response status code should be 200
+    Then the response status code should be 403
+    Then the response body should match string:
+      """
+      Forbidden
+      """
     Then the Gotenberg container should log the following entries:
       | "url":"http://127.0.0.1:9999/redirected","rule":"outbound-deny","value":"private" |
 
