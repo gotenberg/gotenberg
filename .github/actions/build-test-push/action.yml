@@ -59,6 +59,18 @@ outputs:
 runs:
   using: composite
   steps:
+    # GitHub's ARM machines are not all alike: some lack the 32-bit
+    # instructions. QEMU would then emulate them, and Chromium times out.
+    - name: Check 32-bit support
+      if: inputs.platform == 'linux/arm/v7'
+      shell: bash
+      run: |
+        lscpu | grep 'CPU op-mode'
+        if ! lscpu | grep 'CPU op-mode' | grep -q '32-bit'; then
+          echo "::error::This runner can't run 32-bit ARM programs. Re-run the job to get another machine."
+          exit 1
+        fi
+
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v3
 
