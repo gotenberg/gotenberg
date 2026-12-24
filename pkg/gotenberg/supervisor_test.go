@@ -1016,6 +1016,48 @@ func TestProcessSupervisor_Run_RestartsAfterFailure(t *testing.T) {
 	}
 }
 
+// TestProcessSupervisor_Run_ShutdownDuringTask checks that a task the shutdown
+// interrupts does not bring the process back.
+func TestProcessSupervisor_Run_ShutdownDuringTask(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	var running atomic.Bool
+	var startCalls atomic.Int64
+	process := &ProcessMock{
+		StartMock: func(_ context.Context, logger *slog.Logger) error {
+			startCalls.Add(1)
+			running.Store(true)
+			return nil
+		},
+		StopMock: func(logger *slog.Logger) error {
+			running.Store(false)
+			return nil
+		},
+		HealthyMock: func(logger *slog.Logger) bool { return running.Load() },
+	}
+	ps := newTestSupervisor(t, logger, process, 0, 0, 1, 0)
+
+	err := ps.Run(context.Background(), logger, func() error {
+		err := ps.Shutdown()
+		if err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+		return errors.New("interrupted")
+	})
+	if err == nil {
+		t.Fatal("expected the task's error")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(ps.semaphore) != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if len(ps.semaphore) != 0 || startCalls.Load() != 1 {
+		t.Errorf("got %d slots held and %d starts, want 0 and 1", len(ps.semaphore), startCalls.Load())
+	}
+}
+
 func TestProcessSupervisor_ReqQueueSize(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	process := &ProcessMock{

@@ -334,3 +334,14 @@ func TestIsInvalidPrinterSettingsError(t *testing.T) {
 		})
 	}
 }
+
+// TestChromiumBrowser_Healthy_stopped checks a browser that Stop clears
+// between the two checks of Healthy.
+func TestChromiumBrowser_Healthy_stopped(t *testing.T) {
+	b := newChromiumBrowser(browserArguments{}).(*chromiumBrowser)
+	b.isStarted.Store(true)
+
+	if b.Healthy(slog.New(slog.DiscardHandler)) {
+		t.Error("a stopped browser is healthy")
+	}
+}

@@ -735,6 +735,11 @@ func (b *chromiumBrowser) Healthy(logger *slog.Logger) bool {
 	b.ctxMu.RLock()
 	defer b.ctxMu.RUnlock()
 
+	if b.ctx == nil {
+		// Stopped since the check above.
+		return false
+	}
+
 	// Create a timeout based on the existing browser context (b.ctx).
 	// IMPORTANT: We do NOT call chromedp.NewContext here.
 	// We want to execute this against the main browser connection,

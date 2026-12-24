@@ -148,6 +148,9 @@ type processSupervisor struct {
 	process     Process
 	maxReqLimit int64
 	firstStart  atomic.Bool
+	// shutdown is set for good once Shutdown is called: a check that then
+	// finds the process gone must not start it again.
+	shutdown atomic.Bool
 	// firstStartMu serializes lazy-launch attempts so concurrent callers do
 	// not all spawn Launch() simultaneously. Using a mutex (instead of
 	// sync.Once) lets a failed launch be retried by the next caller, since a
@@ -233,6 +236,13 @@ func (s *processSupervisor) Launch(ctx context.Context) error {
 }
 
 func (s *processSupervisor) Shutdown() error {
+	s.shutdown.Store(true)
+
+	return s.stop()
+}
+
+// stop stops the process, which a restart then launches again.
+func (s *processSupervisor) stop() error {
 	s.logger.DebugContext(context.Background(), "shutdown process")
 
 	s.stopIdleTicker()
@@ -250,7 +260,7 @@ func (s *processSupervisor) Shutdown() error {
 func (s *processSupervisor) restart(ctx context.Context) error {
 	s.logger.DebugContext(context.Background(), "restart process")
 
-	err := s.Shutdown()
+	err := s.stop()
 	if err != nil {
 		// Not necessarily critical — chances are the process is already stopped,
 		// but worth flagging in case it indicates a real issue.
@@ -664,7 +674,7 @@ func (s *processSupervisor) doRestart(ctx context.Context, reason string, genera
 // check, and returns true; the caller must not release the slot. A healthy
 // process is left alone. See https://github.com/gotenberg/gotenberg/issues/1726.
 func (s *processSupervisor) maybeRestartAfterFailure(logger *slog.Logger) bool {
-	if s.isRestarting.Load() {
+	if s.isRestarting.Load() || s.shutdown.Load() {
 		return false
 	}
 
@@ -686,7 +696,7 @@ func (s *processSupervisor) maybeRestartAfterFailure(logger *slog.Logger) bool {
 		}
 		defer s.restartMutex.Unlock()
 
-		if s.restartsCounter.Load() != generation {
+		if s.restartsCounter.Load() != generation || s.shutdown.Load() {
 			return
 		}
 
