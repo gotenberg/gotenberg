@@ -71,16 +71,16 @@ type eventWebSocketCreatedOptions struct {
 // bypass is removed (see the "<-loopback>" flag in browser.go). When the
 // operator configures a custom proxy, the pinning proxy is not started and
 // the WebSocket follows the operator's egress path. A handshake cannot be
-// aborted through the CDP Network domain, so the listener fails the
-// conversion instead: nothing the page read through the WebSocket reaches
-// the client. A Web Worker is a separate target this listener does
-// not observe: only the operator's proxy can refuse its WebSockets.
+// aborted through the CDP Network domain, so the listener cuts the network of
+// the page, which stops most handshakes before they leave, and fails the
+// conversion: nothing the page read through the WebSocket reaches the client.
+// A Web Worker is a separate target this listener does not observe: only the
+// operator's proxy can refuse its WebSockets.
 //
 // The pinning proxy only sees the host and port of the tunnel, so a deny-list
 // rule that names a path, such as "^wss://host/ws", cannot sever it. When the
 // deny-list refuses the full URL but the proxy would admit the tunnel, the
-// listener fails the conversion instead, so that nothing the page read
-// through the WebSocket reaches the client.
+// listener does the same.
 func listenForEventWebSocketCreated(ctx context.Context, logger *slog.Logger, options eventWebSocketCreatedOptions) {
 	chromedp.ListenTarget(ctx, func(ev any) {
 		e, ok := ev.(*network.EventWebSocketCreated)
@@ -106,6 +106,7 @@ func listenForEventWebSocketCreated(ctx context.Context, logger *slog.Logger, op
 
 			if options.decideTunnel == nil {
 				// No pinning proxy can sever the handshake.
+				cutNetwork(ctx, logger)
 				options.failures.denyWebSocket(err)
 				options.cancel()
 				return
@@ -129,10 +130,21 @@ func listenForEventWebSocketCreated(ctx context.Context, logger *slog.Logger, op
 				return
 			}
 
+			cutNetwork(ctx, logger)
 			options.failures.denyWebSocket(deniedErr)
 			options.cancel()
 		}()
 	})
+}
+
+// cutNetwork takes the page or the iframe of ctx offline, the connections it is
+// opening included. Closing its tab takes longer, and a WebSocket handshake
+// would leave meanwhile.
+func cutNetwork(ctx context.Context, logger *slog.Logger) {
+	err := network.EmulateNetworkConditions(true, 0, -1, -1).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target))
+	if err != nil {
+		logger.DebugContext(ctx, fmt.Sprintf("cut the network of a page: %s", err))
+	}
 }
 
 // webSocketHostPort returns the host and port Chromium sends in the CONNECT

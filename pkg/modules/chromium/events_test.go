@@ -1,15 +1,25 @@
 package chromium
 
 import (
+	"bufio"
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
+	"github.com/chromedp/chromedp"
+	"github.com/dlclark/regexp2/v2"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 func TestNormalizeDomain(t *testing.T) {
@@ -245,6 +255,95 @@ func TestWebSocketHostPort(t *testing.T) {
 			got, ok := webSocketHostPort(tc.url)
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("webSocketHostPort(%q) = %q, %t; want %q, %t", tc.url, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestListenForEventWebSocketCreated_live_cutsHandshake checks that the
+// handshake of a refused WebSocket does not leave, even while the tab stays
+// open. The refused one comes first: the first connection of a browser takes
+// about 100 ms, far more than the cut, which cannot recall a handshake whose
+// tunnel is opening.
+func TestListenForEventWebSocketCreated_live_cutsHandshake(t *testing.T) {
+	const host = "192.0.2.1:80"
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	// The proxy opens no tunnel: a request for one to host is enough.
+	tunnels := make(chan struct{}, 1)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+
+				request, err := http.ReadRequest(bufio.NewReader(conn))
+				if err != nil {
+					return
+				}
+				if request.Method == http.MethodConnect && request.Host == host {
+					tunnels <- struct{}{}
+				}
+				_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			}()
+		}
+	}()
+
+	b := startLiveBrowser(t, browserArguments{proxyServer: "http://" + listener.Addr().String()})
+	logger := slog.New(slog.DiscardHandler)
+
+	for _, tc := range []struct {
+		scenario string
+		denyList []*regexp2.Regexp
+		expect   bool
+	}{
+		{scenario: "refused", denyList: []*regexp2.Regexp{regexp2.MustCompile(`^ws://192\.0\.2\.1/`, regexp2.None)}},
+		{scenario: "allowed", expect: true},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			timeoutCtx, timeoutCancel := context.WithTimeout(b.ctx, 10*time.Second)
+			defer timeoutCancel()
+			ctx, cancel := chromedp.NewContext(timeoutCtx)
+			defer cancel()
+
+			failed := make(chan string, 1)
+			chromedp.ListenTarget(ctx, func(ev any) {
+				if e, ok := ev.(*network.EventWebSocketFrameError); ok {
+					failed <- e.ErrorMessage
+				}
+			})
+			listenForEventWebSocketCreated(ctx, logger, eventWebSocketCreatedOptions{
+				outbound: &gotenberg.OutboundPolicy{DenyList: tc.denyList},
+				failures: new(conversionFailures),
+				cancel:   func() {},
+			})
+			err := chromedp.Run(ctx, network.Enable(), chromedp.Evaluate(`new WebSocket("ws://192.0.2.1/"); 1`, nil))
+			if err != nil {
+				t.Fatalf("open the WebSocket: %v", err)
+			}
+
+			select {
+			case message := <-failed:
+				select {
+				case <-tunnels:
+					if !tc.expect {
+						t.Errorf("expected no tunnel for the handshake, it failed with: %s", message)
+					}
+				default:
+					if tc.expect {
+						t.Errorf("expected a tunnel for the handshake, it failed with: %s", message)
+					}
+				}
+			case <-ctx.Done():
+				t.Error("expected the WebSocket to fail before the deadline")
 			}
 		})
 	}
