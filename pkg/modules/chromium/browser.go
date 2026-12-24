@@ -1111,6 +1111,8 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		extraHttpHeaders:    options.ExtraHttpHeaders,
 		scopeBudget:         newScopeMatchBudget(scopeMatchBudgetPerConversion),
 		sessions:            sessions,
+		failures:            failures,
+		cancel:              taskCancel,
 	}
 
 	// WebSocket handshakes never surface as fetch.EventRequestPaused, so

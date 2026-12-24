@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/chromedp/cdproto"
 )
 
 func TestConversionFailures_err(t *testing.T) {
@@ -157,5 +159,16 @@ func TestConversionFailures_ConsoleMessagesCap(t *testing.T) {
 	err := f.err(nil, false, false)
 	if !errors.Is(err, ErrConsoleMessages) || !strings.Contains(err.Error(), "(3 more console message(s) omitted)") {
 		t.Fatalf("expected the messages past the cap to be counted, got %v", err)
+	}
+}
+
+// TestRunErrorScreenshotFailed pins the two answers of Chromium to a
+// screenshot too large to capture.
+func TestRunErrorScreenshotFailed(t *testing.T) {
+	for _, message := range []string{"Page is too large.", "Unable to capture screenshot"} {
+		err := runError(fmt.Errorf("capture screenshot: %w", &cdproto.Error{Code: -32000, Message: message}))
+		if !errors.Is(err, ErrScreenshotFailed) {
+			t.Errorf("%q: got %v, want %v", message, err, ErrScreenshotFailed)
+		}
 	}
 }

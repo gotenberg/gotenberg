@@ -16,6 +16,7 @@ type conversionFailures struct {
 
 	crashed                       error
 	webSocketDenied               error
+	headerRefused                 error
 	invalidHttpStatusCode         error
 	invalidResourceHttpStatusCode error
 	loadingFailed                 error
@@ -38,6 +39,15 @@ func (f *conversionFailures) denyWebSocket(err error) {
 	defer f.mu.Unlock()
 	if f.webSocketDenied == nil {
 		f.webSocketDenied = fmt.Errorf("WebSocket handshake: %w", err)
+	}
+}
+
+// refuseHeader records the first extra HTTP header Chromium refuses.
+func (f *conversionFailures) refuseHeader(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.headerRefused == nil {
+		f.headerRefused = err
 	}
 }
 
@@ -93,8 +103,8 @@ func (f *conversionFailures) addConsoleMessage(message string) {
 // fails to load fails the conversion.
 //
 // The order matters. A crashed renderer is the root cause of every other
-// failure, and a refused WebSocket cancels the conversion, so both come
-// before the cancellation they cause. Event-driven main page failures come
+// failure, and a refused WebSocket or header cancels the conversion, so they
+// come before the cancellation they cause. Event-driven main page failures come
 // before the run error, since canceling the run on them turns it into a less
 // informative context error. See
 // https://github.com/gotenberg/gotenberg/issues/1492 and
@@ -109,6 +119,10 @@ func (f *conversionFailures) err(runErr error, browserGone, failOnResourceLoadin
 
 	if f.webSocketDenied != nil {
 		return fmt.Errorf("handle tasks: %w", f.webSocketDenied)
+	}
+
+	if f.headerRefused != nil {
+		return fmt.Errorf("handle tasks: %w", f.headerRefused)
 	}
 
 	// The browser context is only ever canceled when the browser process dies
@@ -170,6 +184,8 @@ func runError(runErr error) error {
 	switch {
 	case strings.Contains(errMessage, "Printing failed (-32000)"):
 		return ErrPrintingFailed
+	case strings.Contains(errMessage, "Page is too large. (-32000)"), strings.Contains(errMessage, "Unable to capture screenshot (-32000)"):
+		return ErrScreenshotFailed
 	case isInvalidPrinterSettingsError(errMessage):
 		return ErrInvalidPrinterSettings
 	case strings.Contains(errMessage, "Page range syntax error"):

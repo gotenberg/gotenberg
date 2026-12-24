@@ -275,3 +275,41 @@ func TestHandleChromiumErrorAnswersARefusedCookieWith400(t *testing.T) {
 		t.Errorf("expected error type %q, got %q", gotenberg.ErrorTypeInvalidInput, got)
 	}
 }
+
+// TestRefusedHeader pins the answers of Chromium that blame an extra HTTP
+// header, and that the client's message names it.
+func TestRefusedHeader(t *testing.T) {
+	headers := []ExtraHttpHeader{{Name: "X-Ok", Value: "v"}, {Name: "Host", Value: "v"}, {Name: "a b", Value: "v"}}
+
+	for _, tc := range []struct {
+		scenario string
+		err      error
+		want     string
+	}{
+		{scenario: "no error"},
+		{scenario: "a name Chromium sets itself", err: &cdproto.Error{Code: cdpInvalidParams, Message: "Unsafe header: Host"}, want: "Host"},
+		{scenario: "a malformed name", err: fmt.Errorf("wrapped: %w", &cdproto.Error{Code: cdpInvalidParams, Message: "Invalid header: a b"}), want: "a b"},
+		{scenario: "a header of the page's own", err: &cdproto.Error{Code: cdpInvalidParams, Message: "Unsafe header: Upgrade"}},
+		{scenario: "a request already gone", err: &cdproto.Error{Code: cdpInvalidParams, Message: "Invalid InterceptionId."}},
+		{scenario: "another failure", err: context.Canceled},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			refused := refusedHeader(tc.err, headers)
+			if tc.want == "" {
+				if refused != nil {
+					t.Fatalf("got %v, want no refusal", refused)
+				}
+				return
+			}
+
+			if refused == nil || refused.name != tc.want {
+				t.Fatalf("got %v, want a refusal of %q", refused, tc.want)
+			}
+
+			status, message := api.ParseError(handleChromiumError(fmt.Errorf("handle tasks: %w", refused), Options{}, 30*time.Second))
+			if status != http.StatusBadRequest || !strings.Contains(message, "'"+tc.want+"'") {
+				t.Errorf("got %d %q, want a 400 that names %q", status, message, tc.want)
+			}
+		})
+	}
+}

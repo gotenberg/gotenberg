@@ -185,6 +185,10 @@ type eventRequestPausedOptions struct {
 	scopeBudget *scopeMatchBudget
 	// sessions counts the paused requests that wait for their answer.
 	sessions *tabSessions
+	// failures records an extra HTTP header Chromium refuses, and cancel stops
+	// the conversion then.
+	failures *conversionFailures
+	cancel   context.CancelFunc
 }
 
 // logContext returns the context a log record of the listener carries: the
@@ -367,6 +371,13 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 				}
 
 				err = req.Do(executorCtx)
+				if refused := refusedHeader(err, extraHttpHeadersToSet); refused != nil {
+					// The request stays paused, and the page would wait for it
+					// until the time limit.
+					options.failures.refuseHeader(refused)
+					options.cancel()
+					return
+				}
 				if err != nil {
 					logger.ErrorContext(ctx, fmt.Sprintf("continue request: %s", err))
 				}

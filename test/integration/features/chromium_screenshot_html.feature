@@ -187,6 +187,29 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 400
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
 
+  Scenario: POST /forms/chromium/screenshot/html (Out Of Range Values)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files             | testdata/page-1-html/index.html | file  |
+      | width             | -5                              | field |
+      | height            | 10000001                        | field |
+      | deviceScaleFactor | -1                              | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'width' is invalid (got '-5', want 0 or more)
+      form field 'height' is invalid (got '10000001', want 10000000 or less)
+      form field 'deviceScaleFactor' is invalid (got '-1', want 0 or more)
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files             | testdata/page-1-html/index.html | file  |
+      | deviceScaleFactor | 100                             | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Chromium failed to capture the screenshot; this usually happens when it is too large: lower 'width', 'height' or 'deviceScaleFactor'
+      """
+
   @webhook
   Scenario: POST /forms/chromium/screenshot/html (Webhook)
     Given I have a default Gotenberg container

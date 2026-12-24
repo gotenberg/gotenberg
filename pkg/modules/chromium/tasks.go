@@ -850,6 +850,44 @@ func (e *cookieRefusedError) message() string {
 	return fmt.Sprintf("Invalid form data: form field 'cookies' is invalid: Chromium refused cookie %d ('%s'); check the characters of its name and value, that its path starts with '/', and the rules of a __Secure- or __Host- name", e.index, e.name)
 }
 
+// headerRefusedError is an extra HTTP header Chromium refuses to send, either
+// malformed, such as a name with a space, or one it sets itself, such as Host.
+type headerRefusedError struct {
+	name string
+	err  error
+}
+
+func (e *headerRefusedError) Error() string {
+	return fmt.Sprintf("set extra HTTP header '%s': %s", e.name, e.err)
+}
+
+func (e *headerRefusedError) Unwrap() error {
+	return e.err
+}
+
+// message returns the client message of the refusal.
+func (e *headerRefusedError) message() string {
+	return fmt.Sprintf("Invalid form data: form field 'extraHttpHeaders' is invalid: Chromium refused the header '%s'; check the characters of its name and value, or remove it if Chromium sets it itself, such as Host or Content-Length", e.name)
+}
+
+// refusedHeader returns the header of headers that err, the answer to
+// Fetch.continueRequest, refuses, or nil. The code alone does not tell: it is
+// also the one of a request that is already gone.
+func refusedHeader(err error, headers []ExtraHttpHeader) *headerRefusedError {
+	var cdpErr *cdproto.Error
+	if !errors.As(err, &cdpErr) || cdpErr.Code != cdpInvalidParams {
+		return nil
+	}
+
+	for _, header := range headers {
+		if cdpErr.Message == "Invalid header: "+header.Name || cdpErr.Message == "Unsafe header: "+header.Name {
+			return &headerRefusedError{name: header.Name, err: err}
+		}
+	}
+
+	return nil
+}
+
 type waitTimeoutError struct {
 	field string
 	value string

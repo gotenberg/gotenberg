@@ -431,6 +431,10 @@ func checkLength(value string, inches float64) error {
 	return errors.New("want a length of 0 or more")
 }
 
+// maxDeviceSide is the longest side Chromium takes in
+// Emulation.setDeviceMetricsOverride. A side of 0 keeps the window's own.
+const maxDeviceSide = 10_000_000
+
 // FormDataChromiumScreenshotOptions creates [ScreenshotOptions] from the form
 // data. Fallback to the default value if the considered key is not present.
 func FormDataChromiumScreenshotOptions(ctx *api.Context) (*api.FormData, ScreenshotOptions) {
@@ -439,8 +443,8 @@ func FormDataChromiumScreenshotOptions(ctx *api.Context) (*api.FormData, Screens
 	screenshotOptions.Options = options
 
 	form.
-		Int("width", &screenshotOptions.Width).
-		Int("height", &screenshotOptions.Height).
+		Int("width", &screenshotOptions.Width, api.Min(0), api.Max(maxDeviceSide)).
+		Int("height", &screenshotOptions.Height, api.Min(0), api.Max(maxDeviceSide)).
 		Bool("clip", &screenshotOptions.Clip).
 		String("selector", &screenshotOptions.Selector).
 		Custom("format", func(value string) error {
@@ -458,7 +462,13 @@ func FormDataChromiumScreenshotOptions(ctx *api.Context) (*api.FormData, Screens
 		}).
 		Int("quality", &screenshotOptions.Quality, api.Min(1), api.Max(100)).
 		Bool("optimizeForSpeed", &screenshotOptions.OptimizeForSpeed).
-		Float64("deviceScaleFactor", &screenshotOptions.DeviceScaleFactor)
+		Float64("deviceScaleFactor", &screenshotOptions.DeviceScaleFactor, func(value float64) error {
+			if value < 0 {
+				return errors.New("want 0 or more")
+			}
+
+			return nil
+		})
 
 	return form, screenshotOptions
 }
@@ -1167,6 +1177,21 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(http.StatusBadRequest, cookieRefused.message()),
+		)
+	}
+
+	var headerRefused *headerRefusedError
+	if errors.As(err, &headerRefused) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, headerRefused.message()),
+		)
+	}
+
+	if errors.Is(err, ErrScreenshotFailed) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, "Chromium failed to capture the screenshot; this usually happens when it is too large: lower 'width', 'height' or 'deviceScaleFactor'"),
 		)
 	}
 

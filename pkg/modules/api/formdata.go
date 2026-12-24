@@ -351,14 +351,28 @@ func OrList(values []string) string {
 }
 
 // Float64 binds a form field to a float64 variable. It populates an error if
-// the value is not a finite float64. An absent or empty field keeps the
+// the value is not a finite float64, or if one of the checks rejects it. An absent or empty field keeps the
 // variable's current value.
 //
 //	foo := 2.0
 //
 //	ctx.FormData().Float64("foo", &foo)
-func (form *FormData) Float64(key string, target *float64) *FormData {
-	return bind(form, key, target, false, parseFiniteFloat)
+func (form *FormData) Float64(key string, target *float64, checks ...func(float64) error) *FormData {
+	return bind(form, key, target, false, func(value string) (float64, error) {
+		val, err := parseFiniteFloat(value)
+		if err != nil {
+			return 0, err
+		}
+
+		for _, check := range checks {
+			err = check(val)
+			if err != nil {
+				return 0, err
+			}
+		}
+
+		return val, nil
+	})
 }
 
 // MandatoryFloat64 binds a form field to a float64 variable. It populates an

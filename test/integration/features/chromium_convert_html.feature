@@ -1311,6 +1311,27 @@ Feature: /forms/chromium/convert/html
       Invalid form data: form field 'stages' arrived as a file; send it as text, without a filename
       """
 
+  # Chromium leaves a request whose header it refuses paused: without an
+  # answer of its own, the conversion waits until its time limit.
+  Scenario: POST /forms/chromium/convert/html (Refused Extra HTTP Headers)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files            | testdata/page-1-html/index.html | file  |
+      | extraHttpHeaders | {"Host":"example.com"}          | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'extraHttpHeaders' is invalid: Chromium refused the header 'Host'; check the characters of its name and value, or remove it if Chromium sets it itself, such as Host or Content-Length
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files            | testdata/page-1-html/index.html | file  |
+      | extraHttpHeaders | {"bad name":"v"}                | field |
+    Then the response status code should be 400
+    Then the response body should contain string:
+      """
+      Chromium refused the header 'bad name'
+      """
+
   # Chromium answers a generic error for these, so Gotenberg names the field.
   Scenario: POST /forms/chromium/convert/html (Out Of Range Values)
     Given I have a default Gotenberg container

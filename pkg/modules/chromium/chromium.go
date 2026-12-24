@@ -100,6 +100,10 @@ var (
 	// ErrPrintingFailed happens if the printing failed for an unknown reason.
 	ErrPrintingFailed = errors.New("printing failed")
 
+	// ErrScreenshotFailed happens if Chromium does not capture a screenshot,
+	// most often for its size in pixels.
+	ErrScreenshotFailed = errors.New("screenshot failed")
+
 	// ErrInvalidPrinterSettings happens if the PdfOptions have one or more
 	// aberrant values.
 	ErrInvalidPrinterSettings = errors.New("invalid printer settings")
@@ -1046,9 +1050,10 @@ func conversionInputAttrs(ctx context.Context, url string) []attribute.KeyValue 
 // [gotenberg.ClassifyError].
 func chromiumErrorType(err error) string {
 	var cookieRefused *cookieRefusedError
+	var headerRefused *headerRefusedError
 
 	switch {
-	case errors.As(err, &cookieRefused):
+	case errors.As(err, &cookieRefused), errors.As(err, &headerRefused):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrWaitTimeout):
 		return gotenberg.ErrorTypeTimeout
@@ -1063,6 +1068,7 @@ func chromiumErrorType(err error) string {
 		errors.Is(err, ErrScreenshotSelectorNotFound),
 		errors.Is(err, ErrOmitBackgroundWithoutPrintBackground),
 		errors.Is(err, ErrPrintingFailed),
+		errors.Is(err, ErrScreenshotFailed),
 		errors.Is(err, ErrInvalidPrinterSettings),
 		errors.Is(err, ErrPageRangesSyntaxError),
 		errors.Is(err, ErrPageRangesExceedsPageCount):

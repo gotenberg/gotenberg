@@ -590,6 +590,39 @@ func TestFormData_Float64(t *testing.T) {
 	}
 }
 
+func TestFormData_Float64_checks(t *testing.T) {
+	atLeastZero := func(value float64) error {
+		if value < 0 {
+			return errors.New("want 0 or more")
+		}
+
+		return nil
+	}
+
+	for _, tc := range []struct {
+		value   string
+		want    float64
+		wantErr bool
+	}{
+		{value: "", want: 2},
+		{value: "0", want: 0},
+		{value: "1.5", want: 1.5},
+		{value: "-1", want: 2, wantErr: true},
+		{value: "x", want: 2, wantErr: true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			mock := &ContextMock{Context: new(Context)}
+			mock.SetValues(map[string][]string{"foo": {tc.value}})
+
+			got := 2.0
+			err := mock.FormData().Float64("foo", &got, atLeastZero).Validate()
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("got %v, %v; want %v, an error: %t", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestFormData_MandatoryFloat64(t *testing.T) {
 	for _, tc := range []struct {
 		scenario    string
