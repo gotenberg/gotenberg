@@ -193,6 +193,10 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 		ctx, cancel := cleanupContext(ctx)
 		defer cancel()
 
+		if err != nil {
+			printContainerLogs(ctx, sc.Name, s.gotenbergContainer)
+		}
+
 		if s.pooledContainer {
 			// A failed scenario may leave its container in a bad state.
 			if err == nil {

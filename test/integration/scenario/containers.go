@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -205,4 +207,29 @@ func containerLogEntries(ctx context.Context, container testcontainers.Container
 	}
 
 	return string(logsBytes), nil
+}
+
+// maxPrintedLogs bounds, in bytes, what [printContainerLogs] prints: a
+// container that logs at debug fills the report of a run otherwise.
+const maxPrintedLogs = 64 << 10
+
+// printContainerLogs prints the last logs of the container of a scenario that
+// failed. The container goes with the scenario, and its logs with it.
+func printContainerLogs(ctx context.Context, name string, container testcontainers.Container) {
+	logs, err := containerLogEntries(ctx, container)
+	if err != nil {
+		fmt.Fprintf(os.Stdout, "\n--- no container logs for %q: %v ---\n", name, err)
+		return
+	}
+
+	if len(logs) > maxPrintedLogs {
+		logs = logs[len(logs)-maxPrintedLogs:]
+		// Drops the line the cut left without its start.
+		if _, rest, ok := strings.Cut(logs, "\n"); ok {
+			logs = rest
+		}
+	}
+
+	// One write, which the output of the other scenarios does not split.
+	fmt.Fprintf(os.Stdout, "\n--- container logs of %q ---\n%s\n--- end of the container logs ---\n", name, strings.TrimSpace(logs))
 }
