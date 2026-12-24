@@ -675,6 +675,25 @@ Feature: /forms/chromium/convert/url
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
 
+  # Chromium draws an error page of its own for these, which is no conversion.
+  Scenario: POST /forms/chromium/convert/url (Main Page Fails To Load)
+    Given I have a default Gotenberg container
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper}/redirect-loop | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Chromium returned net::ERR_TOO_MANY_REDIRECTS: loading failed
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | http://host.docker.internal:6000/ | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Chromium returned net::ERR_UNSAFE_PORT: loading failed
+      """
+
   # An iframe whose page refuses framing is a resource too: the conversion
   # leaves it blank, as Chrome does, unless resource loading failures fail it.
   Scenario: POST /forms/chromium/convert/url (Iframe Refusing Framing)

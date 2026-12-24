@@ -672,6 +672,18 @@ func (m *mainPageRequests) settled(id network.RequestID) bool {
 	return ok
 }
 
+// mainPageErrorsToSkip lists the errors of the main page that leave a page to
+// convert, or that something else reports. Chromium draws an error page of its
+// own for any other, which is not the client's.
+var mainPageErrorsToSkip = []string{
+	// The page went elsewhere before it loaded.
+	"net::ERR_ABORTED",
+	// The outbound policy refused where the page leads: the logs tell.
+	"net::ERR_ACCESS_DENIED",
+	// An error status without a body, which failOnHttpStatusCodes governs.
+	"net::ERR_HTTP_RESPONSE_CODE_FAILURE",
+}
+
 // listenForEventLoadingFailed listens for an event indicating that the main
 // page or one or more resources failed to load. A resource whose host is one
 // of the ignored domains, or a subdomain of one, never fails the conversion.
@@ -703,7 +715,7 @@ func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, optio
 			mainPage := pages.settled(ev.RequestID)
 			logger.DebugContext(ctx, fmt.Sprintf("event EventLoadingFailed fired: %+v", ev.ErrorText))
 
-			// We are looking for common errors.
+			// A resource fails on common errors alone, the main page on any.
 			// TODO: sufficient?
 			knownErrors := []string{
 				"net::ERR_CONNECTION_CLOSED",
@@ -721,7 +733,7 @@ func listenForEventLoadingFailed(ctx context.Context, logger *slog.Logger, optio
 				"net::ERR_FILE_NOT_FOUND",
 				"net::ERR_HTTP2_PROTOCOL_ERROR",
 			}
-			if !slices.Contains(knownErrors, ev.ErrorText) {
+			if !slices.Contains(knownErrors, ev.ErrorText) && (!mainPage || slices.Contains(mainPageErrorsToSkip, ev.ErrorText)) {
 				logger.DebugContext(ctx, fmt.Sprintf("skip EventLoadingFailed: '%s' is not part of %+v", ev.ErrorText, knownErrors))
 				return
 			}

@@ -195,6 +195,10 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 		s.recordRequest(&s.page, c.Request())
 		return c.HTML(http.StatusOK, `<html><body><p>Framed</p><iframe src="/refuses-framing"></iframe></body></html>`)
 	})
+	srv.GET("/redirect-loop", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		return c.Redirect(http.StatusFound, "/redirect-loop")
+	})
 	srv.GET("/redirect-to-private", func(c *echo.Context) error {
 		s.recordRequest(&s.page, c.Request())
 		// Redirect the browser to a non-public address so the outbound filter
