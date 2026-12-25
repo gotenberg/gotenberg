@@ -44,3 +44,20 @@ func TestOptions_String_ShowsWatermarkRotation(t *testing.T) {
 		t.Errorf("String must not modify the options, got rotation %v", options.NativeWatermarkRotateAngle)
 	}
 }
+
+func TestOptions_String_ShowsPageSetup(t *testing.T) {
+	options := DefaultOptions()
+
+	unset := "MarginTop:<nil> MarginRight:<nil> MarginBottom:<nil> MarginLeft:<nil> FitToPagesWide:<nil> FitToPagesTall:<nil>"
+	if got := fmt.Sprintf("%v", options); !strings.Contains(got, unset) {
+		t.Errorf("an unset page setup should read <nil>, got: %s", got)
+	}
+
+	options.MarginTop, options.MarginRight, options.MarginBottom, options.MarginLeft = new(0.0), new(0.5), new(1.0), new(2.0)
+	options.FitToPagesWide, options.FitToPagesTall = new(1), new(3)
+
+	set := "MarginTop:0 MarginRight:0.5 MarginBottom:1 MarginLeft:2 FitToPagesWide:1 FitToPagesTall:3"
+	if got := fmt.Sprintf("%v", options); !strings.Contains(got, set) {
+		t.Errorf("a set page setup should read its values, got: %s", got)
+	}
+}

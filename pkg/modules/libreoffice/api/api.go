@@ -44,6 +44,10 @@ var (
 	// for an encrypted document.
 	ErrInvalidPassword = errors.New("invalid password")
 
+	// ErrMarginsTooLarge happens when the margins leave no room for the content
+	// on a page of the document.
+	ErrMarginsTooLarge = errors.New("margins too large")
+
 	// ErrSaveFailed happens when LibreOffice loads the document but cannot
 	// export it to PDF, for instance with a page range the document does not
 	// have.
@@ -155,6 +159,27 @@ type Options struct {
 	// inches. Zero keeps the document's own page size.
 	PaperWidth  float64
 	PaperHeight float64
+
+	// MarginTop, MarginRight, MarginBottom and MarginLeft set the distance from
+	// the edges of the page to its content, in inches, on every page of a
+	// spreadsheet or a text document. nil keeps the document's own margin,
+	// while 0 is a margin. A header or a footer stays at its own distance from
+	// the edge while it fits, moves toward the edge otherwise, and then pushes
+	// the content. The conversion fails with [ErrMarginsTooLarge] when a page
+	// has no room left.
+	MarginTop    *float64
+	MarginRight  *float64
+	MarginBottom *float64
+	MarginLeft   *float64
+
+	// FitToPagesWide and FitToPagesTall shrink each sheet of a spreadsheet to
+	// at most that many pages across and down, 1 to 32767, in place of the
+	// document's own scale. The smaller scale wins, and a sheet is never
+	// enlarged. nil means as many pages as the sheet needs, or the document's
+	// own scale when both are nil. LibreOffice does not shrink under 10%.
+	// SinglePageSheets excludes them.
+	FitToPagesWide *int
+	FitToPagesTall *int
 
 	// PageRanges allows selecting the pages to convert.
 	PageRanges string
@@ -366,8 +391,8 @@ type Options struct {
 }
 
 // String renders the options with the password masked, so that logging them
-// never leaks it, and the watermark rotation by its value rather than its
-// address.
+// never leaks it, and the options that can be unset by their value rather than
+// their address.
 func (o Options) String() string {
 	// A distinct type drops the String method, avoiding infinite recursion.
 	type plain Options
@@ -375,14 +400,29 @@ func (o Options) String() string {
 		o.Password = "***"
 	}
 
-	angle := o.NativeWatermarkRotateAngle
+	set := o
+	o.MarginTop, o.MarginRight, o.MarginBottom, o.MarginLeft = nil, nil, nil, nil
+	o.FitToPagesWide, o.FitToPagesTall = nil, nil
 	o.NativeWatermarkRotateAngle = nil
 	s := fmt.Sprintf("%+v", plain(o))
-	if angle == nil {
+
+	s = withValue(s, "MarginTop", set.MarginTop)
+	s = withValue(s, "MarginRight", set.MarginRight)
+	s = withValue(s, "MarginBottom", set.MarginBottom)
+	s = withValue(s, "MarginLeft", set.MarginLeft)
+	s = withValue(s, "FitToPagesWide", set.FitToPagesWide)
+	s = withValue(s, "FitToPagesTall", set.FitToPagesTall)
+
+	return withValue(s, "NativeWatermarkRotateAngle", set.NativeWatermarkRotateAngle)
+}
+
+// withValue replaces the nil that s shows for an option by its value, if any.
+func withValue[T any](s, option string, value *T) string {
+	if value == nil {
 		return s
 	}
 
-	return strings.Replace(s, "NativeWatermarkRotateAngle:<nil>", fmt.Sprintf("NativeWatermarkRotateAngle:%d", *angle), 1)
+	return strings.Replace(s, option+":<nil>", fmt.Sprintf("%s:%v", option, *value), 1)
 }
 
 // DefaultOptions returns the default values for Options.
@@ -1284,6 +1324,7 @@ func libreofficeErrorType(err error) string {
 	case errors.Is(err, ErrInvalidPdfFormats),
 		errors.Is(err, ErrLoadFailed),
 		errors.Is(err, ErrInvalidPassword),
+		errors.Is(err, ErrMarginsTooLarge),
 		errors.As(err, new(*MissingFontsError)):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrMemoryLimitExceeded):

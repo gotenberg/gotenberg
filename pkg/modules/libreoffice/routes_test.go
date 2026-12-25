@@ -136,6 +136,22 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			wantBody:   "The document 'page_1.docx' uses fonts that are not installed: Minion Pro, Zapfino. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.",
 		},
 		{
+			name:       "margins too large",
+			inputPath:  plain,
+			values:     map[string][]string{"marginTop": {"6in"}, "marginBottom": {"6in"}, "marginLeft": {"0"}, "nativePages": {"1-2"}},
+			err:        libreofficeapi.ErrMarginsTooLarge,
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "The margins leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginTop', 'marginBottom' and 'marginLeft' form fields.",
+		},
+		{
+			name:       "one margin too large",
+			inputPath:  plain,
+			values:     map[string][]string{"marginRight": {"30cm"}},
+			err:        libreofficeapi.ErrMarginsTooLarge,
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "The margins leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginRight' form field.",
+		},
+		{
 			name:       "nothing implicated, save failed",
 			inputPath:  plain,
 			err:        libreofficeapi.ErrSaveFailed,
@@ -320,6 +336,119 @@ func TestConvertRoute_PaperNeedsBothSides(t *testing.T) {
 				t.Errorf("paper = %gx%g, want 8 inches wide with a height", got.PaperWidth, got.PaperHeight)
 			}
 		})
+	}
+}
+
+// TestConvertRoute_PageSetup checks that a margin or a page count left out
+// tells from a zero one, and that the route refuses what no document can take
+// before LibreOffice runs.
+func TestConvertRoute_PageSetup(t *testing.T) {
+	dir := t.TempDir()
+
+	type setup struct {
+		top, right, bottom, left *float64
+		wide, tall               *int
+	}
+
+	for _, tc := range []struct {
+		name    string
+		values  map[string][]string
+		want    setup
+		wantErr string
+	}{
+		{name: "unset", values: map[string][]string{"marginTop": {""}, "fitToPagesWide": {""}}},
+		{
+			name:   "lengths",
+			values: map[string][]string{"marginTop": {"0"}, "marginRight": {"1"}, "marginBottom": {"36pt"}, "marginLeft": {"5.08cm"}},
+			want:   setup{top: new(0.0), right: new(1.0), bottom: new(0.5), left: new(2.0)},
+		},
+		{name: "one margin", values: map[string][]string{"marginLeft": {"0mm"}}, want: setup{left: new(0.0)}},
+		{name: "one page across", values: map[string][]string{"fitToPagesWide": {"1"}}, want: setup{wide: new(1)}},
+		{name: "two pages down", values: map[string][]string{"fitToPagesTall": {"2"}}, want: setup{tall: new(2)}},
+		{name: "margins with single pages", values: map[string][]string{"singlePage": {"true"}, "marginTop": {"1"}}, want: setup{top: new(1.0)}},
+		{
+			name:    "out of range",
+			values:  map[string][]string{"marginTop": {"-1cm"}, "marginRight": {"-1"}, "marginBottom": {"-1"}, "marginLeft": {"-1"}, "fitToPagesWide": {"0"}, "fitToPagesTall": {"0"}},
+			wantErr: "Invalid form data: form field 'marginTop' is invalid (got '-1cm', want a length of 0 or more)\nform field 'marginRight' is invalid (got '-1', want a length of 0 or more)\nform field 'marginBottom' is invalid (got '-1', want a length of 0 or more)\nform field 'marginLeft' is invalid (got '-1', want a length of 0 or more)\nform field 'fitToPagesWide' is invalid (got '0', want an integer from 1 to 32767)\nform field 'fitToPagesTall' is invalid (got '0', want an integer from 1 to 32767)",
+		},
+		{
+			name:    "fit with single pages",
+			values:  map[string][]string{"singlePage": {"true"}, "fitToPagesWide": {"1"}},
+			wantErr: "Invalid form data: 'singlePage' prints each sheet on one page: remove it, or remove 'fitToPagesWide' and 'fitToPagesTall'",
+		},
+		{
+			name:    "taller than the paper",
+			values:  map[string][]string{"paperWidth": {"4"}, "paperHeight": {"6"}, "marginTop": {"3"}, "marginBottom": {"3"}},
+			wantErr: "Invalid form data: 'marginTop' and 'marginBottom' leave no room for the content: want less than the height of the page, 6.00in",
+		},
+		{
+			name:    "wider than the paper",
+			values:  map[string][]string{"paperWidth": {"4"}, "paperHeight": {"6"}, "marginRight": {"5"}},
+			wantErr: "Invalid form data: 'marginRight' leaves no room for the content: want less than the width of the page, 4.00in",
+		},
+		{
+			name:   "landscape swaps the sides",
+			values: map[string][]string{"paperWidth": {"4"}, "paperHeight": {"6"}, "landscape": {"true"}, "marginRight": {"5"}},
+			want:   setup{right: new(5.0)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &api.ContextMock{Context: &api.Context{Context: context.Background()}}
+			ctx.SetDirPath(dir)
+			ctx.SetFiles(map[string]string{"page_1.docx": zipPackage(t, dir, "page_1.docx")})
+			ctx.SetValues(tc.values)
+			ctx.SetLogger(slog.New(slog.DiscardHandler))
+
+			var got *libreofficeapi.Options
+			converter := &libreofficeapi.ApiMock{
+				ExtensionsMock: func() []string { return []string{".docx"} },
+				PdfMock: func(_ context.Context, _ *slog.Logger, _, _ string, options libreofficeapi.Options) error {
+					got = &options
+					return nil
+				},
+			}
+
+			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
+			c.Set("context", ctx.Context)
+
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
+			if tc.wantErr != "" {
+				status, message := api.ParseError(err)
+				if status != http.StatusBadRequest || message != tc.wantErr {
+					t.Fatalf("got %d\n%s\nwant a 400\n%s", status, message, tc.wantErr)
+				}
+				if got != nil {
+					t.Fatal("LibreOffice ran")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+
+			assertSame(t, "marginTop", got.MarginTop, tc.want.top)
+			assertSame(t, "marginRight", got.MarginRight, tc.want.right)
+			assertSame(t, "marginBottom", got.MarginBottom, tc.want.bottom)
+			assertSame(t, "marginLeft", got.MarginLeft, tc.want.left)
+			assertSame(t, "fitToPagesWide", got.FitToPagesWide, tc.want.wide)
+			assertSame(t, "fitToPagesTall", got.FitToPagesTall, tc.want.tall)
+		})
+	}
+}
+
+// assertSame fails unless got and want are both nil or point to equal values.
+func assertSame[T comparable](t *testing.T, name string, got, want *T) {
+	t.Helper()
+
+	switch {
+	case got == nil && want == nil:
+	case got == nil:
+		t.Errorf("%s is unset, want %v", name, *want)
+	case want == nil:
+		t.Errorf("%s = %v, want it unset", name, *got)
+	case *got != *want:
+		t.Errorf("%s = %v, want %v", name, *got, *want)
 	}
 }
 

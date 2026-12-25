@@ -82,8 +82,9 @@ func newLibreOfficeProcess(arguments libreOfficeArguments) libreOffice {
 }
 
 // lokRequest is a conversion request of lok's long-running mode. Every option
-// is sent, so lok's own defaults never apply, but the watermark rotation: left
-// out when the client sets none, so that LibreOffice picks the angle.
+// is sent, so lok's own defaults never apply, but the ones the client may leave
+// unset: the margins and the fit to pages, which then stay the document's, and
+// the watermark rotation, whose angle LibreOffice then picks.
 type lokRequest struct {
 	InputPath  string `json:"inputPath"`
 	OutputPath string `json:"outputPath"`
@@ -98,6 +99,12 @@ type lokRequest struct {
 	PaperFormat                     int    `json:"paperFormat"`
 	PaperWidth                      int    `json:"paperWidth"`
 	PaperHeight                     int    `json:"paperHeight"`
+	MarginTop                       *int   `json:"marginTop,omitempty"`
+	MarginRight                     *int   `json:"marginRight,omitempty"`
+	MarginBottom                    *int   `json:"marginBottom,omitempty"`
+	MarginLeft                      *int   `json:"marginLeft,omitempty"`
+	FitToPagesWide                  *int   `json:"fitToPagesWide,omitempty"`
+	FitToPagesTall                  *int   `json:"fitToPagesTall,omitempty"`
 	PageRanges                      string `json:"pageRanges"`
 	UpdateIndexes                   bool   `json:"updateIndexes"`
 	DisableCalcHeader               bool   `json:"disableCalcHeader"`
@@ -184,6 +191,17 @@ func (f PdfFormats) Validate() error {
 	return nil
 }
 
+// lokMargin converts a margin in inches to the 1/100 mm lok takes, nil when it
+// is unset. It caps a margin no page has room for, which lok refuses, as the
+// conversion of a float past the integers is undefined.
+func lokMargin(inches *float64) *int {
+	if inches == nil {
+		return nil
+	}
+
+	return new(int(math.Min(math.Round(*inches*2540), math.MaxInt32)))
+}
+
 // newLokRequest builds the lok request for a conversion.
 func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, error) {
 	pdfVersion, ok := pdfVersions[options.PdfFormats.PdfA]
@@ -208,15 +226,21 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 	}
 
 	return lokRequest{
-		InputPath:   inputPath,
-		OutputPath:  outputPath,
-		Password:    options.Password,
-		Locale:      options.Locale,
-		Landscape:   options.Landscape,
-		PaperFormat: paperFormat,
-		PaperWidth:  paperWidth,
-		PaperHeight: paperHeight,
-		PageRanges:  options.PageRanges,
+		InputPath:      inputPath,
+		OutputPath:     outputPath,
+		Password:       options.Password,
+		Locale:         options.Locale,
+		Landscape:      options.Landscape,
+		PaperFormat:    paperFormat,
+		PaperWidth:     paperWidth,
+		PaperHeight:    paperHeight,
+		MarginTop:      lokMargin(options.MarginTop),
+		MarginRight:    lokMargin(options.MarginRight),
+		MarginBottom:   lokMargin(options.MarginBottom),
+		MarginLeft:     lokMargin(options.MarginLeft),
+		FitToPagesWide: options.FitToPagesWide,
+		FitToPagesTall: options.FitToPagesTall,
+		PageRanges:     options.PageRanges,
 		// See https://github.com/gotenberg/gotenberg/issues/1149.
 		UpdateIndexes: options.UpdateIndexes,
 		// A CSV becomes a single Calc sheet named after the input file, and
@@ -737,6 +761,7 @@ const (
 	lokCodeInvalidRequest  = "invalid_request"
 	lokCodeInvalidPassword = "invalid_password"
 	lokCodeLoadFailed      = "load_failed"
+	lokCodeMarginsTooLarge = "margins_too_large"
 	lokCodeSaveFailed      = "save_failed"
 	lokCodeOfficeDestroyed = "office_destroyed"
 	lokCodePanic           = "panic"
@@ -751,6 +776,8 @@ func lokError(resp lokResponse) error {
 		return fmt.Errorf("%w: %w", ErrInvalidPassword, detail)
 	case lokCodeLoadFailed:
 		return fmt.Errorf("%w: %w", ErrLoadFailed, detail)
+	case lokCodeMarginsTooLarge:
+		return fmt.Errorf("%w: %w", ErrMarginsTooLarge, detail)
 	case lokCodeSaveFailed:
 		return fmt.Errorf("%w: %w", ErrSaveFailed, detail)
 	default:

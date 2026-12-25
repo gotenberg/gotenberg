@@ -365,6 +365,202 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the "foo.pdf" PDF first page should be 288x432 points
 
+  # A margin is the distance from the edge of the page to its content, on every
+  # page. The header keeps its own distance from the edge while it fits.
+  Scenario: POST /forms/libreoffice/convert (Margins)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | marginTop                 | 40mm                                 | field  |
+      | marginRight               | 10mm                                 | field  |
+      | marginBottom              | 20mm                                 | field  |
+      | marginLeft                | 30mm                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF text "Header" at page 1 should start at 85.0,39.6 points
+    Then the "foo.pdf" PDF text "Line 1" at page 1 should start at 85.0,124.6 points
+    Then the "foo.pdf" PDF text "Line 49" at page 2 should start at 85.0,124.6 points
+    Then the "foo.pdf" PDF text "Landscape section" at page 3 should start at 85.0,124.6 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.docx | file   |
+      | marginTop                 | 2                    | field  |
+      | marginLeft                | 0.5                  | field  |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF text "Page 1" at page 1 should start at 36.1,154.3 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | marginTop                 | 30mm                                 | field  |
+      | marginLeft                | 30mm                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 7 page(s)
+    Then the "foo.pdf" PDF text "Wide 1.1" at page 1 should start at 86.0,138.6 points
+    Then the "foo.pdf" PDF text "Small 1.1" at page 7 should start at 86.0,138.6 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.csv | file   |
+      | marginTop                 | 1in                                 | field  |
+      | marginLeft                | 0                                   | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF text "R1C1" at page 1 should start at 1.0,81.7 points
+
+  # The header moves toward the edge to make room, then pushes the content.
+  Scenario: POST /forms/libreoffice/convert (Margins Smaller Than The Header)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | marginTop                 | 10mm                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF text "Header" at page 1 should start at 28.4,25.7 points
+    Then the "foo.pdf" PDF text "Line 1" at page 1 should start at 28.4,39.6 points
+    Then the "foo.pdf" PDF text "Landscape section" at page 3 should start at 71.0,39.6 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | marginTop                 | 0                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF text "Header" at page 1 should start at 28.4,11.2 points
+    Then the "foo.pdf" PDF text "Line 1" at page 1 should start at 28.4,25.0 points
+    Then the "foo.pdf" PDF text "Landscape section" at page 3 should start at 71.0,11.2 points
+
+  Scenario: POST /forms/libreoffice/convert (Margins With Pages Per Export)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | LOG_LEVEL | debug |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | marginTop                 | 40mm                                 | field  |
+      | marginRight               | 10mm                                 | field  |
+      | marginBottom              | 20mm                                 | field  |
+      | marginLeft                | 30mm                                 | field  |
+      | pagesPerExport            | 1                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF text "Header" at page 1 should start at 85.0,39.6 points
+    Then the "foo.pdf" PDF text "Line 1" at page 1 should start at 85.0,124.6 points
+    Then the "foo.pdf" PDF text "Line 49" at page 2 should start at 85.0,124.6 points
+    Then the "foo.pdf" PDF text "Landscape section" at page 3 should start at 85.0,124.6 points
+    Then the Gotenberg container should log the following entries:
+      | export the document in 3 parts |
+
+  # The first sheet takes 3 pages across and 2 down, the second one page. A fit
+  # shrinks a sheet and never enlarges it.
+  Scenario: POST /forms/libreoffice/convert (Fit To Pages)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 7 page(s)
+    Then the "foo.pdf" PDF text "Small 1.1" at page 7 should start at 29.4,81.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | fitToPagesWide            | 1                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF text "Small 1.1" at page 2 should start at 29.4,81.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | fitToPagesTall            | 1                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF text "Small 1.1" at page 3 should start at 29.4,81.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | fitToPagesWide            | 2                                    | field  |
+      | fitToPagesTall            | 2                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 5 page(s)
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | fitToPagesWide            | 1                                    | field  |
+      | fitToPagesTall            | 1                                    | field  |
+      | marginLeft                | 50mm                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF text "Small 1.1" at page 2 should start at 142.7,81.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.csv | file   |
+      | fitToPagesWide            | 1                                   | field  |
+      | fitToPagesTall            | 1                                   | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+
+  # A presentation has no margins and no fit: the fields leave it as it is.
+  Scenario: POST /forms/libreoffice/convert (Margins And Fit To Pages On A Presentation)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-hidden-slides.fodp | file   |
+      | marginTop                 | 2                                       | field  |
+      | marginLeft                | 90                                      | field  |
+      | fitToPagesWide            | 1                                       | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 793.7x446.5 points
+    Then the "foo.pdf" PDF text "Slide 1" at page 1 should start at 63.8,76.6 points
+
+  Scenario: POST /forms/libreoffice/convert (Margins Too Large)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/page_1.docx | file  |
+      | marginTop    | 6in                  | field |
+      | marginBottom | 6in                  | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      The margins leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginTop' and 'marginBottom' form fields.
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files      | testdata/libreoffice-page-setup.csv | file  |
+      | marginLeft | 30cm                                | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      The margins leave no room for the content on a page of the document 'libreoffice-page-setup.csv'. Lower the 'marginLeft' form field.
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/page_1.docx | file  |
+      | paperSize    | A5                   | field |
+      | landscape    | true                 | field |
+      | marginTop    | 100mm                | field |
+      | marginBottom | 60mm                 | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: 'marginTop' and 'marginBottom' leave no room for the content: want less than the height of the page, 5.83in
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.docx | file   |
+      | paperSize                 | A5                   | field  |
+      | marginTop                 | 100mm                | field  |
+      | marginBottom              | 60mm                 | field  |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF text "Page 1" at page 1 should start at 72.1,293.8 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files          | testdata/libreoffice-page-setup.fods | file  |
+      | singlePage     | true                                 | field |
+      | fitToPagesTall | 1                                    | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: 'singlePage' prints each sheet on one page: remove it, or remove 'fitToPagesWide' and 'fitToPagesTall'
+      """
+
   # The locale formats Excel's locale-dependent formats, here a short date, a
   # system long date, a number and a currency, and picks the fallback paper
   # size. A conversion without one follows the system locale, whatever an
@@ -498,6 +694,12 @@ Feature: /forms/libreoffice/convert
       | nativeMaxImageResolution        | 10    | field |
       | downscaleImagesTo               | -1    | field |
       | pagesPerExport                  | -1    | field |
+      | marginTop                       | -1cm  | field |
+      | marginRight                     | foo   | field |
+      | marginBottom                    | -1    | field |
+      | marginLeft                      | -1pt  | field |
+      | fitToPagesWide                  | 0     | field |
+      | fitToPagesTall                  | 1.5   | field |
     Then the response status code should be 400
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response header "Gotenberg-Version" should be "{version}"
@@ -506,6 +708,12 @@ Feature: /forms/libreoffice/convert
       Invalid form data: no form file found for extensions: [.123 .602 .abw .bib .bmp .cdr .cgm .cmx .csv .cwk .dbf .dif .doc .docm .docx .dot .dotm .dotx .dxf .emf .eps .fodg .fodp .fods .fodt .fopd .gif .htm .html .hwp .jpeg .jpg .key .ltx .lwp .mcw .met .mml .mw .numbers .odd .odg .odm .odp .ods .odt .otg .oth .otp .ots .ott .pages .pbm .pcd .pct .pcx .pdb .pdf .pgm .png .pot .potm .potx .ppm .pps .ppsm .ppsx .ppt .pptm .pptx .psd .psw .pub .pwp .pxl .ras .rtf .sda .sdc .sdd .sdp .sdw .sgl .slk .smf .stc .std .sti .stw .svg .svm .swf .sxc .sxd .sxg .sxi .sxm .sxw .tga .tif .tiff .txt .uof .uop .uos .uot .vdx .vor .vsd .vsdm .vsdx .wb2 .wk1 .wks .wmf .wpd .wpg .wps .xbm .xhtml .xls .xlsb .xlsm .xlsx .xlt .xltm .xltx .xlw .xml .xpm .zabw]
       form field 'locale' is invalid (got 'en_AU', want a BCP 47 language tag, such as en-AU or de-DE)
       form field 'landscape' is invalid (got 'foo', want true or false)
+      form field 'marginTop' is invalid (got '-1cm', want a length of 0 or more)
+      form field 'marginRight' is invalid (got 'foo', want a number, optionally followed by pt, px, in, mm, cm or pc)
+      form field 'marginBottom' is invalid (got '-1', want a length of 0 or more)
+      form field 'marginLeft' is invalid (got '-1pt', want a length of 0 or more)
+      form field 'fitToPagesWide' is invalid (got '0', want an integer from 1 to 32767)
+      form field 'fitToPagesTall' is invalid (got '1.5', want an integer from 1 to 32767)
       form field 'exportFormFields' is invalid (got 'foo', want true or false)
       form field 'allowDuplicateFieldNames' is invalid (got 'foo', want true or false)
       form field 'nativeBookmarks' is invalid (got 'foo', want true or false)

@@ -608,28 +608,67 @@ func (s *scenario) thePdfTextShouldRunAt(ctx context.Context, name, text string,
 			return fmt.Errorf("extract the text elements of page %d: %w", page, err)
 		}
 
-		for i := range elements {
-			var run strings.Builder
-			for j := i; j < len(elements) && run.Len() < len(text); j++ {
-				run.WriteString(elements[j].Text)
-			}
-
-			if run.String() != text {
-				continue
-			}
-
-			actual := elements[i].Angle * 180 / math.Pi
-			// The difference, folded into (-180, 180].
-			diff := math.Mod(actual-degrees+540, 360) - 180
-			if math.Abs(diff) > 1 {
-				return fmt.Errorf("expected %q to run at %g degrees, but actual is %g", text, degrees, actual)
-			}
-
-			return nil
+		first, ok := findText(elements, text)
+		if !ok {
+			return fmt.Errorf("no text %q at page %d", text, page)
 		}
 
-		return fmt.Errorf("no text %q at page %d", text, page)
+		actual := first.Angle * 180 / math.Pi
+		// The difference, folded into (-180, 180].
+		diff := math.Mod(actual-degrees+540, 360) - 180
+		if math.Abs(diff) > 1 {
+			return fmt.Errorf("expected %q to run at %g degrees, but actual is %g", text, degrees, actual)
+		}
+
+		return nil
 	})
+}
+
+// thePdfTextShouldStartAt checks where text starts on a page: the baseline of
+// its first glyph, in points from the left and top edges. text must be the
+// characters of consecutive glyphs.
+func (s *scenario) thePdfTextShouldStartAt(ctx context.Context, name, text string, number int, x, y float64) error {
+	return s.withNamedPdf(ctx, name, func(r *litho.Reader) error {
+		page, err := r.Page(ctx, number)
+		if err != nil {
+			return fmt.Errorf("read page %d: %w", number, err)
+		}
+
+		elements, err := r.ExtractTextElements(ctx, number)
+		if err != nil {
+			return fmt.Errorf("extract the text elements of page %d: %w", number, err)
+		}
+
+		first, ok := findText(elements, text)
+		if !ok {
+			return fmt.Errorf("no text %q at page %d", text, number)
+		}
+
+		// LibreOffice rounds the positions it lays text at.
+		top := page.Height - first.Y
+		if math.Abs(first.X-x) > 1 || math.Abs(top-y) > 1 {
+			return fmt.Errorf("expected %q to start at %g,%g points at page %d, but actual is %.1f,%.1f", text, x, y, number, first.X, top)
+		}
+
+		return nil
+	})
+}
+
+// findText returns the first of the consecutive elements whose characters are
+// text.
+func findText(elements []models.TextElement, text string) (models.TextElement, bool) {
+	for i := range elements {
+		var run strings.Builder
+		for j := i; j < len(elements) && run.Len() < len(text); j++ {
+			run.WriteString(elements[j].Text)
+		}
+
+		if run.String() == text {
+			return elements[i], true
+		}
+	}
+
+	return models.TextElement{}, false
 }
 
 func (s *scenario) thePdfShouldHaveFormField(ctx context.Context, name, field, expected string) error {

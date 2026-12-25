@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:styles>
+    <style:default-style style:family="paragraph">
+      <style:text-properties fo:font-family="'Liberation Sans'" fo:font-size="12pt"/>
+    </style:default-style>
+  </office:styles>
+  <office:automatic-styles>
+    <style:style style:name="Landscape" style:family="paragraph" style:master-page-name="Landscape"/>
+    <style:page-layout style:name="portrait">
+      <style:page-layout-properties fo:page-width="210mm" fo:page-height="297mm" style:print-orientation="portrait" fo:margin="10mm"/>
+      <style:header-style>
+        <style:header-footer-properties fo:min-height="0mm" fo:margin-bottom="5mm"/>
+      </style:header-style>
+    </style:page-layout>
+    <style:page-layout style:name="landscape">
+      <style:page-layout-properties fo:page-width="297mm" fo:page-height="210mm" style:print-orientation="landscape" fo:margin="25mm"/>
+    </style:page-layout>
+  </office:automatic-styles>
+  <office:master-styles>
+    <style:master-page style:name="Standard" style:page-layout-name="portrait">
+      <style:header>
+        <text:p>Header</text:p>
+      </style:header>
+    </style:master-page>
+    <style:master-page style:name="Landscape" style:page-layout-name="landscape"/>
+  </office:master-styles>
+  <office:body>
+    <office:text>
+      <text:p>Line 1</text:p>
+      <text:p>Line 2</text:p>
+      <text:p>Line 3</text:p>
+      <text:p>Line 4</text:p>
+      <text:p>Line 5</text:p>
+      <text:p>Line 6</text:p>
+      <text:p>Line 7</text:p>
+      <text:p>Line 8</text:p>
+      <text:p>Line 9</text:p>
+      <text:p>Line 10</text:p>
+      <text:p>Line 11</text:p>
+      <text:p>Line 12</text:p>
+      <text:p>Line 13</text:p>
+      <text:p>Line 14</text:p>
+      <text:p>Line 15</text:p>
+      <text:p>Line 16</text:p>
+      <text:p>Line 17</text:p>
+      <text:p>Line 18</text:p>
+      <text:p>Line 19</text:p>
+      <text:p>Line 20</text:p>
+      <text:p>Line 21</text:p>
+      <text:p>Line 22</text:p>
+      <text:p>Line 23</text:p>
+      <text:p>Line 24</text:p>
+      <text:p>Line 25</text:p>
+      <text:p>Line 26</text:p>
+      <text:p>Line 27</text:p>
+      <text:p>Line 28</text:p>
+      <text:p>Line 29</text:p>
+      <text:p>Line 30</text:p>
+      <text:p>Line 31</text:p>
+      <text:p>Line 32</text:p>
+      <text:p>Line 33</text:p>
+      <text:p>Line 34</text:p>
+      <text:p>Line 35</text:p>
+      <text:p>Line 36</text:p>
+      <text:p>Line 37</text:p>
+      <text:p>Line 38</text:p>
+      <text:p>Line 39</text:p>
+      <text:p>Line 40</text:p>
+      <text:p>Line 41</text:p>
+      <text:p>Line 42</text:p>
+      <text:p>Line 43</text:p>
+      <text:p>Line 44</text:p>
+      <text:p>Line 45</text:p>
+      <text:p>Line 46</text:p>
+      <text:p>Line 47</text:p>
+      <text:p>Line 48</text:p>
+      <text:p>Line 49</text:p>
+      <text:p>Line 50</text:p>
+      <text:p>Line 51</text:p>
+      <text:p>Line 52</text:p>
+      <text:p>Line 53</text:p>
+      <text:p>Line 54</text:p>
+      <text:p>Line 55</text:p>
+      <text:p>Line 56</text:p>
+      <text:p>Line 57</text:p>
+      <text:p>Line 58</text:p>
+      <text:p>Line 59</text:p>
+      <text:p>Line 60</text:p>
+      <text:p text:style-name="Landscape">Landscape section</text:p>
+    </office:text>
+  </office:body>
+</office:document>

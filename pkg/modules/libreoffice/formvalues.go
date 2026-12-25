@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -112,6 +113,126 @@ func into[T any](target *T, parse func(string) (T, error)) func(string) error {
 
 		return nil
 	}
+}
+
+// parsePageCount parses the pages to fit a sheet to, up to the largest count
+// LibreOffice stores.
+func parsePageCount(value string) (int, error) {
+	pages, err := strconv.Atoi(value)
+	if err != nil || pages < 1 || pages > math.MaxInt16 {
+		return 0, fmt.Errorf("want an integer from 1 to %d", math.MaxInt16)
+	}
+
+	return pages, nil
+}
+
+// intoMargin returns a [api.FormData.Custom] binding that points target to
+// inches, the value [api.FormData.Inches] parsed from the same field, and keeps
+// target nil when the field is empty, so that a zero margin tells from none.
+func intoMargin(target **float64, inches *float64) func(string) error {
+	return func(value string) error {
+		if value == "" {
+			return nil
+		}
+
+		if *inches < 0 {
+			return errors.New("want a length of 0 or more")
+		}
+
+		*target = inches
+
+		return nil
+	}
+}
+
+// checkPageSetup rejects the margins and the fit that no document can take: a
+// fit of sheets that singlePage prints on one page, and margins as large as the
+// paper of the request. LibreOffice checks them against a document's own paper.
+func checkPageSetup(options libreofficeapi.Options) error {
+	if options.SinglePageSheets && (options.FitToPagesWide != nil || options.FitToPagesTall != nil) {
+		return api.NewSentinelHttpError(
+			http.StatusBadRequest,
+			"Invalid form data: 'singlePage' prints each sheet on one page: remove it, or remove 'fitToPagesWide' and 'fitToPagesTall'",
+		)
+	}
+
+	if options.PaperWidth == 0 || options.PaperHeight == 0 {
+		return nil
+	}
+
+	width, height := options.PaperWidth, options.PaperHeight
+	if options.Landscape {
+		width, height = max(width, height), min(width, height)
+	}
+
+	for _, axis := range []struct {
+		name  string
+		paper float64
+		sides []margin
+	}{
+		{"height", height, []margin{{"marginTop", options.MarginTop}, {"marginBottom", options.MarginBottom}}},
+		{"width", width, []margin{{"marginLeft", options.MarginLeft}, {"marginRight", options.MarginRight}}},
+	} {
+		total := 0.0
+		for _, side := range axis.sides {
+			if side.inches != nil {
+				total += *side.inches
+			}
+		}
+
+		if total < axis.paper {
+			continue
+		}
+
+		names := setMargins(axis.sides)
+		verb := "leave"
+		if len(names) == 1 {
+			verb = "leaves"
+		}
+
+		return api.NewSentinelHttpError(
+			http.StatusBadRequest,
+			fmt.Sprintf("Invalid form data: %s %s no room for the content: want less than the %s of the page, %.2fin", strings.Join(names, " and "), verb, axis.name, axis.paper),
+		)
+	}
+
+	return nil
+}
+
+// margin is a margin form field and its value, nil when the client sets none.
+type margin struct {
+	field  string
+	inches *float64
+}
+
+// setMargins returns the quoted names of the margins the client sets.
+func setMargins(margins []margin) []string {
+	var names []string
+	for _, m := range margins {
+		if m.inches != nil {
+			names = append(names, "'"+m.field+"'")
+		}
+	}
+
+	return names
+}
+
+// marginsTooLargeMessage tells which form fields to lower when the margins
+// leave no room on a page of the document.
+func marginsTooLargeMessage(filename string, options libreofficeapi.Options) string {
+	names := setMargins([]margin{
+		{"marginTop", options.MarginTop},
+		{"marginRight", options.MarginRight},
+		{"marginBottom", options.MarginBottom},
+		{"marginLeft", options.MarginLeft},
+	})
+
+	list, noun := names[0], "field"
+	if last := len(names) - 1; last > 0 {
+		list, noun = strings.Join(names[:last], ", ")+" and "+names[last], "fields"
+	}
+
+	return fmt.Sprintf("The margins leave no room for the content on a page of the document '%s'. Lower the %s form %s.", filename, list, noun)
 }
 
 // intoPointer returns a [api.FormData.Custom] binding that parses a value into

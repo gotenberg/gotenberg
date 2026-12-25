@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -284,6 +285,47 @@ func TestNewLokRequest_WatermarkRotation(t *testing.T) {
 				t.Fatalf("expected %s, got %s", tc.want, b)
 			}
 		})
+	}
+}
+
+// The request leaves a margin or a page count out when the client sets none, so
+// that the document keeps its own, and sends any set, 0 included.
+func TestNewLokRequest_PageSetup(t *testing.T) {
+	request := func(options Options) string {
+		req, err := newLokRequest("in.docx", "out.pdf", options)
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+
+		return string(b)
+	}
+
+	unset := request(DefaultOptions())
+	for _, field := range []string{"margin", "fitToPages"} {
+		if strings.Contains(unset, field) {
+			t.Errorf("expected no %s, got %s", field, unset)
+		}
+	}
+
+	options := DefaultOptions()
+	options.MarginTop, options.MarginRight, options.MarginBottom, options.MarginLeft = new(0.0), new(0.5), new(10/25.4), new(math.MaxFloat64)
+	options.FitToPagesWide, options.FitToPagesTall = new(1), new(2)
+
+	want := `"marginTop":0,"marginRight":1270,"marginBottom":1000,"marginLeft":2147483647,"fitToPagesWide":1,"fitToPagesTall":2`
+	if got := request(options); !strings.Contains(got, want) {
+		t.Errorf("expected %s, got %s", want, got)
+	}
+}
+
+func TestLokError_MarginsTooLarge(t *testing.T) {
+	err := lokError(lokResponse{Code: "margins_too_large", Error: "a page keeps 0 mm down"})
+	if !errors.Is(err, ErrMarginsTooLarge) {
+		t.Fatalf("lokError() = %v, want %v", err, ErrMarginsTooLarge)
 	}
 }
 

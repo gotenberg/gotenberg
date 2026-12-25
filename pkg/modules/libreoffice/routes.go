@@ -37,7 +37,10 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				return err
 			}
 
-			var inputPaths []string
+			var (
+				inputPaths                                       []string
+				marginTop, marginRight, marginBottom, marginLeft float64
+			)
 			options := defaults
 
 			// A paper size sets the width and height, which paperWidth and
@@ -52,6 +55,16 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Bool("landscape", &options.Landscape).
 				Inches("paperWidth", &options.PaperWidth).
 				Inches("paperHeight", &options.PaperHeight).
+				Inches("marginTop", &marginTop).
+				Custom("marginTop", intoMargin(&options.MarginTop, &marginTop)).
+				Inches("marginRight", &marginRight).
+				Custom("marginRight", intoMargin(&options.MarginRight, &marginRight)).
+				Inches("marginBottom", &marginBottom).
+				Custom("marginBottom", intoMargin(&options.MarginBottom, &marginBottom)).
+				Inches("marginLeft", &marginLeft).
+				Custom("marginLeft", intoMargin(&options.MarginLeft, &marginLeft)).
+				Custom("fitToPagesWide", intoPointer(&options.FitToPagesWide, parsePageCount)).
+				Custom("fitToPagesTall", intoPointer(&options.FitToPagesTall, parsePageCount)).
 				String("nativePages", &options.PageRanges).
 				Bool("updateIndexes", &options.UpdateIndexes).
 				Bool("exportFormFields", &options.ExportFormFields).
@@ -126,6 +139,11 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					http.StatusBadRequest,
 					"Invalid form data: set 'paperSize', or both 'paperWidth' and 'paperHeight'",
 				)
+			}
+
+			err = checkPageSetup(options)
+			if err != nil {
+				return err
 			}
 
 			// LibreOffice draws the tiled watermark only when the plain
@@ -206,6 +224,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The document '%s' is password-protected. Provide its password in the 'password' form field.", filename))
 					case errors.Is(err, libreofficeapi.ErrLoadFailed):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not read the document '%s'. Ensure the file is not corrupted and that its extension matches its actual format.", filename))
+					case errors.Is(err, libreofficeapi.ErrMarginsTooLarge):
+						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, marginsTooLargeMessage(filename, options))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
 					case errors.As(err, &missingFonts):

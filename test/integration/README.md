@@ -94,6 +94,7 @@ Available tags:
 - `the "<name>" PDF (should|should NOT) have a "<subtype>" annotation at page <N>` (an annotation `/Subtype`, such as `Text` or `Link`)
 - `the "<name>" PDF (should|should NOT) have the page layout "<layout>"` (the catalog's `/PageLayout` name, such as `SinglePage`, read from the raw bytes; a PDF without the entry has none)
 - `the "<name>" PDF text "<text>" at page <N> should run at <degrees> degrees` (the direction the glyphs advance along, counter-clockwise from the page's horizontal, within a degree; the text must be consecutive glyphs)
+- `the "<name>" PDF text "<text>" at page <N> should start at <x>,<y> points` (the baseline of the first glyph, from the left and top edges of the page, one point of tolerance; the text must be consecutive glyphs)
 - `the "<name>" PDF page <N> should be rotated by <angle> degrees`
 - `the "<name>" PDF page <N> should be <width>x<height> points` (one point of tolerance)
 - `the "<name>" PDF first page should be <width>x<height> points` (one point of tolerance)

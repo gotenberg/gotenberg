@@ -17,6 +17,12 @@ body:multipart-form {
   ~paperSize: A4
   ~paperWidth: 8.27in
   ~paperHeight: 11.69in
+  ~marginTop: 1in
+  ~marginRight: 1in
+  ~marginBottom: 1in
+  ~marginLeft: 1in
+  ~fitToPagesWide: 1
+  ~fitToPagesTall: 1
   ~nativePages:
   ~updateIndexes: false
   ~exportFormFields: true
@@ -77,6 +83,10 @@ headers {
 
 docs {
   Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400.
+
+  `marginTop`, `marginRight`, `marginBottom` and `marginLeft` set the distance from the edges of the page to its content, for spreadsheets, CSV and text documents. Leave a side out to keep the document's own margin. Margins that leave no room for the content answer 400.
+
+  `fitToPagesWide` and `fitToPagesTall` shrink each sheet of a spreadsheet or a CSV to at most that many pages across and down. Leave one out for as many pages as the sheet needs. They answer 400 with `singlePage`.
 
   `nativePdfa` PDF/A-4 with `nativePdfua` answers 400: LibreOffice claims PDF/UA-2 without meeting it. Use a `remediate` stage with the pair instead, such as `[{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}]`.
 }
