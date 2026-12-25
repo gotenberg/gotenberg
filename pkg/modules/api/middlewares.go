@@ -118,14 +118,29 @@ func withTimeLimit(ctx context.Context, limit time.Duration, err error) error {
 const statusClientClosedRequest = 499
 
 // requestCanceled reports whether err is the result of the client aborting the
-// request rather than a server-side failure. It requires both that err wraps
-// [context.Canceled] and that the request context itself was canceled, so a
+// request rather than a server-side failure: either during its upload, with
+// [errClientDisconnected], or later. The latter requires both that err wraps
+// [context.Canceled] and that ctx, the request's, was itself canceled, so a
 // context.Canceled originating elsewhere still surfaces as an internal error.
 // A server-side timeout is [context.DeadlineExceeded], mapped to 503 by
 // [ParseError], and is deliberately not treated as a client abort.
 // See https://github.com/gotenberg/gotenberg/issues/1627.
-func requestCanceled(c *echo.Context, err error) bool {
-	return errors.Is(err, context.Canceled) && errors.Is(c.Request().Context().Err(), context.Canceled)
+func requestCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, errClientDisconnected) {
+		return true
+	}
+
+	return errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled)
+}
+
+// ParseRequestError is [ParseError] for the failure of the request of ctx: a
+// client that aborted it is told apart from a failure of the server.
+func ParseRequestError(ctx context.Context, err error) (int, string) {
+	if requestCanceled(ctx, err) {
+		return statusClientClosedRequest, "The client closed the request before its end"
+	}
+
+	return ParseError(err)
 }
 
 // httpErrorHandler is the centralized HTTP error handler. It parses the error,
@@ -134,7 +149,7 @@ func httpErrorHandler() echo.HTTPErrorHandler {
 	return func(c *echo.Context, err error) {
 		logger := c.Get("logger").(*slog.Logger)
 
-		if requestCanceled(c, err) {
+		if requestCanceled(c.Request().Context(), err) {
 			// The client is gone, so writing a body would only fail and add
 			// noise. Record the status so the access log and metrics classify
 			// it as a client abort rather than an internal error.
@@ -403,7 +418,7 @@ func telemetryMiddleware(logger *slog.Logger, serverName, metricServerName, corr
 			status := response.Status
 			canceled := false
 			if err != nil {
-				canceled = requestCanceled(c, err)
+				canceled = requestCanceled(c.Request().Context(), err)
 				if canceled {
 					status = statusClientClosedRequest
 				} else {

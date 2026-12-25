@@ -57,9 +57,7 @@ func TestRequestCanceled(t *testing.T) {
 		{"no error", canceled, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(tc.reqCtx)
-			c := echo.New().NewContext(req, httptest.NewRecorder())
-			if got := requestCanceled(c, tc.err); got != tc.want {
+			if got := requestCanceled(tc.reqCtx, tc.err); got != tc.want {
 				t.Fatalf("requestCanceled = %v, want %v", got, tc.want)
 			}
 		})

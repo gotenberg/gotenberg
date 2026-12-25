@@ -215,6 +215,53 @@ func (b *bodyBudget) exceeded(found int64) error {
 	)
 }
 
+// errClientDisconnected happens when the client goes away before the end of
+// its upload.
+var errClientDisconnected = errors.New("client disconnected during its upload")
+
+// uploadBody is a request body that remembers the error the connection ended
+// it with. The multipart parser reports the same errors for a body cut short
+// and for a malformed one.
+type uploadBody struct {
+	io.ReadCloser
+	err error
+}
+
+// Read implements [io.Reader].
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+	}
+
+	return n, err
+}
+
+// failure returns the error to answer when the body did not arrive whole, or
+// nil when it did. timeout is the time limit of the request, which the server
+// also sets on the reading of its body.
+func (b *uploadBody) failure(ctx context.Context, timeout time.Duration) error {
+	if b.err == nil {
+		return nil
+	}
+
+	if errors.Is(b.err, os.ErrDeadlineExceeded) {
+		return &timeoutError{limit: timeout, err: fmt.Errorf("read request body: %w: %w", context.DeadlineExceeded, b.err)}
+	}
+
+	// HTTP/1.1 tells a connection closed by an unexpected EOF, or by the error
+	// of the network. HTTP/2 cancels the context of the request.
+	var netErr *net.OpError
+	if errors.Is(b.err, io.ErrUnexpectedEOF) || errors.As(b.err, &netErr) || errors.Is(ctx.Err(), context.Canceled) {
+		return fmt.Errorf("%w: %w", errClientDisconnected, b.err)
+	}
+
+	return WrapError(
+		fmt.Errorf("read request body: %w", b.err),
+		NewSentinelHttpError(http.StatusBadRequest, "Malformed body: it does not follow the framing its headers announce"),
+	)
+}
+
 // newContext returns a [Context] by parsing a "multipart/form-data" request.
 func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit gotenberg.Limit, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) (*Context, context.CancelFunc, error) {
 	processCtx, processCancel := context.WithTimeout(echoCtx.Request().Context(), timeout)
@@ -264,7 +311,7 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 		}
 	}()
 
-	form, err := parseMultipartForm(echoCtx, budget)
+	form, err := parseMultipartForm(echoCtx, timeout, budget)
 	if err != nil {
 		return nil, cancel, err
 	}
@@ -355,14 +402,17 @@ func fileFieldsInOrder(files map[string][]*multipart.FileHeader) []string {
 }
 
 // parseMultipartForm parses the request body, and counts the form values
-// against budget.
-func parseMultipartForm(echoCtx *echo.Context, budget *bodyBudget) (*multipart.Form, error) {
+// against budget. timeout is the time limit of the request.
+func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bodyBudget) (*multipart.Form, error) {
+	req := echoCtx.Request()
+	body := &uploadBody{ReadCloser: req.Body}
+	req.Body = body
+
 	// The multipart parser reads the whole request and spools file parts to
 	// disk before the budget sees a single byte, so the limit must also bound
 	// the raw body itself. Content-Length allows an early rejection, but it
 	// may be absent or lie, hence the reader.
 	if budget.limit.Value > 0 {
-		req := echoCtx.Request()
 		if req.ContentLength > budget.limit.Value {
 			return nil, fmt.Errorf("check content length: %w", budget.exceeded(req.ContentLength))
 		}
@@ -374,6 +424,11 @@ func parseMultipartForm(echoCtx *echo.Context, budget *bodyBudget) (*multipart.F
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			return nil, fmt.Errorf("get multipart form: %w", budget.exceeded(0))
+		}
+
+		errBody := body.failure(req.Context(), timeout)
+		if errBody != nil {
+			return nil, fmt.Errorf("get multipart form: %w", errBody)
 		}
 
 		if errors.Is(err, http.ErrNotMultipart) {
