@@ -84,7 +84,7 @@ headers {
 docs {
   Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400.
 
-  `marginTop`, `marginRight`, `marginBottom` and `marginLeft` set the distance from the edges of the page to its content, for spreadsheets, CSV and text documents. Leave a side out to keep the document's own margin. Margins that leave no room for the content answer 400.
+  `marginTop`, `marginRight`, `marginBottom` and `marginLeft` set the distance from the edges of the page to its content, for spreadsheets, CSV and text documents. Leave a side out to keep the document's own margin. With `singlePage`, they go around the sheet, and a side left out has none. Margins that leave no room for the content answer 400.
 
   `fitToPagesWide` and `fitToPagesTall` shrink each sheet of a spreadsheet or a CSV to at most that many pages across and down. Leave one out for as many pages as the sheet needs. They answer 400 with `singlePage`.
 

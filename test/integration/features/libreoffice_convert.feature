@@ -1962,6 +1962,27 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the "foo.pdf" PDF should have content matching "Meteor" at page 1
 
+  # The margins go around the sheet, whose page grows by as much.
+  Scenario: POST /forms/libreoffice/convert (singlePage With Margins)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/singlepagesheets-scrolled.xlsx | file   |
+      | singlePage                | true                                    | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF first page should be 1010.9x1327.3 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/singlepagesheets-scrolled.xlsx | file   |
+      | singlePage                | true                                    | field  |
+      | marginTop                 | 1in                                     | field  |
+      | marginLeft                | 0.5in                                   | field  |
+      | nativePdfa                | PDF/A-2b                                | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF first page should be 1046.9x1399.3 points
+    Then the response PDF(s) should be valid "PDF/A-2b" with a tolerance of 0 failed rule(s)
+
   # See: https://github.com/gotenberg/gotenberg/issues/1722.
   Scenario: POST /forms/libreoffice/convert (Stages Disabled)
     Given I have a Gotenberg container with the following environment variable(s):
