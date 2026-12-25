@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
@@ -76,6 +77,10 @@ type document struct {
 // outputs. Without stages,
 // Run returns inputPaths.
 //
+// Run takes the working directory over: it removes what neither inputPaths nor
+// files name, then each document once the stages are done with it, inputs
+// included. On success, the paths it returns and files are left.
+//
 // A failure the request causes, such as a page range past the last page or a
 // wrong password, returns a 400 error naming the stage and the document.
 //
@@ -109,6 +114,9 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 			password = d.Password
 		}
 	}
+
+	stageFilePaths := slices.Collect(maps.Values(files))
+	ctx.KeepOnly(slices.Concat(inputPaths, stageFilePaths)...)
 
 	err := p.checkOutputCount(ctx, stages, docs, files, password)
 	if err != nil {
@@ -145,7 +153,7 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 			docs, err = p.merge(ctx, s, docs, password)
 			i++
 		case *splitStage:
-			docs, err = p.split(ctx, s, docs, password)
+			docs, err = p.split(ctx, s, docs, password, files)
 			i++
 		case *composeStage:
 			docs, err = p.compose(ctx, s, docs, password)
@@ -159,6 +167,8 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 		if err != nil {
 			return nil, err
 		}
+
+		ctx.KeepOnly(slices.Concat(documentPaths(docs), stageFilePaths)...)
 
 		// Only inputs may be encrypted: decrypt is the first stage, and it
 		// removes the encryption from everything it writes.
@@ -557,7 +567,7 @@ func documentNames(docs []document) string {
 }
 
 // split turns each document into several, numbered from 0 after it.
-func (p *Processor) split(ctx *api.Context, s *splitStage, docs []document, password string) ([]document, error) {
+func (p *Processor) split(ctx *api.Context, s *splitStage, docs []document, password string, files map[string]string) ([]document, error) {
 	parts := make([][]document, len(docs))
 
 	err := p.forEachInputPathIndexed(ctx, documentPaths(docs), func(i int, _ string) error {
@@ -566,6 +576,7 @@ func (p *Processor) split(ctx *api.Context, s *splitStage, docs []document, pass
 		if err != nil {
 			return &stageError{op: "split", filename: docs[i].filename, err: err}
 		}
+		removeConsumed(ctx, docs[i], files)
 
 		return nil
 	})
@@ -671,14 +682,35 @@ func (p *Processor) runEach(ctx *api.Context, run Stages, docs []document, passw
 	err := p.forEachInputPathIndexed(ctx, documentPaths(docs), func(i int, _ string) error {
 		var err error
 		out[i], err = p.runOne(ctx, run, docs[i], password, encryptionHandled, files, outcome)
+		if err != nil {
+			return err
+		}
+		removeConsumed(ctx, docs[i], files)
 
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return out, nil
+}
+
+// removeConsumed removes the file of d, whose stages have written their output
+// and closed their readers, before the next document is processed: many
+// documents would otherwise be on disk twice. It keeps a file of files, which
+// another stage may read.
+func removeConsumed(ctx *api.Context, d document, files map[string]string) {
+	for _, path := range files {
+		if path == d.path {
+			return
+		}
+	}
+
+	err := os.Remove(d.path)
+	if err != nil {
+		ctx.Log().WarnContext(ctx, fmt.Sprintf("remove '%s', which its stages are done with: %s", d.filename, err))
+	}
 }
 
 // runOne runs a run of stages on one document through a single litho

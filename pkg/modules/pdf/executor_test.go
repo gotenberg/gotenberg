@@ -248,7 +248,7 @@ func TestRun(t *testing.T) {
 				// compare what the second page draws: it was stamped without
 				// being rotated.
 				stamped := render(t, outputs[0], 2)
-				original := render(t, filepath.Join(filepath.Dir(outputs[0]), "pages_12.pdf"), 2)
+				original := render(t, filepath.Join(testdata, "pages_12.pdf"), 2)
 				if slices.Equal(stamped, original) {
 					t.Fatal("the stamps left the page unchanged")
 				}
@@ -722,7 +722,7 @@ func TestRemediatedProfilesOf(t *testing.T) {
 }
 
 func TestRunRepairFacturX(t *testing.T) {
-	ctx, paths := testContext(t, "page_1.pdf", "embed_1.xml", "invoice-en16931.xml")
+	ctx, paths := testContext(t, "page_1.pdf", "embed_1.xml")
 
 	_, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"Factur-X","xml":"embed_1.xml","level":"EN 16931"}]`), []string{paths["page_1.pdf"]}, map[string]string{"embed_1.xml": paths["embed_1.xml"]})
 	if err == nil {
@@ -733,18 +733,13 @@ func TestRunRepairFacturX(t *testing.T) {
 		t.Fatalf("embedding an XML that is no Cross-Industry Invoice: got %v, want an invalid input", err)
 	}
 
+	ctx, paths = testContext(t, "page_1.pdf", "invoice-en16931.xml")
+
 	embedded, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"Factur-X","xml":"invoice-en16931.xml","level":"EN 16931"}]`), []string{paths["page_1.pdf"]}, map[string]string{"invoice-en16931.xml": paths["invoice-en16931.xml"]})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	repaired, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"Factur-X"}]`), embedded, nil)
-	if err != nil {
-		t.Fatalf("repair an embedded invoice: %v", err)
-	}
-
-	// A repair leaves the XML as it is: it must not add a violation to the
-	// ones the document already had.
 	fatals := func(path string) []string {
 		report, err := openOutput(t, path).ValidateFacturXReport(context.Background())
 		if err != nil {
@@ -759,12 +754,22 @@ func TestRunRepairFacturX(t *testing.T) {
 		return out
 	}
 
-	before, after := fatals(embedded[0]), fatals(repaired[0])
-	for _, v := range after {
+	before := fatals(embedded[0])
+
+	repaired, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"Factur-X"}]`), embedded, nil)
+	if err != nil {
+		t.Fatalf("repair an embedded invoice: %v", err)
+	}
+
+	// A repair leaves the XML as it is: it must not add a violation to the
+	// ones the document already had.
+	for _, v := range fatals(repaired[0]) {
 		if !slices.Contains(before, v) {
 			t.Errorf("the repair added a violation: %s", v)
 		}
 	}
+
+	ctx, paths = testContext(t, "page_1.pdf")
 
 	_, err = testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"Factur-X"}]`), []string{paths["page_1.pdf"]}, nil)
 	if err == nil {
@@ -1031,8 +1036,9 @@ func TestRunOptimize(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if fileSize(t, outputs[0]) >= fileSize(t, paths["pages_12.pdf"]) || !hasObjectStreams(t, outputs[0]) {
-			t.Fatalf("optimized %d bytes from %d, with object streams %t: want smaller and packed", fileSize(t, outputs[0]), fileSize(t, paths["pages_12.pdf"]), hasObjectStreams(t, outputs[0]))
+		original := filepath.Join(testdata, "pages_12.pdf")
+		if fileSize(t, outputs[0]) >= fileSize(t, original) || !hasObjectStreams(t, outputs[0]) {
+			t.Fatalf("optimized %d bytes from %d, with object streams %t: want smaller and packed", fileSize(t, outputs[0]), fileSize(t, original), hasObjectStreams(t, outputs[0]))
 		}
 	})
 

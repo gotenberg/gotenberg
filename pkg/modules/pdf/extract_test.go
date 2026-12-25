@@ -18,55 +18,55 @@ import (
 )
 
 func TestExtractAttachments(t *testing.T) {
-	processor := testProcessor()
-	ctx, paths := testContext(t, "page_1.pdf", "page_2.pdf", "embed_1.xml", "embed_2.xml")
-	files := map[string]string{"embed_1.xml": paths["embed_1.xml"], "embed_2.xml": paths["embed_2.xml"], "page_2.pdf": paths["page_2.pdf"]}
-
-	attached, err := processor.Run(ctx, mustStages(t, `[{"op":"attach","file":"embed_1.xml"},{"op":"attach","file":"embed_2.xml"},{"op":"attach","file":"page_2.pdf"}]`), []string{paths["page_1.pdf"]}, files)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	for _, tc := range []struct {
 		name    string
 		stages  string
-		inputs  []string
+		plain   bool
 		want    map[string]string
 		wantErr string
 	}{
 		{
 			name:   "every attachment",
 			stages: `[{"op":"extract-attachments"}]`,
-			inputs: attached,
 			want:   map[string]string{"page_1_embed_1.xml": "embed_1.xml", "page_1_embed_2.xml": "embed_2.xml", "page_1_page_2.pdf": "page_2.pdf"},
 		},
 		{
 			name:   "one attachment",
 			stages: `[{"op":"extract-attachments","name":"embed_2.xml"}]`,
-			inputs: attached,
 			want:   map[string]string{"page_1_embed_2.xml": "embed_2.xml"},
 		},
 		{
 			name:   "after an encryption",
 			stages: `[{"op":"encrypt","userPassword":"u"},{"op":"extract-attachments","name":"embed_1.xml"}]`,
-			inputs: attached,
 			want:   map[string]string{"page_1_embed_1.xml": "embed_1.xml"},
 		},
 		{
 			name:    "a missing attachment",
 			stages:  `[{"op":"extract-attachments","name":"nope.xml"}]`,
-			inputs:  attached,
 			wantErr: `Stage 'extract-attachments' failed on 'page_1.pdf': no attachment named "nope.xml"; the PDF's attachments are: embed_1.xml, embed_2.xml, page_2.pdf`,
 		},
 		{
 			name:    "no attachment",
 			stages:  `[{"op":"extract-attachments"}]`,
-			inputs:  []string{paths["page_1.pdf"]},
+			plain:   true,
 			wantErr: `Stage 'extract-attachments' failed on 'page_1.pdf': the PDF has no attachments`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			outputs, err := processor.Run(ctx, mustStages(t, tc.stages), tc.inputs, files)
+			processor := testProcessor()
+			ctx, paths := testContext(t, "page_1.pdf", "page_2.pdf", "embed_1.xml", "embed_2.xml")
+			files := map[string]string{"embed_1.xml": paths["embed_1.xml"], "embed_2.xml": paths["embed_2.xml"], "page_2.pdf": paths["page_2.pdf"]}
+			inputs := []string{paths["page_1.pdf"]}
+
+			if !tc.plain {
+				var err error
+				inputs, err = processor.Run(ctx, mustStages(t, `[{"op":"attach","file":"embed_1.xml"},{"op":"attach","file":"embed_2.xml"},{"op":"attach","file":"page_2.pdf"}]`), inputs, files)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			outputs, err := processor.Run(ctx, mustStages(t, tc.stages), inputs, files)
 			if tc.wantErr != "" {
 				status, message := api.ParseError(err)
 				if status != http.StatusBadRequest || message != tc.wantErr {
@@ -81,7 +81,7 @@ func TestExtractAttachments(t *testing.T) {
 			}
 
 			// The final document comes first, then the attachments.
-			extracted := outputs[len(tc.inputs):]
+			extracted := outputs[len(inputs):]
 			if len(extracted) != len(tc.want) {
 				t.Fatalf("%d attachments, want %d", len(extracted), len(tc.want))
 			}

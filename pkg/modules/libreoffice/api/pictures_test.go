@@ -382,6 +382,11 @@ func TestApi_Pdf_DownscaleImagesTo(t *testing.T) {
 			if filepath.Base(got) != filepath.Base(src) {
 				t.Errorf("LibreOffice read %s, want the document's own name", got)
 			}
+
+			_, err = os.Stat(got)
+			if removed := errors.Is(err, os.ErrNotExist); removed != tc.downscaled {
+				t.Errorf("the file LibreOffice read is gone: %t, want %t", removed, tc.downscaled)
+			}
 		})
 	}
 }

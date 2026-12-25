@@ -795,13 +795,18 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	span.SetAttributes(conversionRequestAttributes(inputPath, options)...)
 
 	// Once, before the retries: a crash changes neither the chunks nor the
-	// pictures.
-	inputPath, err := withoutLocalPictures(ctx, logger, inputPath)
+	// pictures. The copies go with the conversion: each is as large as the
+	// document, and a request may convert many.
+	original := inputPath
+	inputPath, err := withoutLocalPictures(ctx, logger, original)
 	if err != nil {
 		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
 	}
+	defer removeCopy(ctx, logger, original, inputPath)
+
 	if options.DownscaleImagesTo > 0 {
 		inputPath = downscaledInput(ctx, logger, inputPath, options.DownscaleImagesTo)
+		defer removeCopy(ctx, logger, original, inputPath)
 	}
 
 	err = a.convert(ctx, logger, span, inputPath, outputPath, options)
@@ -1234,6 +1239,19 @@ func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string,
 	}
 
 	return dst
+}
+
+// removeCopy removes copied, a copy of the document at inputPath in a folder of
+// its own (see [copyPath]), unless it is that document.
+func removeCopy(ctx context.Context, logger *slog.Logger, inputPath, copied string) {
+	if copied == inputPath {
+		return
+	}
+
+	err := os.RemoveAll(filepath.Dir(copied))
+	if err != nil {
+		logger.WarnContext(ctx, fmt.Sprintf("remove the copy of the document: %s", err))
+	}
 }
 
 // conversionRequestAttributes derives low-cardinality attributes describing the
