@@ -133,6 +133,71 @@ func TestNewContext_DebugLogOmitsFormValues(t *testing.T) {
 	}
 }
 
+// The working directory of a request holds the client's files: when its removal
+// fails, the next request to end removes it.
+func TestNewContext_NextRequestRemovesALeftWorkingDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file whatever the mode of its directory")
+	}
+
+	fs := gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
+	t.Cleanup(func() { _ = os.RemoveAll(fs.WorkingDirPath()) })
+
+	start := func() (*Context, context.CancelFunc) {
+		body := new(bytes.Buffer)
+		writer := multipart.NewWriter(body)
+		file, err := writer.CreateFormFile("files", "a.txt")
+		if err != nil {
+			t.Fatalf("create form file: %v", err)
+		}
+		_, _ = file.Write([]byte("hello"))
+		_ = writer.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/forms/pdf/merge", body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+
+		ctx, cancel, err := newContext(echo.New().NewContext(req, httptest.NewRecorder()), slog.New(slog.DiscardHandler), fs, 10*time.Second, gotenberg.Limit{}, downloadFromConfig{disable: true}, archiveConfig{})
+		if err != nil {
+			t.Fatalf("newContext returned error: %v", err)
+		}
+
+		return ctx, cancel
+	}
+
+	left, cancelLeft := start()
+	// Without write access to the directory, its files stay.
+	err := os.Chmod(left.dirPath, 0o500) //nolint:gosec // G302: a directory needs its execute bit.
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelLeft()
+
+	_, err = os.Stat(left.dirPath)
+	if err != nil {
+		t.Fatalf("want the removal to fail, got stat = %v", err)
+	}
+
+	// It cannot be removed yet, and must not be forgotten.
+	_, cancel := start()
+	cancel()
+
+	err = os.Chmod(left.dirPath, 0o700) //nolint:gosec // G302: a directory needs its execute bit.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, cancel = start()
+	cancel()
+
+	entries, err := os.ReadDir(fs.WorkingDirPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("working directories left: %v", entries)
+	}
+}
+
 // Concurrent downloadFrom entries must not race on the shared maps
 // (ctx.files, ctx.diskToOriginal). Run under -race
 // to catch the data race; without -race a sufficient number of entries

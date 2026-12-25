@@ -261,6 +261,51 @@ func (b *uploadBody) failure(ctx context.Context, timeout time.Duration) error {
 	)
 }
 
+// workingDirs removes the working directories of the requests.
+var workingDirs workingDirRemover
+
+// workingDirRemover removes working directories, and keeps the ones it failed
+// to remove for its next call. A removal needs file descriptors, so it fails
+// when the machine has none left, and nothing else would ever remove what is
+// then the client's files.
+type workingDirRemover struct {
+	mu   sync.Mutex
+	left []string
+}
+
+// remove removes the directory at path, then the ones left by previous calls.
+// Its error is the one of path alone.
+func (r *workingDirRemover) remove(path string) error {
+	err := os.RemoveAll(path)
+	if err != nil {
+		r.keep(path)
+
+		return err
+	}
+
+	// Not under the lock: other requests end meanwhile.
+	r.mu.Lock()
+	left := r.left
+	r.left = nil
+	r.mu.Unlock()
+
+	for _, dir := range left {
+		err = os.RemoveAll(dir)
+		if err != nil {
+			r.keep(dir)
+		}
+	}
+
+	return nil
+}
+
+func (r *workingDirRemover) keep(path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.left = append(r.left, path)
+}
+
 // newContext returns a [Context] by parsing a "multipart/form-data" request.
 func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSystem, timeout time.Duration, bodyLimit gotenberg.Limit, downloadFromCfg downloadFromConfig, archiveCfg archiveConfig) (*Context, context.CancelFunc, error) {
 	processCtx, processCancel := context.WithTimeout(echoCtx.Request().Context(), timeout)
@@ -298,9 +343,9 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 				return
 			}
 
-			err := os.RemoveAll(ctx.dirPath)
+			err := workingDirs.remove(ctx.dirPath)
 			if err != nil {
-				ctx.logger.ErrorContext(context.Background(), fmt.Sprintf("remove context's working directory: %s", err))
+				ctx.logger.ErrorContext(context.Background(), fmt.Sprintf("remove context's working directory, the next request to end tries again: %s", err))
 
 				return
 			}
