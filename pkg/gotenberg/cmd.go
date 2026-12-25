@@ -125,13 +125,11 @@ func (cmd *Cmd) pipeOutput() error {
 }
 
 // Kill kills the unix process and all its children without creating orphans.
+// It does nothing if the process has not started.
 //
 // See https://medium.com/@felixge/killing-a-child-process-and-all-of-its-children-in-go-54079af94773.
 func (cmd *Cmd) Kill() error {
-	if cmd.process == nil {
-		// We cannot use the logger here, because for whatever reason using it
-		// result to a panic.
-		// cmd.logger.Debug("no process, skip killing")
+	if cmd.process == nil || cmd.process.Process == nil || cmd.process.Process.Pid <= 0 {
 		return nil
 	}
 
