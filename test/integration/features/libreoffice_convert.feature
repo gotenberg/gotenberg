@@ -665,6 +665,47 @@ Feature: /forms/libreoffice/convert
     Then the "foo.pdf" PDF should have content matching "Sheet Two" at page 2
     Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
 
+  # Each document links to files beside and above it, to a file by its absolute
+  # path, to a place it has and, but for the DOCX, to one it does not have. A
+  # relative link stays relative: it never leads to a folder of the server.
+  Scenario: POST /forms/libreoffice/convert (Relative Links)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-relative-links.docx | file   |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../up.xlsx, file:///srv/report.docx, https://example.com/, other.odt, sub/page.html#part"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-relative-links.fods | file   |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../up.xlsx, file:///srv/report.docx, https://example.com/, other.odt, sub/page.html#part"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-relative-links.html | file   |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../up.xlsx, file:///srv/report.docx, https://example.com/, other.odt, sub/page.html#part"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                       | testdata/libreoffice-relative-links.docx | file   |
+      | convertOooTargetToPdfTarget | true                                     | field  |
+      | nativePdfa                  | PDF/A-2b                                 | field  |
+      | Gotenberg-Output-Filename   | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../up.xlsx, file:///srv/report.docx, https://example.com/, other.pdf, sub/page.html#part"
+    Then the response PDF(s) should be valid "PDF/A-2b" with a tolerance of 0 failed rule(s)
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-relative-links.fods | file   |
+      | exportLinksRelativeFsys   | true                                     | field  |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../../../srv/report.docx, ../up.xlsx, https://example.com/, other.odt, sub/page.html#part"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-relative-links.fods | file   |
+      | singlePage                | true                                     | field  |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, ../../../shared/plan.docx, ../up.xlsx, file:///srv/report.docx, https://example.com/, other.odt, sub/page.html#part"
+
   # The pages are the sheets that print, once the hidden, unselected and empty
   # ones are out.
   Scenario: POST /forms/libreoffice/convert (Native Pages With Single Page)
@@ -1112,6 +1153,27 @@ Feature: /forms/libreoffice/convert
       """
       The margins leave no room for the content on a page of the document 'libreoffice-page-setup.csv'. Lower the 'marginLeft' form field.
       """
+    # Only the second sheet is too short for these margins: they need no room on
+    # a sheet that does not print.
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/libreoffice-page-setup.fods | file  |
+      | marginTop    | 110mm                                | field |
+      | marginBottom | 110mm                                | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      The margins leave no room for the content on a page of the document 'libreoffice-page-setup.fods'. Lower the 'marginTop' and 'marginBottom' form fields.
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | marginTop                 | 110mm                                | field  |
+      | marginBottom              | 110mm                                | field  |
+      | sheets                    | ["Wide"]                             | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/pdf"
+    Then the "foo.pdf" PDF should have 21 page(s)
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files        | testdata/page_1.docx | file  |
       | paperSize    | A5                   | field |
