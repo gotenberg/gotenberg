@@ -12,50 +12,58 @@ import (
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
-// minDocumentLimit is how many documents a request may ask its splits for
-// whatever its PDFs hold. A request whose PDFs have more pages may ask for one
-// per page.
-const minDocumentLimit = 1000
+// minOutputLimit is how many documents a request may ask its splits for, and
+// how many images its render stage, whatever its PDFs hold. A request whose
+// PDFs have more pages may ask for one of each per page.
+const minOutputLimit = 1000
 
 // maxCountedPages caps the page counts of [documentCounter], which stages may
 // multiply far past any PDF, so that no sum overflows an int.
 const maxCountedPages = 1 << 30
 
-// checkDocumentCount refuses stages that ask for more documents than
-// [minDocumentLimit] and than the pages of the PDFs the request gives, inputs
-// and inserted files: a few overlapping "ranges", or a few splits in a row,
-// would fill the disk otherwise.
+// checkOutputCount refuses stages that ask for more documents, or for more
+// images, than [minOutputLimit] and than the pages of the PDFs the request
+// gives, inputs and inserted files: a few overlapping "ranges", a few splits
+// in a row, or the render of a composition of many pages, would fill the disk
+// otherwise.
 //
-// It counts the inputs, plus what every split adds to the documents it gets:
-// the documents the request ends with, and the ones its merges take in. It
-// works from page counts, before any stage writes, at a cost that grows with
-// the stages and with that limit, never with the documents asked for.
+// Documents and images are counted apart, each against that limit: a PDF split
+// into its pages, each then rendered, asks for as many of both as it has
+// pages, which no sum of the two could tell from a request that multiplies
+// them.
+//
+// The documents are the inputs, plus what every split adds to the ones it
+// gets: those the request ends with, and those its merges take in. The images
+// are the pages the render stage selects in the documents it gets. Both come
+// from page counts, before any stage writes, at a cost that grows with the
+// stages and with that limit, never with what is asked for.
 //
 // It returns nil on a stage whose outcome it cannot tell, such as an invalid
 // page range: the stages fail there too, and their error says why.
-func (p *Processor) checkDocumentCount(ctx *api.Context, stages Stages, inputs []document, files map[string]string, password string) error {
-	last, lastEvery := -1, -1
+func (p *Processor) checkOutputCount(ctx *api.Context, stages Stages, inputs []document, files map[string]string, password string) error {
+	// The last stage to count, and the last one whose count depends on the
+	// pages of each document.
+	last, lastPages := -1, -1
 	for i, s := range stages {
-		split, ok := s.(*splitStage)
-		if !ok {
-			continue
-		}
-
-		last = i
-		if split.Every != nil {
-			lastEvery = i
+		switch s := s.(type) {
+		case *splitStage:
+			last = i
+			if s.Every != nil {
+				lastPages = i
+			}
+		case *renderStage:
+			last, lastPages = i, i
 		}
 	}
 
-	if last < 0 || splitsPagesOnce(stages[:last+1]) {
+	if withinPages(stages[:last+1]) {
 		return nil
 	}
 
 	counter := &documentCounter{processor: p, ctx: ctx, inputs: inputs, files: files, password: password, inserted: make(map[string]int)}
 
-	// The pages of each document, which only a split by "every" depends on.
 	var pages []int
-	if lastEvery >= 0 {
+	if lastPages >= 0 {
 		var err error
 		pages, err = counter.inputPages()
 		if err != nil {
@@ -73,21 +81,30 @@ func (p *Processor) checkDocumentCount(ctx *api.Context, stages Stages, inputs [
 			asked += parts - count
 			count = parts
 
-			if asked > minDocumentLimit {
-				limit, err := counter.limit(stages)
-				if err != nil {
-					return ctx.Err()
-				}
+			fix := `List fewer "ranges"`
+			if s.Every != nil {
+				fix = `Set a larger "every"`
+			}
 
-				if asked > limit {
-					return documentCountError(s, asked, limit)
-				}
+			err := counter.check(stages, s, asked, "documents", fix)
+			if err != nil {
+				return err
+			}
+		case *renderStage:
+			images, err := counter.images(s, pages)
+			if err != nil {
+				return ctx.Err()
+			}
+
+			err = counter.check(stages, s, images, "images", `Select fewer "pages"`)
+			if err != nil {
+				return err
 			}
 		case *mergeStage, *composeStage:
 			count = min(count, 1)
 		}
 
-		if i < lastEvery {
+		if i < lastPages {
 			var err error
 			pages, err = counter.after(s, pages)
 			if err != nil {
@@ -99,18 +116,24 @@ func (p *Processor) checkDocumentCount(ctx *api.Context, stages Stages, inputs [
 	return nil
 }
 
-// splitsPagesOnce reports whether the only split of stages, the last one, cuts
-// the pages of the inputs by "every": it cannot make more documents than they
-// have pages, and needs no count.
-func splitsPagesOnce(stages Stages) bool {
-	for _, s := range stages[:len(stages)-1] {
-		switch s.(type) {
-		case *splitStage, *insertStage, *composeStage:
+// withinPages reports whether stages cannot ask for more documents, nor for
+// more images, than the inputs have pages, so that nothing needs a count: none
+// adds a page or repeats one, and their only split cuts by "every".
+func withinPages(stages Stages) bool {
+	splits := 0
+	for _, s := range stages {
+		switch s := s.(type) {
+		case *insertStage, *composeStage:
 			return false
+		case *splitStage:
+			splits++
+			if splits > 1 || s.Every == nil {
+				return false
+			}
 		}
 	}
 
-	return stages[len(stages)-1].(*splitStage).Every != nil
+	return true
 }
 
 // parts returns how many documents s makes of count documents. pages holds
@@ -126,23 +149,6 @@ func (s *splitStage) parts(count int64, pages []int) int64 {
 	}
 
 	return parts
-}
-
-// documentCountError is the answer to a request whose split stage s brings it
-// to asked documents, past limit.
-func documentCountError(s *splitStage, asked, limit int64) error {
-	fix := `List fewer "ranges"`
-	if s.Every != nil {
-		fix = `Set a larger "every"`
-	}
-
-	return api.WrapError(
-		fmt.Errorf("stages ask for %d documents, past the maximum of %d", asked, limit),
-		api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf(
-			"Stage 'split' brings the request to %d documents, past the maximum of %d: one per page of its PDFs, or %d when they have fewer pages. %s, or send several requests",
-			asked, limit, minDocumentLimit, fix,
-		)),
-	)
 }
 
 // documentCounter follows the page counts of the documents of a request
@@ -214,9 +220,9 @@ func (c *documentCounter) filePages(path, password string) (int, error) {
 	return r.PageCount(c.ctx)
 }
 
-// limit returns the most documents the request may ask for: the pages of its
-// inputs and of the files stages insert, each file once, or
-// [minDocumentLimit]. A file that cannot be read adds none.
+// limit returns the most documents, and the most images, stages may ask for:
+// the pages of the inputs and of the files stages insert, each file once, or
+// [minOutputLimit]. A file that cannot be read adds none.
 func (c *documentCounter) limit(stages Stages) (int64, error) {
 	pages, err := c.inputPages()
 	if err != nil {
@@ -243,7 +249,53 @@ func (c *documentCounter) limit(stages Stages) (int64, error) {
 		total += int64(n)
 	}
 
-	return max(total, minDocumentLimit), nil
+	return max(total, minOutputLimit), nil
+}
+
+// check refuses asked outputs, documents or images, past the limit of stages.
+// s is the stage that brings the request there, and fix what to change in it.
+func (c *documentCounter) check(stages Stages, s stage, asked int64, outputs, fix string) error {
+	if asked <= minOutputLimit {
+		return nil
+	}
+
+	limit, err := c.limit(stages)
+	if err != nil {
+		return c.ctx.Err()
+	}
+
+	if asked <= limit {
+		return nil
+	}
+
+	return api.WrapError(
+		fmt.Errorf("stages ask for %d %s, past the maximum of %d", asked, outputs, limit),
+		api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf(
+			"Stage '%s' brings the request to %d %s, past the maximum of %d: one per page of its PDFs, or %d when they have fewer pages. %s, or send several requests",
+			s.op(), asked, outputs, limit, minOutputLimit, fix,
+		)),
+	)
+}
+
+// images returns how many images s makes of documents of pages pages.
+func (c *documentCounter) images(s *renderStage, pages []int) (int64, error) {
+	var images int64
+	for _, n := range pages {
+		err := c.ctx.Err()
+		if err != nil {
+			return 0, err
+		}
+
+		if strings.TrimSpace(s.Pages) != "" {
+			n, err = countPages(s.Pages, n)
+			if err != nil {
+				return 0, err
+			}
+		}
+		images += int64(n)
+	}
+
+	return images, nil
 }
 
 // after returns the page counts of the documents s makes of documents of
@@ -300,7 +352,7 @@ func (c *documentCounter) after(s stage, pages []int) ([]int, error) {
 
 // afterSplit returns the page counts of the parts s makes of documents of
 // pages pages. The parts are within the limit: see
-// [Processor.checkDocumentCount].
+// [Processor.checkOutputCount].
 func (c *documentCounter) afterSplit(s *splitStage, pages []int) ([]int, error) {
 	var parts []int
 

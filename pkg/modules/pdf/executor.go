@@ -110,6 +110,11 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 		}
 	}
 
+	err := p.checkOutputCount(ctx, stages, docs, files, password)
+	if err != nil {
+		return nil, err
+	}
+
 	// Render and the extractions come last, and write no document: they read
 	// the final ones.
 	var final stage
@@ -123,11 +128,6 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 	// decrypt stage without a password counts: an owner-password-only PDF
 	// opens with an empty user password.
 	encryptionHandled := slices.ContainsFunc(stages, func(s stage) bool { return s.op() == "encrypt" || s.op() == "decrypt" })
-
-	err := p.checkDocumentCount(ctx, stages, docs, files, password)
-	if err != nil {
-		return nil, err
-	}
 
 	for i := 0; i < len(stages); {
 		switch s := stages[i].(type) {

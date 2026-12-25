@@ -60,6 +60,25 @@ Feature: /forms/pdf/render
       | page_1_1.png |
     Then the "page_1_1.png" image pixel at 125,300 should be "#000000"
 
+  Scenario: POST /forms/pdf/pipe (Too Many Images)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/pages_3.pdf                                                                      | file  |
+      | stages | [{"op":"compose","paperSize":"A4","placements":[{"page":1001}]},{"op":"render","dpi":10}] | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'render' brings the request to 1001 images, past the maximum of 1000: one per page of its PDFs, or 1000 when they have fewer pages. Select fewer "pages", or send several requests
+      """
+
+  Scenario: POST /forms/pdf/render (Every Page Of A Long PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/render" endpoint with the following form data and header(s):
+      | files | testdata/pages_1100.pdf | file  |
+      | dpi   | 10                      | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/zip"
+
   Scenario: POST /forms/pdf/render (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/render" endpoint with the following form data and header(s):

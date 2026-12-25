@@ -27,10 +27,10 @@ func jsonRanges(count int, spec string) string {
 	return "[" + strings.Join(ranges, ",") + "]"
 }
 
-// A request may ask its splits for 1000 documents, or for one per page of its
-// PDFs when they have more. pages_1100.pdf has 1100 pages, pages_12.pdf 12,
-// and pages_3.pdf 3.
-func TestCheckDocumentCount(t *testing.T) {
+// A request may ask its splits for 1000 documents and its render stage for
+// 1000 images, or for one of each per page of its PDFs when they have more.
+// pages_1100.pdf has 1100 pages, pages_12.pdf 12, and pages_3.pdf 3.
+func TestCheckOutputCount(t *testing.T) {
 	split := func(ranges string) string { return `{"op":"split","ranges":` + ranges + `}` }
 
 	for _, tc := range []struct {
@@ -38,8 +38,9 @@ func TestCheckDocumentCount(t *testing.T) {
 		inputs   []string
 		stages   string
 		// asked and limit are those of the answer, 0 for a request within the
-		// limit.
+		// limit, and outputs what it counts, "documents" when empty.
 		asked, limit int
+		outputs      string
 		fix          string
 	}{
 		{scenario: "1000 ranges", inputs: []string{"pages_3.pdf"}, stages: split(jsonRanges(1000, "1-"))},
@@ -62,6 +63,14 @@ func TestCheckDocumentCount(t *testing.T) {
 		{scenario: "every page of a composition", inputs: []string{"pages_12.pdf"}, stages: `{"op":"compose","paperSize":"A4","placements":[{"page":5000}]},{"op":"split","every":1}`, asked: 5000, limit: 1000, fix: `Set a larger "every"`},
 		{scenario: "ranges with an input that is no PDF", inputs: []string{"pages_3.pdf", "page.html"}, stages: split(jsonRanges(1000, "1")) + `,{"op":"split","every":1}`, asked: 2000, limit: 1000, fix: `List fewer "ranges"`},
 		{scenario: "ranges before an insert that fails", inputs: []string{"pages_3.pdf"}, stages: split(jsonRanges(1001, "1")) + `,{"op":"insert","source":"page.html"}`, asked: 1001, limit: 1000, fix: `List fewer "ranges"`},
+		{scenario: "an image per page", inputs: []string{"pages_1100.pdf"}, stages: `{"op":"render"}`},
+		{scenario: "an image and a document per page", inputs: []string{"pages_1100.pdf"}, stages: split(jsonRanges(1100, "%d")) + `,{"op":"render"}`},
+		{scenario: "an image per page of overlapping ranges", inputs: []string{"pages_12.pdf"}, stages: split(jsonRanges(100, "1-11")) + `,{"op":"render"}`, asked: 1100, limit: 1000, outputs: "images", fix: `Select fewer "pages"`},
+		{scenario: "the first page of overlapping ranges", inputs: []string{"pages_12.pdf"}, stages: split(jsonRanges(100, "1-11")) + `,{"op":"render","pages":"1"}`},
+		{scenario: "an image per page of a composition", inputs: []string{"pages_12.pdf"}, stages: `{"op":"compose","paperSize":"A4","placements":[{"page":5000}]},{"op":"render"}`, asked: 5000, limit: 1000, outputs: "images", fix: `Select fewer "pages"`},
+		{scenario: "a few images of a composition", inputs: []string{"pages_12.pdf"}, stages: `{"op":"compose","paperSize":"A4","placements":[{"page":5000}]},{"op":"render","pages":"last"}`},
+		{scenario: "an image per page with an inserted file", inputs: []string{"pages_12.pdf"}, stages: `{"op":"insert","source":"pages_1100.pdf"},{"op":"render"}`},
+		{scenario: "an image per page with a file inserted twice", inputs: []string{"pages_12.pdf"}, stages: strings.Repeat(`{"op":"insert","source":"pages_1100.pdf"},`, 2) + `{"op":"merge"},{"op":"render"}`, asked: 2212, limit: 1112, outputs: "images", fix: `Select fewer "pages"`},
 		{scenario: "no split", inputs: []string{"pages_3.pdf"}, stages: `{"op":"merge"}`},
 		// The stages fail on it, and say why.
 		{scenario: "an invalid range", inputs: []string{"pages_3.pdf"}, stages: split(`["9"]`) + `,{"op":"split","every":1}`},
@@ -80,7 +89,7 @@ func TestCheckDocumentCount(t *testing.T) {
 				inputs = append(inputs, document{path: paths[name], filename: name})
 			}
 
-			err = testProcessor().checkDocumentCount(ctx, mustStages(t, "["+tc.stages+"]"), inputs, paths, "")
+			err = testProcessor().checkOutputCount(ctx, mustStages(t, "["+tc.stages+"]"), inputs, paths, "")
 			if tc.asked == 0 {
 				if err != nil {
 					t.Fatalf("got %v, want no error", err)
@@ -89,7 +98,12 @@ func TestCheckDocumentCount(t *testing.T) {
 				return
 			}
 
-			want := fmt.Sprintf("Stage 'split' brings the request to %d documents, past the maximum of %d: one per page of its PDFs, or 1000 when they have fewer pages. %s, or send several requests", tc.asked, tc.limit, tc.fix)
+			op, outputs := "split", "documents"
+			if tc.outputs == "images" {
+				op, outputs = "render", tc.outputs
+			}
+
+			want := fmt.Sprintf("Stage '%s' brings the request to %d %s, past the maximum of %d: one per page of its PDFs, or 1000 when they have fewer pages. %s, or send several requests", op, tc.asked, outputs, tc.limit, tc.fix)
 			status, message := api.ParseError(err)
 			if status != http.StatusBadRequest || message != want {
 				t.Errorf("got %d %q, want 400 %q", status, message, want)
@@ -99,34 +113,42 @@ func TestCheckDocumentCount(t *testing.T) {
 }
 
 // The request is refused before a stage writes a file.
-func TestRun_TooManyDocumentsWritesNothing(t *testing.T) {
-	ctx, paths := testContext(t, "pages_3.pdf")
+func TestRun_TooManyOutputsWritesNothing(t *testing.T) {
+	split := `,{"op":"split","ranges":` + jsonRanges(30, "1-") + `}`
 
-	before, err := os.ReadDir(ctx.DirPath())
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct{ scenario, stages, want string }{
+		{"documents", strings.Repeat(split, 3), "27000 documents"},
+		{"images", `,{"op":"compose","paperSize":"A4","placements":[{"page":2000}]},{"op":"render","dpi":1}`, "2000 images"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			ctx, paths := testContext(t, "pages_3.pdf")
 
-	stages := strings.Repeat(`,{"op":"split","ranges":`+jsonRanges(30, "1-")+`}`, 3)
-	_, err = testProcessor().Run(ctx, mustStages(t, `[{"op":"rotate","angle":90}`+stages+`]`), []string{paths["pages_3.pdf"]}, nil)
+			before, err := os.ReadDir(ctx.DirPath())
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	status, message := api.ParseError(err)
-	if status != http.StatusBadRequest || !strings.Contains(message, "27000 documents") {
-		t.Fatalf("got %d %q, want a 400 naming 27000 documents", status, message)
-	}
+			_, err = testProcessor().Run(ctx, mustStages(t, `[{"op":"rotate","angle":90}`+tc.stages+`]`), []string{paths["pages_3.pdf"]}, nil)
 
-	after, err := os.ReadDir(ctx.DirPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) != len(before) {
-		t.Errorf("%d files written, want none", len(after)-len(before))
+			status, message := api.ParseError(err)
+			if status != http.StatusBadRequest || !strings.Contains(message, tc.want) {
+				t.Fatalf("got %d %q, want a 400 naming %s", status, message, tc.want)
+			}
+
+			after, err := os.ReadDir(ctx.DirPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != len(before) {
+				t.Errorf("%d files written, want none", len(after)-len(before))
+			}
+		})
 	}
 }
 
 // Merges and splits in a row multiply pages far past what a PDF holds: the
 // count must not follow them in memory.
-func TestCheckDocumentCount_BoundsTheWork(t *testing.T) {
+func TestCheckOutputCount_BoundsTheWork(t *testing.T) {
 	ctx, paths := testContext(t, "pages_12.pdf")
 	inputs := []document{{path: paths["pages_12.pdf"], filename: "pages_12.pdf"}}
 	stages := mustStages(t, `[`+strings.Repeat(`{"op":"split","ranges":["1-","1-","1-","1-","1-","1-","1-","1-"]},{"op":"merge"},`, 40)+`{"op":"split","every":1}]`)
@@ -134,7 +156,7 @@ func TestCheckDocumentCount_BoundsTheWork(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 
-	err := testProcessor().checkDocumentCount(ctx, stages, inputs, paths, "")
+	err := testProcessor().checkOutputCount(ctx, stages, inputs, paths, "")
 
 	runtime.ReadMemStats(&after)
 
@@ -147,7 +169,7 @@ func TestCheckDocumentCount_BoundsTheWork(t *testing.T) {
 	}
 }
 
-func TestCheckDocumentCount_StopsWithTheContext(t *testing.T) {
+func TestCheckOutputCount_StopsWithTheContext(t *testing.T) {
 	ctx, paths := testContext(t, "pages_12.pdf")
 
 	canceled, cancel := context.WithCancel(context.Background())
@@ -157,7 +179,7 @@ func TestCheckDocumentCount_StopsWithTheContext(t *testing.T) {
 	inputs := []document{{path: paths["pages_12.pdf"], filename: "pages_12.pdf"}}
 	stages := mustStages(t, `[{"op":"split","ranges":["1","2"]},{"op":"split","every":1}]`)
 
-	err := testProcessor().checkDocumentCount(ctx, stages, inputs, paths, "")
+	err := testProcessor().checkOutputCount(ctx, stages, inputs, paths, "")
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v, want context.Canceled", err)
 	}
