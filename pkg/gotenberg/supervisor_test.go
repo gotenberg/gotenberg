@@ -3,6 +3,7 @@ package gotenberg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -920,6 +921,116 @@ func TestProcessSupervisor_doRestart_SkipsRestartedProcess(t *testing.T) {
 
 	if stopCalls.Load() != 0 {
 		t.Fatal("expected no restart of a process another task already restarted")
+	}
+}
+
+// TestProcessSupervisor_ensureHealthy_DuringRestart checks that a task which
+// meets the restart of another gives up its slot, which that restart drains,
+// and runs on no process that is about to stop.
+func TestProcessSupervisor_ensureHealthy_DuringRestart(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		restart  func(ps *processSupervisor)
+	}{
+		{scenario: "holding the lock", restart: func(ps *processSupervisor) { ps.restartMutex.Lock() }},
+		{scenario: "draining the slots", restart: func(ps *processSupervisor) {
+			ps.restartMutex.Lock()
+			ps.isRestarting.Store(true)
+		}},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			logger := slog.New(slog.DiscardHandler)
+			process := &ProcessMock{
+				StartMock:   func(_ context.Context, logger *slog.Logger) error { return nil },
+				StopMock:    func(logger *slog.Logger) error { return nil },
+				HealthyMock: func(logger *slog.Logger) bool { return false },
+			}
+			ps := newTestSupervisor(t, logger, process, 0, 0, 2, 0)
+			ps.firstStart.Store(true)
+			tc.restart(ps)
+
+			done := make(chan error, 1)
+			go func() { done <- ps.ensureHealthy(context.Background()) }()
+
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrProcessAlreadyRestarting) {
+					t.Fatalf("got %v, want %v", err, ErrProcessAlreadyRestarting)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the task still waits for the restart, with its slot")
+			}
+		})
+	}
+}
+
+// TestProcessSupervisor_Run_TasksFindProcessDeadTogether checks that tasks
+// which hold every slot when they find the process dead restart it once, and
+// all run.
+func TestProcessSupervisor_Run_TasksFindProcessDeadTogether(t *testing.T) {
+	for _, tasks := range []int64{2, 4, 8} {
+		t.Run(fmt.Sprintf("%d tasks", tasks), func(t *testing.T) {
+			logger := slog.New(slog.DiscardHandler)
+
+			var (
+				startCalls, probes atomic.Int64
+				allProbed          = make(chan struct{})
+			)
+			process := &ProcessMock{
+				StartMock: func(_ context.Context, logger *slog.Logger) error {
+					startCalls.Add(1)
+					return nil
+				},
+				StopMock: func(logger *slog.Logger) error { return nil },
+				HealthyMock: func(logger *slog.Logger) bool {
+					// The process is dead for the first probe of every task.
+					switch probe := probes.Add(1); {
+					case probe > tasks:
+						return true
+					case probe == tasks:
+						close(allProbed)
+					}
+					<-allProbed
+
+					return false
+				},
+			}
+			ps := newTestSupervisor(t, logger, process, 0, 0, tasks, 0)
+			ps.firstStart.Store(true)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			var (
+				wg  sync.WaitGroup
+				ran atomic.Int64
+			)
+			for range tasks {
+				wg.Go(func() {
+					err := ps.Run(ctx, logger, func() error {
+						ran.Add(1)
+						return nil
+					})
+					if err != nil {
+						t.Errorf("run: %v", err)
+					}
+				})
+			}
+			wg.Wait()
+
+			if ran.Load() != tasks {
+				t.Errorf("%d tasks ran, want %d", ran.Load(), tasks)
+			}
+			if startCalls.Load() != 1 {
+				t.Errorf("%d restarts, want 1", startCalls.Load())
+			}
+			if held := len(ps.semaphore); held != 0 {
+				t.Errorf("%d slots still held", held)
+			}
+			if queued, active := ps.reqQueueSize.Load(), ps.activeTasks.Load(); queued != 0 || active != 0 {
+				t.Errorf("%d tasks queued and %d active, want none", queued, active)
+			}
+		})
 	}
 }
 

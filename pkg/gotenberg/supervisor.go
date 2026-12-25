@@ -594,14 +594,19 @@ func (s *processSupervisor) tracedLaunch(ctx context.Context, reason string, lau
 }
 
 // ensureHealthy checks the underlying process health and triggers a
-// synchronous restart if the process is unhealthy. Skips the check if a
-// restart is already in progress.
+// synchronous restart if the process is unhealthy. It returns
+// [ErrProcessAlreadyRestarting] if a restart is already in progress, as
+// [processSupervisor.acquireSlot] does.
 func (s *processSupervisor) ensureHealthy(ctx context.Context) error {
 	// Read before the probe: a restart that lands after it replaced the
 	// process this probe found unhealthy (see [processSupervisor.doRestart]).
 	generation := s.restartsCounter.Load()
 
-	if s.isRestarting.Load() || s.process.Healthy(s.logger) {
+	if s.isRestarting.Load() {
+		return ErrProcessAlreadyRestarting
+	}
+
+	if s.process.Healthy(s.logger) {
 		return nil
 	}
 
@@ -655,8 +660,14 @@ func (s *processSupervisor) maybeRestartAfterTask(logger *slog.Logger) bool {
 // on. Probing again here instead cost a hung process a second probe timeout,
 // 5 seconds for Chromium, which with the first spent a 10-second request
 // before the restart began. See https://github.com/gotenberg/gotenberg/issues/1726.
+//
+// It returns [ErrProcessAlreadyRestarting] if another restart holds the lock.
+// The caller holds a slot, which that restart drains: waiting for the lock with
+// it would block both until their deadlines.
 func (s *processSupervisor) doRestart(ctx context.Context, reason string, generation int64) error {
-	s.restartMutex.Lock()
+	if !s.restartMutex.TryLock() {
+		return ErrProcessAlreadyRestarting
+	}
 	defer s.restartMutex.Unlock()
 
 	if s.restartsCounter.Load() != generation {
