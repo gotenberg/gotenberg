@@ -2,8 +2,13 @@ package gotenberg
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
@@ -67,6 +72,65 @@ func TestCmd_KillUnstarted(t *testing.T) {
 			cmd := tc.setup(t)
 			if err := cmd.Kill(); err != nil {
 				t.Fatalf("Kill() = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// Without its last pipe, a process does not start: the pipes already made must
+// not hold their file descriptors.
+func TestCmd_FailedPipeClosesTheOthers(t *testing.T) {
+	openDescriptors := func() int {
+		t.Helper()
+
+		entries, err := os.ReadDir("/dev/fd")
+		if err != nil {
+			t.Fatalf("list the open file descriptors: %v", err)
+		}
+
+		return len(entries)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		start func(cmd *Cmd) error
+	}{
+		{
+			name:  "Start",
+			start: (*Cmd).Start,
+		},
+		{
+			name: "StartWithPipes",
+			start: func(cmd *Cmd) error {
+				_, _, err := cmd.StartWithPipes()
+
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "started")
+			cmd := Command(slog.New(debugDiscardHandler{}), "touch", marker)
+			// StderrPipe, the last one, refuses a standard error already set.
+			cmd.process.Stderr = io.Discard
+
+			before := openDescriptors()
+
+			err := tc.start(cmd)
+			if err == nil || !strings.Contains(err.Error(), "Stderr already set") {
+				t.Fatalf("error = %v, want the one of the standard error", err)
+			}
+
+			after := openDescriptors()
+			if after > before {
+				t.Errorf("%d file descriptors left open", after-before)
+			}
+			// The garbage collection would close them too.
+			runtime.KeepAlive(cmd)
+
+			_, err = os.Stat(marker)
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the process ran: stat = %v", err)
 			}
 		})
 	}

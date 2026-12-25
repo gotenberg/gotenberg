@@ -43,6 +43,8 @@ func (cmd *Cmd) SetEnv(env []string) {
 func (cmd *Cmd) Start() error {
 	err := cmd.pipeOutput()
 	if err != nil {
+		cmd.closePipes(err)
+
 		return fmt.Errorf("pipe unix process output: %w", err)
 	}
 
@@ -63,17 +65,23 @@ func (cmd *Cmd) Start() error {
 func (cmd *Cmd) StartWithPipes() (io.WriteCloser, io.ReadCloser, error) {
 	stdin, err := cmd.process.StdinPipe()
 	if err != nil {
+		cmd.closePipes(err)
+
 		return nil, nil, fmt.Errorf("pipe unix process stdin: %w", err)
 	}
 
 	stdout, err := cmd.process.StdoutPipe()
 	if err != nil {
+		cmd.closePipes(err)
+
 		return nil, nil, fmt.Errorf("pipe unix process stdout: %w", err)
 	}
 
 	if cmd.logger.Enabled(context.Background(), slog.LevelDebug) {
 		stderr, err := cmd.process.StderrPipe()
 		if err != nil {
+			cmd.closePipes(err)
+
 			return nil, nil, fmt.Errorf("pipe unix process stderr: %w", err)
 		}
 
@@ -88,6 +96,17 @@ func (cmd *Cmd) StartWithPipes() (io.WriteCloser, io.ReadCloser, error) {
 	}
 
 	return stdin, stdout, nil
+}
+
+// closePipes closes the pipes made for a process that err keeps from starting.
+// The machine is likely out of file descriptors then, and these would stay
+// open until the garbage collection.
+//
+// [exec.Cmd] closes its pipes, the ends of the process included, when its
+// Start fails. With an error set, Start fails and runs nothing.
+func (cmd *Cmd) closePipes(err error) {
+	cmd.process.Err = err
+	_ = cmd.process.Start()
 }
 
 // Wait waits for the command to complete. It should be called when using the
