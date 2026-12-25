@@ -105,3 +105,24 @@ Feature: /forms/pdf/extract-attachments
       """
       Invalid form data: form field 'stages' is invalid: stage 0: "extract-attachments" must be the last stage
       """
+
+  # The PDF names one stream of 128 KiB eight times. The files the request
+  # extracts count together, whatever PDF they come from.
+  Scenario: POST /forms/pdf/extract-attachments (More Than the Size of the PDFs Allows)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | PDF_MAX_STREAM_BYTES | 1MiB |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/extract-attachments" endpoint with the following form data and header(s):
+      | files | testdata/repeated_attachment.pdf | file |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/zip"
+    Then there should be the following file(s) in the response:
+      | repeated_attachment_blank.txt   |
+      | repeated_attachment_blank_8.txt |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/extract-attachments" endpoint with the following form data and header(s):
+      | files | testdata/page_1_with_attachment.pdf | file |
+      | files | testdata/repeated_attachment.pdf    | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'extract-attachments' failed on 'repeated_attachment.pdf': the attachments of the request take more than 1MiB once extracted, the most for the size of its PDFs; set "name" to extract one, send fewer PDFs, or raise --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 1MiB
+      """

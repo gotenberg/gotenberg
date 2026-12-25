@@ -123,6 +123,16 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 		stages = stages[:len(stages)-1]
 	}
 
+	// Measured here: the PDFs the stages write may be far larger than the ones
+	// the request gives.
+	var room *extractionRoom
+	if _, ok := final.(*extractAttachmentsStage); ok {
+		room, err = p.newExtractionRoom(docs, files)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// optimize rewrites a document decrypted: only decrypt, which removes the
 	// encryption on purpose, or encrypt, which applies one, make that safe. A
 	// decrypt stage without a password counts: an owner-password-only PDF
@@ -160,7 +170,7 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 	case *renderStage:
 		read, err = p.render(ctx, s, docs, finalPassword(stages, password))
 	case *extractAttachmentsStage:
-		read, err = p.extractAttachments(ctx, s, docs, finalPassword(stages, password))
+		read, err = p.extractAttachments(ctx, s, docs, finalPassword(stages, password), room)
 	case *extractTextStage:
 		read, err = p.extractText(ctx, s, docs, finalPassword(stages, password))
 	}

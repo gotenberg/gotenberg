@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	litho "github.com/gotenberg/litho/pkg/pdf"
 
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
@@ -201,18 +204,9 @@ func TestUniqueName_ManyOfOneName(t *testing.T) {
 func TestExtractAttachmentsStreamBudget(t *testing.T) {
 	const budget = 1 << 20
 
-	var z bytes.Buffer
-	w := zlib.NewWriter(&z)
-	if _, err := w.Write(make([]byte, 3*budget)); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	ctx, _ := testContext(t)
 	path := filepath.Join(ctx.DirPath(), "bomb.pdf")
-	err := os.WriteFile(path, attachmentPDF(z.Bytes()), 0o600)
+	err := os.WriteFile(path, attachmentPDF(t, make([]byte, 3*budget), "a.bin"), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,9 +231,141 @@ func TestExtractAttachmentsStreamBudget(t *testing.T) {
 	}
 }
 
-// attachmentPDF returns a one-page PDF embedding a.bin, whose stream is data
-// under a single FlateDecode filter.
-func attachmentPDF(data []byte) []byte {
+// The files a request extracts are bounded together, however many names or
+// PDFs they come from: past the bound, the request fails and leaves none. The
+// bound follows the size of the PDFs, so that a large one always passes.
+func TestExtractAttachmentsRoom(t *testing.T) {
+	const budget = 1 << 20
+
+	random := make([]byte, 600<<10)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(random)
+
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("%04d.bin", i)
+		}
+
+		return out
+	}
+
+	for _, tc := range []struct {
+		name  string
+		pdfs  int
+		names int
+		data  []byte
+		// wantFiles is how many files come back, 0 for a refusal.
+		wantFiles int
+	}{
+		{name: "one attachment as large as a stream may be", pdfs: 1, names: 1, data: make([]byte, budget), wantFiles: 1},
+		{name: "one stream under many names, up to the bound", pdfs: 1, names: 16, data: make([]byte, budget/16), wantFiles: 16},
+		{name: "one stream under many names, past the bound", pdfs: 1, names: 17, data: make([]byte, budget/16)},
+		{name: "many PDFs, past the bound together", pdfs: 3, names: 8, data: make([]byte, budget/16)},
+		{name: "small files, up to the bound", pdfs: 1, names: budget / minExtractedSize, data: []byte("a"), wantFiles: budget / minExtractedSize},
+		{name: "small files, past the bound", pdfs: 1, names: budget/minExtractedSize + 1, data: []byte("a")},
+		{name: "a PDF larger than the bound", pdfs: 2, names: 20, data: random, wantFiles: 40},
+	} {
+		for _, concurrency := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s, concurrency %d", tc.name, concurrency), func(t *testing.T) {
+				ctx, _ := testContext(t)
+				inputs := make([]string, tc.pdfs)
+				content := attachmentPDF(t, tc.data, names(tc.names)...)
+				for i := range inputs {
+					inputs[i] = filepath.Join(ctx.DirPath(), fmt.Sprintf("doc%d.pdf", i))
+					err := os.WriteFile(inputs[i], content, 0o600)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				processor := testProcessor()
+				processor.limits = litho.Limits{MaxStreamBytes: budget}
+				processor.configured.stream = gotenberg.NewLimit(gotenberg.SizeLimit, budget)
+				processor.files = newFileConcurrency(concurrency)
+
+				outputs, err := processor.Run(ctx, mustStages(t, `[{"op":"extract-attachments"}]`), inputs, nil)
+
+				entries, readErr := os.ReadDir(ctx.DirPath())
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if got := len(entries) - len(inputs); got != tc.wantFiles {
+					t.Errorf("%d extracted files on disk, want %d", got, tc.wantFiles)
+				}
+
+				if tc.wantFiles > 0 {
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, path := range outputs[len(inputs):] {
+						if size := fileSize(t, path); size != int64(len(tc.data)) {
+							t.Errorf("an extracted file has %d bytes, want %d", size, len(tc.data))
+						}
+					}
+					return
+				}
+
+				status, message := api.ParseError(err)
+				prefix, message, _ := strings.Cut(message, ".pdf': ")
+				want := `the attachments of the request take more than 1.1MB once extracted, the most for the size of its PDFs; set "name" to extract one, send fewer PDFs, or raise --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 1048576 bytes`
+				if status != http.StatusBadRequest || !strings.HasPrefix(prefix, "Stage 'extract-attachments' failed on 'doc") || message != want {
+					t.Fatalf("got %d %q %q, want 400 %q", status, prefix, message, want)
+				}
+			})
+		}
+	}
+}
+
+// The files the stages attach count as given, each once, and what the stages
+// write does not.
+func TestNewExtractionRoom(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, size int) string {
+		path := filepath.Join(dir, name)
+		err := os.WriteFile(path, make([]byte, size), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+	doc, attached := write("doc.pdf", 1000), write("a.xml", 500)
+
+	processor := testProcessor()
+	processor.limits = litho.Limits{MaxStreamBytes: 1}
+
+	room, err := processor.newExtractionRoom([]document{{path: doc}}, map[string]string{"a.xml": attached, "doc.pdf": doc})
+	if err != nil || room.size != extractionRatio*1500 {
+		t.Errorf("room = %+v, %v, want 100 times 1500 bytes", room, err)
+	}
+
+	room, err = testProcessor().newExtractionRoom([]document{{path: doc}}, nil)
+	if want := litho.DefaultLimits().MaxStreamBytes; err != nil || room.size != want {
+		t.Errorf("room = %+v, %v, want the default maximum of a stream, %d", room, err, want)
+	}
+}
+
+// attachmentPDF returns a one-page PDF that embeds data, under a single
+// FlateDecode filter, once for each of names, which are sorted.
+func attachmentPDF(t *testing.T, data []byte, names ...string) []byte {
+	t.Helper()
+
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	_, err := w.Write(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var entries strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&entries, "(%s) 4 0 R ", name)
+	}
+
 	var b bytes.Buffer
 	var offsets []int
 	object := func(body string, stream []byte) {
@@ -254,11 +380,11 @@ func attachmentPDF(data []byte) []byte {
 	}
 
 	b.WriteString("%PDF-1.7\n")
-	object("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.bin) 4 0 R] >> >> >>", nil)
+	object("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names ["+entries.String()+"] >> >> >>", nil)
 	object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>", nil)
 	object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>", nil)
 	object("<< /Type /Filespec /F (a.bin) /EF << /F 5 0 R >> >>", nil)
-	object(fmt.Sprintf("<< /Type /EmbeddedFile /Filter /FlateDecode /Length %d >>", len(data)), data)
+	object(fmt.Sprintf("<< /Type /EmbeddedFile /Filter /FlateDecode /Length %d >>", z.Len()), z.Bytes())
 
 	xref := b.Len()
 	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
