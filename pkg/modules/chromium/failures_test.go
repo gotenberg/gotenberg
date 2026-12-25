@@ -250,7 +250,7 @@ func TestRunErrorScreenshotFailed(t *testing.T) {
 	}
 }
 
-// TestOutOfMemoryError checks who a failed screenshot blames: the server once
+// TestOutOfMemoryError checks who a failed screenshot or PDF blames: the server once
 // the container ran out of memory, unless no server could capture it.
 func TestOutOfMemoryError(t *testing.T) {
 	failed := fmt.Errorf("%w: Unable to capture screenshot (-32000)", ErrScreenshotFailed)
@@ -264,6 +264,7 @@ func TestOutOfMemoryError(t *testing.T) {
 		wantType      string
 	}{
 		{scenario: "ran out of memory", err: failed, before: 2, after: 3, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_unavailable"},
+		{scenario: "PDF, ran out of memory", err: ErrPrintingFailed, before: 2, after: 3, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_unavailable"},
 		{scenario: "ran out of memory before the conversion", err: failed, before: 2, after: 2, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
 		{scenario: "not counted", err: failed, after: 1, uncounted: true, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
 		{scenario: "too large for any server", err: fmt.Errorf("handle tasks: %w", errScreenshotTooLarge), after: 1, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},

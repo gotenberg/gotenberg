@@ -264,12 +264,14 @@ func watchOutOfMemory() (ranOut func() bool) {
 
 // outOfMemoryError returns err, the failure of a conversion, or
 // [errContainerOutOfMemory] when the lack of memory explains it. Short of
-// memory, the kernel may kill the GPU process of Chromium. Chromium starts
-// another one, reports no crash, and refuses the screenshot with the same error
-// as for any other reason. Only a screenshot too large for any server is still
-// the client's to fix.
+// memory, the kernel may kill the GPU process of Chromium during a screenshot,
+// or the renderer during a print. Chromium refuses the screenshot or the PDF
+// with the same error as for any other reason, and tells of the crash later, or
+// never. Only a screenshot too large for any server is still the client's to
+// fix.
 func outOfMemoryError(err error, ranOut func() bool) error {
-	if !errors.Is(err, ErrScreenshotFailed) || errors.Is(err, errScreenshotTooLarge) || !ranOut() {
+	failed := errors.Is(err, ErrScreenshotFailed) || errors.Is(err, ErrPrintingFailed)
+	if !failed || errors.Is(err, errScreenshotTooLarge) || !ranOut() {
 		return err
 	}
 
