@@ -1,11 +1,11 @@
 package chromium
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -44,6 +44,10 @@ func resolvePdfOptions(options PdfOptions) PdfOptions {
 
 	return options
 }
+
+// pdfChunkSize is how much of a PDF Gotenberg asks Chromium for at a time. Each
+// chunk costs a round trip, and crosses Gotenberg as one message.
+const pdfChunkSize = 256 << 10
 
 func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPath string, options PdfOptions) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
@@ -161,9 +165,8 @@ func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPat
 				}
 			}()
 
-			buffer := bufio.NewReader(reader)
-
-			_, err = buffer.WriteTo(file)
+			// The file has a ReadFrom of its own, which would ignore the buffer.
+			_, err = io.CopyBuffer(struct{ io.Writer }{file}, reader, make([]byte, pdfChunkSize))
 			if err != nil {
 				return fmt.Errorf("write result to output path: %w", err)
 			}

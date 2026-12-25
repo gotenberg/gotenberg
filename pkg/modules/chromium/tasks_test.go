@@ -1,11 +1,16 @@
 package chromium
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +18,8 @@ import (
 
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
+	cdprotoio "github.com/chromedp/cdproto/io"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
@@ -366,6 +373,105 @@ func TestRefusedHeader(t *testing.T) {
 			status, message := api.ParseError(handleChromiumError(fmt.Errorf("handle tasks: %w", refused), Options{}, 30*time.Second))
 			if status != http.StatusBadRequest || !strings.Contains(message, "'"+tc.want+"'") {
 				t.Errorf("got %d %q, want a 400 that names %q", status, message, tc.want)
+			}
+		})
+	}
+}
+
+// printExecutor answers Page.printToPDF with a stream of pdf, as Chromium
+// does: base64 chunks, then an empty one that ends the stream.
+type printExecutor struct {
+	pdf     []byte
+	readErr error
+
+	reads  int
+	closed int
+}
+
+func (e *printExecutor) Execute(_ context.Context, method string, params, res any) error {
+	switch method {
+	case page.CommandPrintToPDF:
+		res.(*page.PrintToPDFReturns).Stream = "1"
+	case cdprotoio.CommandRead:
+		e.reads++
+		if e.readErr != nil {
+			return e.readErr
+		}
+		read := params.(*cdprotoio.ReadParams)
+		rest := e.pdf[min(read.Offset, int64(len(e.pdf))):]
+		reply := res.(*cdprotoio.ReadReturns)
+		reply.Base64encoded = true
+		reply.Data = base64.StdEncoding.EncodeToString(rest[:min(read.Size, int64(len(rest)))])
+		reply.EOF = len(rest) == 0
+	case cdprotoio.CommandClose:
+		e.closed++
+	default:
+		return fmt.Errorf("unexpected %s", method)
+	}
+
+	return nil
+}
+
+// TestPrintToPdfActionFunc checks that the PDF reaches the output path whole,
+// in few round trips, and that the stream ends closed whatever happens.
+func TestPrintToPdfActionFunc(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	pdfOf := func(size int) []byte {
+		pdf := make([]byte, size)
+		for i := range pdf {
+			pdf[i] = byte(random.Uint32())
+		}
+		return pdf
+	}
+	refused := errors.New("read failed")
+
+	for _, tc := range []struct {
+		scenario   string
+		pdf        []byte
+		readErr    error
+		noOutput   bool
+		wantReads  int
+		wantFailed bool
+	}{
+		// The last read of each finds the end of the stream.
+		{scenario: "empty", pdf: nil, wantReads: 1},
+		{scenario: "small", pdf: pdfOf(10_000), wantReads: 2},
+		{scenario: "around a chunk", pdf: pdfOf(pdfChunkSize), wantReads: 3},
+		{scenario: "large", pdf: pdfOf(5<<20 + 1), wantReads: 22},
+		{scenario: "stream that fails", readErr: refused, wantReads: 1, wantFailed: true},
+		{scenario: "no output path", pdf: pdfOf(10), noOutput: true, wantReads: 0, wantFailed: true},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			executor := &printExecutor{pdf: tc.pdf, readErr: tc.readErr}
+			outputPath := filepath.Join(t.TempDir(), "out.pdf")
+			if tc.noOutput {
+				outputPath = filepath.Join(outputPath, "missing", "out.pdf")
+			}
+
+			action := printToPdfActionFunc(context.Background(), slog.New(slog.DiscardHandler), outputPath, DefaultPdfOptions())
+			err := action(cdp.WithExecutor(context.Background(), executor))
+
+			if (err != nil) != tc.wantFailed {
+				t.Fatalf("err = %v, want failed = %t", err, tc.wantFailed)
+			}
+			if tc.readErr != nil && !errors.Is(err, tc.readErr) {
+				t.Errorf("err = %v, want %v", err, tc.readErr)
+			}
+			if executor.reads != tc.wantReads {
+				t.Errorf("read the stream %d times, want %d", executor.reads, tc.wantReads)
+			}
+			if executor.closed != 1 {
+				t.Errorf("closed the stream %d times, want 1", executor.closed)
+			}
+			if tc.wantFailed {
+				return
+			}
+			got, err := os.ReadFile(outputPath)
+			if err != nil {
+				t.Fatalf("read the output: %v", err)
+			}
+			if !bytes.Equal(got, tc.pdf) {
+				t.Errorf("wrote %d bytes that differ from the %d of the PDF", len(got), len(tc.pdf))
 			}
 		})
 	}
