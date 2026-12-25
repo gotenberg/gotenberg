@@ -206,7 +206,7 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 			return
 		}
 
-		rmErr := os.RemoveAll(b.userProfileDirPath)
+		rmErr := removeUserProfile(b.userProfileDirPath, profileRemovalWait)
 		if rmErr != nil {
 			logger.ErrorContext(context.Background(), fmt.Sprintf("remove Chromium's user profile directory after a failed start: %s", rmErr))
 		}
@@ -634,6 +634,71 @@ func closeFiles(files ...*os.File) {
 	}
 }
 
+const (
+	// profileRemovalWait is how long a stop waits for the removal of the user
+	// profile directory, which takes less than 100 ms on an idle machine.
+	profileRemovalWait = 500 * time.Millisecond
+
+	// profileRemovalTimeout is how long the removal is tried.
+	profileRemovalTimeout = 10 * time.Second
+)
+
+// removeUserProfile removes the user profile directory at path once every
+// process of its Chromium is gone, which it kills. It tries for timeout.
+//
+// The browser process is not the last to go. The network service writes its
+// state to the directory when it loses the browser, and the crash handler,
+// which is no child of the browser, creates its folder again.
+func removeUserProfile(path string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+
+	for {
+		var err error
+		running := killProfileProcesses(path)
+		if running > 0 {
+			err = fmt.Errorf("%d process(es) of Chromium still running", running)
+		} else {
+			err = os.RemoveAll(path)
+			if err == nil {
+				return nil
+			}
+		}
+
+		if time.Now().After(deadline) {
+			// What a process that does not die holds may still go.
+			return errors.Join(err, os.RemoveAll(path))
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// killProfileProcesses kills the processes of the Chromium whose user profile
+// directory is at path, and returns how many it found. All of them, the crash
+// handler included, name the directory in their command line. A process that
+// ended but that nothing reaped has no command line anymore.
+func killProfileProcesses(path string) int {
+	processes, err := process.Processes()
+	if err != nil {
+		// Without the list, the removal is still worth trying.
+		return 0
+	}
+
+	running := 0
+	for _, p := range processes {
+		cmdline, err := p.Cmdline()
+		if err != nil || !strings.Contains(cmdline, path) {
+			continue
+		}
+
+		running++
+		// A failure shows in the next count.
+		_ = p.Kill()
+	}
+
+	return running
+}
+
 func (b *chromiumBrowser) Stop(logger *slog.Logger) error {
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
@@ -643,50 +708,15 @@ func (b *chromiumBrowser) Stop(logger *slog.Logger) error {
 		return nil
 	}
 
-	// Always remove the user profile directory created by Chromium.
-	copyUserProfileDirPath := b.userProfileDirPath
-	expirationTime := time.Now()
-	defer func(userProfileDirPath string, expirationTime time.Time) {
-		// See:
-		// https://github.com/SeleniumHQ/docker-selenium/blob/7216d060d86872afe853ccda62db0dfab5118dc7/NodeChrome/chrome-cleanup.sh
-		// https://github.com/SeleniumHQ/docker-selenium/blob/7216d060d86872afe853ccda62db0dfab5118dc7/NodeChromium/chrome-cleanup.sh
-
-		// Clean up stuck processes.
-		ps, err := process.Processes()
-		if err != nil {
-			logger.ErrorContext(context.Background(), fmt.Sprintf("list processes: %v", err))
-		} else {
-			for _, p := range ps {
-				func() {
-					cmdline, err := p.Cmdline()
-					if err != nil {
-						return
-					}
-
-					if !strings.Contains(cmdline, "chromium/chromium") && !strings.Contains(cmdline, "chrome/chrome") {
-						return
-					}
-
-					killCtx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-					defer cancel()
-
-					err = p.KillWithContext(killCtx)
-					if err != nil {
-						logger.ErrorContext(context.Background(), fmt.Sprintf("kill process: %v", err))
-					} else {
-						logger.DebugContext(context.Background(), fmt.Sprintf("Chromium process %d killed", p.Pid))
-					}
-				}()
-			}
-		}
-
+	// Always remove the user profile directory created by Chromium. Gotenberg
+	// may exit right after this stop, so it waits for the removal, but not for
+	// long: past [profileRemovalWait], the removal goes on alone.
+	defer func(userProfileDirPath string, stoppedAt time.Time) {
+		removed := make(chan struct{})
 		go func() {
-			// FIXME: Chromium seems to recreate the user profile directory
-			//  right after its deletion if we do not wait a certain amount
-			//  of time before deleting it.
-			<-time.After(10 * time.Second)
+			defer close(removed)
 
-			err = os.RemoveAll(userProfileDirPath)
+			err := removeUserProfile(userProfileDirPath, profileRemovalTimeout)
 			if err != nil {
 				logger.ErrorContext(context.Background(), fmt.Sprintf("remove Chromium's user profile directory: %s", err))
 			} else {
@@ -696,12 +726,18 @@ func (b *chromiumBrowser) Stop(logger *slog.Logger) error {
 			// Also, remove Chromium-specific files in the temporary directory.
 			// Chromium names them org.chromium.Chromium.XXXXXX; older
 			// releases prefixed a dot.
-			err = gotenberg.GarbageCollect(context.Background(), logger, os.TempDir(), []string{"org.chromium.Chromium.*", ".org.chromium.Chromium.*", "com.google.Chrome.*", ".com.google.Chrome.*"}, expirationTime)
+			err = gotenberg.GarbageCollect(context.Background(), logger, os.TempDir(), []string{"org.chromium.Chromium.*", ".org.chromium.Chromium.*", "com.google.Chrome.*", ".com.google.Chrome.*"}, stoppedAt)
 			if err != nil {
 				logger.ErrorContext(context.Background(), err.Error())
 			}
 		}()
-	}(copyUserProfileDirPath, expirationTime)
+
+		select {
+		case <-removed:
+		case <-time.After(profileRemovalWait):
+			logger.DebugContext(context.Background(), "Chromium's user profile directory takes long to remove, do not wait for it")
+		}
+	}(b.userProfileDirPath, time.Now())
 
 	b.ctxMu.Lock()
 	defer b.ctxMu.Unlock()

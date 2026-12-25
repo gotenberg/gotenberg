@@ -725,6 +725,31 @@ func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
 	})
 }
 
+// Gotenberg may exit right after a stop: the user profile directory must be gone
+// by then.
+func TestLibreOfficeProcess_StopRemovesProfile(t *testing.T) {
+	p := startFakeLok(t)
+	profile := p.userProfileDirPath
+
+	// Enough files for the removal to outlast a stop that does not wait.
+	for i := range 2000 {
+		err := os.WriteFile(filepath.Join(profile, fmt.Sprintf("%d", i)), nil, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := p.Stop(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	_, err = os.Stat(profile)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the user profile directory is still there: stat = %v", err)
+	}
+}
+
 // A failed exec of lok during Start must return an error without panicking and
 // remove the user profile directory it created.
 func TestLibreOfficeProcess_StartFailureCleansUp(t *testing.T) {

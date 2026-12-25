@@ -162,6 +162,81 @@ func TestChromiumBrowser_ConcurrentConversionsIsolateCookies(t *testing.T) {
 	}
 }
 
+// A process that outlives the browser process writes to the user profile
+// directory again: the directory goes once that process is gone.
+func TestRemoveUserProfile_ProcessStillWriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile")
+	cmd := exec.Command("/bin/sh", "-c", `while :; do mkdir -p "$1/crashes"; : > "$1/crashes/state"; done`, "sh", path)
+	err := cmd.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		_ = cmd.Wait()
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+
+	state := filepath.Join(path, "crashes", "state")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err = os.Stat(state)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the process never wrote: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	err = removeUserProfile(path, 5*time.Second)
+	if err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process still runs")
+	}
+	_, err = os.Stat(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the directory is there again: stat = %v", err)
+	}
+}
+
+// The removal ends even if the directory never goes.
+func TestRemoveUserProfile_Bounded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file whatever the mode of its directory")
+	}
+
+	path := t.TempDir()
+	err := os.WriteFile(filepath.Join(path, "state"), nil, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.Chmod(path, 0o500) //nolint:gosec // G302: a directory needs its execute bit.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) }) //nolint:gosec // G302: a directory needs its execute bit.
+
+	start := time.Now()
+	err = removeUserProfile(path, 100*time.Millisecond)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("error = %v, want a permission error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("the removal took %s, want about 100ms", elapsed)
+	}
+}
+
 // A failed start must not leave its user profile directory behind: every
 // supervisor retry creates a new one.
 func TestChromiumBrowser_Start_removesProfileOnFailure(t *testing.T) {

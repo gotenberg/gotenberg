@@ -478,10 +478,20 @@ func (p *libreOfficeProcess) Stop(logger *slog.Logger) error {
 	}
 
 	// Always remove the user profile directory created for LibreOffice.
-	copyUserProfileDirPath := p.userProfileDirPath
-	expirationTime := time.Now()
-	defer func(userProfileDirPath string, expirationTime time.Time) {
+	// Gotenberg may exit right after this stop, so it waits for the removal,
+	// but not for long: past [profileRemovalWait], the removal goes on alone.
+	defer func(userProfileDirPath string, exited <-chan struct{}, stoppedAt time.Time) {
+		removed := make(chan struct{})
 		go func() {
+			defer close(removed)
+
+			// lok may still write to the directory.
+			select {
+			case <-exited:
+			case <-time.After(reapTimeout):
+				logger.ErrorContext(context.Background(), "lok not reaped after being killed")
+			}
+
 			err := os.RemoveAll(userProfileDirPath)
 			if err != nil {
 				logger.ErrorContext(context.Background(), fmt.Sprintf("remove LibreOffice's user profile directory: %v", err))
@@ -491,12 +501,18 @@ func (p *libreOfficeProcess) Stop(logger *slog.Logger) error {
 
 			// Also, remove what LibreOffice leaves in the temporary directory:
 			// the single-instance pipe and its own temporary directories.
-			err = gotenberg.GarbageCollect(context.Background(), logger, os.TempDir(), []string{"OSL_PIPE_*", "lu*.tmp"}, expirationTime)
+			err = gotenberg.GarbageCollect(context.Background(), logger, os.TempDir(), []string{"OSL_PIPE_*", "lu*.tmp"}, stoppedAt)
 			if err != nil {
 				logger.ErrorContext(context.Background(), err.Error())
 			}
 		}()
-	}(copyUserProfileDirPath, expirationTime)
+
+		select {
+		case <-removed:
+		case <-time.After(profileRemovalWait):
+			logger.DebugContext(context.Background(), "LibreOffice's user profile directory takes long to remove, do not wait for it")
+		}
+	}(p.userProfileDirPath, p.exited, time.Now())
 
 	p.cfgMu.Lock()
 	defer p.cfgMu.Unlock()
@@ -778,6 +794,10 @@ var (
 
 // reapTimeout bounds the wait for a killed lok process to be reaped.
 const reapTimeout = 5 * time.Second
+
+// profileRemovalWait is how long a stop waits for the removal of the user
+// profile directory, which takes a few milliseconds on an idle machine.
+const profileRemovalWait = 500 * time.Millisecond
 
 // Codes of lok's long-running answers.
 const (

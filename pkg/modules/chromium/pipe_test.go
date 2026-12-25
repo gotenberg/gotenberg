@@ -546,6 +546,45 @@ func TestChromiumBrowser_live_devToolsPipe(t *testing.T) {
 	}
 }
 
+// Gotenberg may exit right after a stop: the user profile directory must be gone
+// by then, with a conversion running or not.
+func TestChromiumBrowser_live_stopRemovesProfile(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+	logger := slog.New(slog.DiscardHandler)
+	profile := b.userProfileDirPath
+
+	page := filepath.Join(t.TempDir(), "page.html")
+	err := os.WriteFile(page, []byte(`<script>setInterval(() => localStorage.setItem("k", "v".repeat(20000) + Math.random()), 5)</script>`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	options := DefaultScreenshotOptions()
+	options.WaitDelay = 20 * time.Second
+	options.LocalPage = "file://" + page
+	outputPath := filepath.Join(t.TempDir(), "out.png")
+	converted := make(chan error, 1)
+	go func() {
+		converted <- b.screenshot(ctx, logger, options.LocalPage, outputPath, options, newNetworkAggregate())
+	}()
+	time.Sleep(time.Second)
+
+	err = b.Stop(logger)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	_, err = os.Stat(profile)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the user profile directory is still there: stat = %v", err)
+	}
+	if err := <-converted; err == nil {
+		t.Error("the conversion ended before the stop")
+	}
+}
+
 // A Chromium that dies, of the memory watch or of a crash, loses chromedp's
 // connection: the browser turns unhealthy, and restarts.
 func TestChromiumBrowser_live_restartAfterExit(t *testing.T) {
