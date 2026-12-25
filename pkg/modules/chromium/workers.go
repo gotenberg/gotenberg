@@ -123,6 +123,7 @@ func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) 
 	listenForWorkers(workerCtx, logger)
 
 	err := chromedp.Run(workerCtx,
+		enableNetwork(),
 		network.SetBlockedURLs([]string{"file://*"}),
 		// Nothing reads what a worker logs, see [disableUnusedDomains]. The
 		// other domains do not exist on it.

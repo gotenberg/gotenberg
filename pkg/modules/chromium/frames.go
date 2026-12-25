@@ -75,7 +75,7 @@ func filterFrame(parent context.Context, logger *slog.Logger, ev *target.EventAt
 	err := attachToPausedFrame(frameCtx)
 	if err == nil {
 		err = chromedp.Run(frameCtx, append([]chromedp.Action{
-			network.Enable(),
+			enableNetwork(),
 			fetch.Enable(),
 			disableUnusedDomains(false),
 			pauseChildrenOnStart(),

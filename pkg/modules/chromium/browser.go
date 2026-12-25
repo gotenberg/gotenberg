@@ -20,7 +20,6 @@ import (
 	cdprotobrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
-	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/shirou/gopsutil/v4/process"
@@ -768,7 +767,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 	// Note: no error wrapping because it leaks on errors we want to display to
 	// the end user.
 	return b.do(ctx, logger, url, options.Options, aggregate, chromedp.Tasks{
-		network.Enable(),
+		enableNetwork(),
 		fetch.Enable(),
 		disableUnusedDomains(b.readsConsole(options.Options)),
 		pauseChildrenActionFunc(logger),
@@ -795,7 +794,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 	// Note: no error wrapping because it leaks on errors we want to display to
 	// the end user.
 	return b.do(ctx, logger, url, options.Options, aggregate, chromedp.Tasks{
-		network.Enable(),
+		enableNetwork(),
 		fetch.Enable(),
 		disableUnusedDomains(b.readsConsole(options.Options)),
 		pauseChildrenActionFunc(logger),

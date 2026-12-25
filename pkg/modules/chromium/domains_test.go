@@ -1,17 +1,25 @@
 package chromium
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
 )
 
 // livePage writes page as the index.html of a request, and returns the options
@@ -178,5 +186,71 @@ func TestChromiumBrowser_live_crashWhileOpening(t *testing.T) {
 		if !errors.Is(err, ErrChromiumCrashed) {
 			t.Errorf("shared browser context %t: got %v, want %v", sharedBrowserContext, err, ErrChromiumCrashed)
 		}
+	}
+}
+
+// TestChromiumBrowser_live_enableNetwork checks that the page and its worker
+// get what they fetch whole, while Chromium keeps no copy of it.
+func TestChromiumBrowser_live_enableNetwork(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+	logger := slog.New(slog.DiscardHandler)
+
+	const size = 3 << 20
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte(`<script>
+const load = "fetch('BODY',{method:'POST',body:'x'.repeat(5000)}).then(r=>r.text()).then(t=>t.length)";
+const worker = new Worker(URL.createObjectURL(new Blob([load.replace('BODY', location.href + 'worker') + '.then(n=>postMessage(n))'])));
+const fromWorker = new Promise(resolve => worker.onmessage = e => resolve(e.data));
+Promise.all([eval(load.replace('BODY', 'body')), fromWorker]).then(sizes => document.title = sizes.join());
+</script>`))
+		default:
+			sent, _ := io.ReadAll(r.Body)
+			_, _ = w.Write(bytes.Repeat([]byte("a"), size+len(sent)))
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var (
+		title string
+		mu    sync.Mutex
+		body  network.RequestID
+	)
+	err := b.do(ctx, logger, server.URL, DefaultOptions(), newNetworkAggregate(), chromedp.Tasks{
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			chromedp.ListenTarget(ctx, func(ev any) {
+				if e, ok := ev.(*network.EventResponseReceived); ok && strings.HasSuffix(e.Response.URL, "/body") {
+					mu.Lock()
+					defer mu.Unlock()
+					body = e.RequestID
+				}
+			})
+			return nil
+		}),
+		enableNetwork(),
+		fetch.Enable(),
+		pauseChildrenActionFunc(logger),
+		chromedp.Navigate(server.URL),
+		chromedp.Poll("document.title.length > 0", nil),
+		chromedp.Title(&title),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			kept, err := network.GetResponseBody(body).Do(ctx)
+			if err == nil {
+				t.Errorf("expected Chromium to keep no body, got %d bytes", len(kept))
+			}
+			return nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	if want := fmt.Sprintf("%d,%[1]d", size+5000); title != want {
+		t.Errorf("the page and its worker read %q bytes, want %q", title, want)
 	}
 }

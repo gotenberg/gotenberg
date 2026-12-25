@@ -302,6 +302,15 @@ func elementClip(ctx context.Context, selector string) (*page.Viewport, error) {
 	}, nil
 }
 
+// enableNetwork turns the Network domain on, as chromedp does in every target,
+// but keeps no body. By default Chromium holds up to 200 MB of what a page
+// fetches, for commands such as Network.getResponseBody that Gotenberg never
+// sends. The limits govern these copies alone, not what the page gets. They are
+// the lowest cdproto sends: it leaves a zero out.
+func enableNetwork() chromedp.Action {
+	return network.Enable().WithMaxTotalBufferSize(1).WithMaxResourceBufferSize(1)
+}
+
 // disableUnusedDomains turns off the DevTools domains chromedp turns on in
 // every page and iframe, and Gotenberg does not read. It must run before the
 // page loads. readsConsole keeps the console messages and the exceptions of the

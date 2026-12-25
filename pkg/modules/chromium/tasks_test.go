@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -474,5 +475,29 @@ func TestPrintToPdfActionFunc(t *testing.T) {
 				t.Errorf("wrote %d bytes that differ from the %d of the PDF", len(got), len(tc.pdf))
 			}
 		})
+	}
+}
+
+// paramsExecutor records the parameters of each DevTools command as sent.
+type paramsExecutor struct{ sent []string }
+
+func (e *paramsExecutor) Execute(_ context.Context, method string, params, _ any) error {
+	encoded, err := json.Marshal(params)
+	e.sent = append(e.sent, method+" "+string(encoded))
+	return err
+}
+
+// TestEnableNetwork checks that both limits reach Chromium: cdproto leaves out
+// the ones it finds empty, and Chromium then applies its own.
+func TestEnableNetwork(t *testing.T) {
+	executor := new(paramsExecutor)
+	err := enableNetwork().Do(cdp.WithExecutor(context.Background(), executor))
+	if err != nil {
+		t.Fatalf("enableNetwork: %v", err)
+	}
+
+	want := []string{`Network.enable {"maxTotalBufferSize":1,"maxResourceBufferSize":1,"reportDirectSocketTraffic":false}`}
+	if !slices.Equal(executor.sent, want) {
+		t.Errorf("sent %q, want %q", executor.sent, want)
 	}
 }
