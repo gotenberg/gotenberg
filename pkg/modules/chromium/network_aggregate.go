@@ -2,6 +2,7 @@ package chromium
 
 import (
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/chromedp/cdproto/network"
@@ -20,6 +21,12 @@ const maxTrackedOrigins = 64
 // Losing an entry only costs the heaviest-resource URL attribution, or the
 // URL of a failed load, for that request.
 const maxTrackedRequests = 1024
+
+// maxDataURLLength is how many bytes [networkAggregate] keeps of a data: URL,
+// which may be megabytes long. It must stay above what [gotenberg.RedactURL]
+// keeps of a URL, so that the span names the resource as it would from the
+// whole URL.
+const maxDataURLLength = 4096
 
 // networkAggregate accumulates per-conversion network activity from Chromium
 // DevTools events. It is safe for concurrent use by the chromedp event listener
@@ -62,16 +69,18 @@ func (a *networkAggregate) onResponseReceived(ev *network.EventResponseReceived)
 		return
 	}
 
+	rawURL := shortDataURL(ev.Response.URL)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if origin := originOf(ev.Response.URL); origin != "" {
+	if origin := originOf(rawURL); origin != "" {
 		if _, ok := a.origins[origin]; !ok && len(a.origins) < maxTrackedOrigins {
 			a.origins[origin] = struct{}{}
 		}
 	}
 	if len(a.requestURLByID) < maxTrackedRequests {
-		a.requestURLByID[ev.RequestID] = ev.Response.URL
+		a.requestURLByID[ev.RequestID] = rawURL
 	}
 }
 
@@ -138,4 +147,17 @@ func originOf(rawURL string) string {
 		return ""
 	}
 	return parsed.Scheme + "://" + parsed.Host
+}
+
+// shortDataURL returns the first [maxDataURLLength] bytes of rawURL when it is
+// a longer data: URL, and rawURL itself otherwise. A page that fetches many
+// such URLs at once would hold each of them whole. Any other URL stays whole:
+// cut inside its credentials, it would no longer be redacted.
+func shortDataURL(rawURL string) string {
+	if len(rawURL) <= maxDataURLLength || !strings.HasPrefix(rawURL, "data:") {
+		return rawURL
+	}
+
+	// A slice alone would keep the whole URL in memory.
+	return strings.Clone(rawURL[:maxDataURLLength])
 }

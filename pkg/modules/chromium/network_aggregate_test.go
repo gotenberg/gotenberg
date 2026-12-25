@@ -2,10 +2,14 @@ package chromium
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/chromedp/cdproto/network"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 func TestOriginOf(t *testing.T) {
@@ -179,5 +183,62 @@ func TestNetworkAggregate_HeaviestURLSurvivesPruning(t *testing.T) {
 	got := a.snapshot()
 	if got.heaviestURL != "https://example.com/big.png" || got.heaviestBytes != 4096 {
 		t.Errorf("heaviest = (%q, %d), want (%q, 4096)", got.heaviestURL, got.heaviestBytes, "https://example.com/big.png")
+	}
+}
+
+// TestNetworkAggregate_DataURLsInFlight verifies that the requests in flight do
+// not hold the megabytes of their data: URLs.
+func TestNetworkAggregate_DataURLsInFlight(t *testing.T) {
+	const (
+		requests  = 64
+		urlLength = 1 << 20
+	)
+
+	heap := func() uint64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return stats.HeapAlloc
+	}
+
+	a := newNetworkAggregate()
+	before := heap()
+
+	for i := range requests {
+		a.onResponseReceived(&network.EventResponseReceived{
+			RequestID: network.RequestID(fmt.Sprintf("r%d", i)),
+			Response:  &network.Response{URL: "data:image/png;base64," + strings.Repeat("A", urlLength)},
+		})
+	}
+
+	if after := heap(); after > before+requests*urlLength/4 {
+		t.Errorf("%d requests in flight hold %d bytes, want far less than their %d bytes of URLs", requests, after-before, requests*urlLength)
+	}
+	runtime.KeepAlive(a)
+}
+
+func TestNetworkAggregate_HeaviestURLAttribute(t *testing.T) {
+	long := strings.Repeat("A", 2*maxDataURLLength)
+
+	for _, tc := range []struct {
+		scenario string
+		rawURL   string
+	}{
+		{"short data URL", "data:image/png;base64,AAAA"},
+		{"long data URL", "data:image/png;base64," + long},
+		{"long data URL with a fragment", "data:image/svg+xml,AAAA#" + long},
+		{"long data URL with a query", "data:text/html,AAAA?" + long},
+		{"long web URL with credentials", "https://user:" + long + "@example.com/a.png?token=" + long},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			a := newNetworkAggregate()
+			a.onResponseReceived(&network.EventResponseReceived{RequestID: "1", Response: &network.Response{URL: tc.rawURL}})
+			a.onLoadingFinished(&network.EventLoadingFinished{RequestID: "1", EncodedDataLength: 10})
+
+			got, want := gotenberg.RedactURL(a.snapshot().heaviestURL), gotenberg.RedactURL(tc.rawURL)
+			if got != want {
+				t.Errorf("attribute = %q, want the one of the whole URL, %q", got, want)
+			}
+		})
 	}
 }
