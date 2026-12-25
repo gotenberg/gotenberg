@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -325,5 +326,35 @@ func TestNewContext_FormLimits(t *testing.T) {
 				t.Errorf("files left = %v", left)
 			}
 		})
+	}
+}
+
+// A body limit does not make room in memory for a body that is no form.
+func TestReadUploadForm_DiscardsURLEncodedBody(t *testing.T) {
+	const size = 32 << 20
+
+	body := io.LimitReader(readerFunc(func(p []byte) (int, error) {
+		for i := range p {
+			p[i] = 'x'
+		}
+		return len(p), nil
+	}), size)
+	req := httptest.NewRequest(http.MethodPost, "/", body)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Body = http.MaxBytesReader(httptest.NewRecorder(), req.Body, 2*size)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := new(Context).readUploadForm(req)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, http.ErrNotMultipart) {
+		t.Errorf("error = %v, want %v", err, http.ErrNotMultipart)
+	}
+	if n, _ := req.Body.Read(make([]byte, 1)); n != 0 {
+		t.Error("the body is not read to its end")
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > size/8 {
+		t.Errorf("%d bytes allocated for a body of %d", allocated, size)
 	}
 }

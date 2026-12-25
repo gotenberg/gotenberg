@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -52,13 +53,14 @@ const (
 // [http.Request.ParseMultipartForm] returns for the same request, or the one of
 // the disk.
 func (ctx *Context) readUploadForm(req *http.Request) (*uploadForm, error) {
-	// It parses the query, whose error comes after those of the body, and
-	// reads a URL-encoded body, so that its sender gets to read the refusal.
-	queryErr := req.ParseForm()
-
-	// MultipartReader takes this type too.
 	mediaType, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
-	if mediaType == "multipart/mixed" {
+	switch mediaType {
+	case "application/x-www-form-urlencoded":
+		// Read to its end so that its sender gets to read the refusal.
+		_, _ = io.Copy(io.Discard, req.Body)
+		return nil, http.ErrNotMultipart
+	case "multipart/mixed":
+		// MultipartReader takes this type too.
 		return nil, http.ErrNotMultipart
 	}
 
@@ -72,7 +74,13 @@ func (ctx *Context) readUploadForm(req *http.Request) (*uploadForm, error) {
 		return nil, err
 	}
 
-	return form, queryErr
+	// Its error comes after those of the body.
+	_, err = url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		return nil, err
+	}
+
+	return form, nil
 }
 
 func (ctx *Context) readParts(reader *multipart.Reader) (*uploadForm, error) {
