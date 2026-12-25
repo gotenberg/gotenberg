@@ -500,22 +500,34 @@ func TestChromiumBrowser_live_screenshot(t *testing.T) {
 
 	// The group ends with its last parallel test.
 	t.Run("formats", func(t *testing.T) {
-		for _, format := range []string{"png", "jpeg", "webp"} {
-			t.Run(format, func(t *testing.T) {
+		for _, tc := range []struct {
+			format string
+			// quality is the one of the client, and sent the one Chromium gets.
+			quality, sent int
+		}{
+			{format: "png"},
+			{format: "png", quality: 10},
+			{format: "jpeg", sent: 100},
+			{format: "jpeg", quality: 10, sent: 10},
+			{format: "webp"},
+			{format: "webp", quality: 10, sent: 10},
+		} {
+			t.Run(fmt.Sprintf("%s of quality %d", tc.format, tc.quality), func(t *testing.T) {
 				t.Parallel()
 
 				options := DefaultScreenshotOptions()
 				options.Options = pdfOptions.Options
-				options.Format = format
+				options.Format = tc.format
+				options.Quality = tc.quality
 				outputPath := filepath.Join(t.TempDir(), "out")
 
 				var want []byte
 				capture(t, options,
 					b.captureScreenshotActionFunc(logger, outputPath, options),
 					chromedp.ActionFunc(func(ctx context.Context) error {
-						screenshot := page.CaptureScreenshot().WithCaptureBeyondViewport(true).WithFromSurface(true).WithFormat(page.CaptureScreenshotFormat(format))
-						if format == "jpeg" {
-							screenshot = screenshot.WithQuality(int64(options.Quality))
+						screenshot := page.CaptureScreenshot().WithCaptureBeyondViewport(true).WithFromSurface(true).WithFormat(page.CaptureScreenshotFormat(tc.format))
+						if tc.sent != 0 {
+							screenshot = screenshot.WithQuality(int64(tc.sent))
 						}
 						var err error
 						want, err = screenshot.Do(ctx)

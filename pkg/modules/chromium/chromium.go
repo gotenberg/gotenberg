@@ -428,7 +428,8 @@ type ScreenshotOptions struct {
 	// "webp".
 	Format string
 
-	// Quality is the compression quality from range [1..100] (jpeg only).
+	// Quality is the compression quality from range [1..100], for jpeg and
+	// webp. 0 gives 100 for jpeg, and Chromium's own for webp.
 	Quality int
 
 	// OptimizeForSpeed defines whether to optimize image encoding for speed,
@@ -449,7 +450,7 @@ func DefaultScreenshotOptions() ScreenshotOptions {
 		Clip:              false,
 		Selector:          "",
 		Format:            "png",
-		Quality:           100,
+		Quality:           0,
 		OptimizeForSpeed:  false,
 		DeviceScaleFactor: 1.0,
 	}

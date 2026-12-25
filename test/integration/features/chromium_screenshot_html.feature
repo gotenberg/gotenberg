@@ -181,6 +181,17 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 200
     Then the response header "Content-Type" should be "image/png"
 
+  # Chromium loads such an image when it comes near the viewport, which a
+  # screenshot never scrolls.
+  Scenario: POST /forms/chromium/screenshot/html (Lazy Image)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/lazy-image-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.png" image should be 800x9200 pixels
+    Then the "foo.png" image pixel at 100,9100 should be "#ff0000"
+
   Scenario: POST /forms/chromium/screenshot/html (Emulated Media Features at Load)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):

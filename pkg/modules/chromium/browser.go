@@ -816,6 +816,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		waitForSelectorVisibleBeforePrintActionFunc(logger, options.WaitForSelector),
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// Screenshot specific.
+		loadLazyImagesActionFunc(logger),
 		b.captureScreenshotActionFunc(logger, outputPath, options),
 	})
 }

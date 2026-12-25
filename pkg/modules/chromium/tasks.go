@@ -1,6 +1,7 @@
 package chromium
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -226,9 +227,11 @@ func (b *chromiumBrowser) captureScreenshotActionFunc(logger *slog.Logger, outpu
 			})
 		}
 
-		if options.Format == "jpeg" {
-			captureScreenshot = captureScreenshot.
-				WithQuality(int64(options.Quality))
+		switch {
+		case options.Format == "jpeg":
+			captureScreenshot = captureScreenshot.WithQuality(int64(cmp.Or(options.Quality, 100)))
+		case options.Format == "webp" && options.Quality != 0:
+			captureScreenshot = captureScreenshot.WithQuality(int64(options.Quality))
 		}
 
 		logger.DebugContext(ctx, fmt.Sprintf("capture screenshot with: %+v", captureScreenshot))
@@ -736,6 +739,68 @@ func setEmulatedMedia(ctx context.Context, mediaType string, mediaFeatures []Emu
 	}
 
 	return nil
+}
+
+// evaluateApart runs a script of ours in the page and reads what it returns, or
+// what its promise resolves to, in res. The script shares the document with the
+// page, not its JavaScript: a page that redefines what the script calls, such
+// as querySelectorAll, changes nothing for it. Scripts find what an earlier one
+// kept in window, which the page does not see.
+func evaluateApart(ctx context.Context, script string, res any) error {
+	frameID := cdp.FrameID(chromedp.FromContext(ctx).Target.TargetID)
+	contextID, err := page.CreateIsolatedWorld(frameID).WithWorldName("gotenberg").Do(ctx)
+	if err != nil {
+		return fmt.Errorf("create isolated world: %w", err)
+	}
+
+	return chromedp.Evaluate(script, res, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return p.WithContextID(contextID).WithAwaitPromise(true)
+	}).Do(ctx)
+}
+
+// lazyImagesTimeout bounds how long [loadLazyImagesActionFunc] waits.
+const lazyImagesTimeout = 5 * time.Second
+
+// pendingLazyImagesScript loads the images of the document that wait to be
+// scrolled to, and returns how many still load.
+const pendingLazyImagesScript = `(() => {
+	const key = Symbol.for("gotenberg-lazy-images");
+	const images = window[key] ??= [...document.images].filter((image) => image.loading === "lazy" && !image.complete);
+	for (const image of images) {
+		image.loading = "eager";
+	}
+	return images.filter((image) => !image.complete).length;
+})()`
+
+// loadLazyImagesActionFunc loads the images Chromium keeps for when the reader
+// scrolls to them (loading="lazy"), which nobody does here. It waits for them
+// up to lazyImagesTimeout: those that take longer do not fail the conversion.
+func loadLazyImagesActionFunc(logger *slog.Logger) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.After(lazyImagesTimeout)
+
+		for {
+			var pending int
+			err := evaluateApart(ctx, pendingLazyImagesScript, &pending)
+			if err != nil {
+				return fmt.Errorf("load lazy images: %w", err)
+			}
+			if pending == 0 {
+				return nil
+			}
+
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("load lazy images: %w", ctx.Err())
+			case <-deadline:
+				logger.WarnContext(ctx, fmt.Sprintf("%d lazy image(s) still load after %s, go on without them", pending, lazyImagesTimeout))
+				return nil
+			case <-ticker.C:
+			}
+		}
+	}
 }
 
 func waitDelayBeforePrintActionFunc(logger *slog.Logger, disableJavaScript bool, delay time.Duration) chromedp.ActionFunc {
