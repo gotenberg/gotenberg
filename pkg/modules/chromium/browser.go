@@ -777,6 +777,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
 		setCookiesActionFunc(logger, options.Cookies),
 		userAgentOverride(logger, options.UserAgent),
+		emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
 		navigateActionFunc(logger, url, options.SkipNetworkIdleEvent, options.SkipNetworkAlmostIdleEvent),
 		hideDefaultWhiteBackgroundActionFunc(logger, options.OmitBackground, options.PrintBackground),
 		forceExactColorsActionFunc(logger, options.PrintBackground),
@@ -804,6 +805,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
 		setCookiesActionFunc(logger, options.Cookies),
 		userAgentOverride(logger, options.UserAgent),
+		emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
 		setDeviceMetricsOverride(logger, options.Width, options.Height, options.DeviceScaleFactor),
 		navigateActionFunc(logger, url, options.SkipNetworkIdleEvent, options.SkipNetworkAlmostIdleEvent),
 		hideDefaultWhiteBackgroundActionFunc(logger, options.OmitBackground, true),
@@ -1152,6 +1154,7 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		setup: []chromedp.Action{
 			disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
 			userAgentOverride(logger, options.UserAgent),
+			emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
 		},
 		resume: b.pipe.resume,
 	}

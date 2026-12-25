@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Emulation</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: sans-serif;
+      }
+      #target {
+        width: 100px;
+        height: 100px;
+        background: #0000ff;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="target"></div>
+    <p id="output"></p>
+    <script>
+      // All of it is read once, as the page loads.
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      if (dark) {
+        document.getElementById("target").style.background = "#00ff00";
+      }
+      document.getElementById("output").innerText = [
+        `Time: ${new Date(0).toLocaleString()}`,
+        `Number: ${(1234.5).toLocaleString()}`,
+        `Language: ${navigator.language}`,
+        `Ratio: ${devicePixelRatio}`,
+        `Dark: ${dark}`,
+      ].join("\n");
+    </script>
+  </body>
+</html>

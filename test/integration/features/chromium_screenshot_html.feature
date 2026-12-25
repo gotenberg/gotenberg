@@ -181,6 +181,15 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 200
     Then the response header "Content-Type" should be "image/png"
 
+  Scenario: POST /forms/chromium/screenshot/html (Emulated Media Features at Load)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | emulatedMediaFeatures     | {"prefers-color-scheme":"dark"}    | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    Then the "foo.png" image pixel at 50,50 should be "#00ff00"
+
   Scenario: POST /forms/chromium/screenshot/html (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):

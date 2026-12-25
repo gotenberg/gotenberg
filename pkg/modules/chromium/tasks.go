@@ -688,45 +688,54 @@ func forceExactColorsActionFunc(logger *slog.Logger, printBackground bool) chrom
 	}
 }
 
-func emulateMediaTypeActionFunc(logger *slog.Logger, mediaType string, mediaFeatures []EmulatedMediaFeature) chromedp.ActionFunc {
+// emulateMediaFeaturesActionFunc emulates mediaFeatures, such as
+// prefers-color-scheme. It must run before the page loads, as a script may
+// read them only then.
+func emulateMediaFeaturesActionFunc(logger *slog.Logger, mediaFeatures []EmulatedMediaFeature) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
-		if mediaType == "" && len(mediaFeatures) == 0 {
-			logger.DebugContext(ctx, "no emulated media type or features")
+		if len(mediaFeatures) == 0 {
+			logger.DebugContext(ctx, "no emulated media features")
 			return nil
 		}
 
-		if mediaType != "" && mediaType != "screen" && mediaType != "print" {
+		logger.DebugContext(ctx, fmt.Sprintf("emulate media features %+v", mediaFeatures))
+
+		return setEmulatedMedia(ctx, "", mediaFeatures)
+	}
+}
+
+// emulateMediaTypeActionFunc emulates mediaType, screen or print, and keeps
+// mediaFeatures: each command replaces the whole emulation.
+func emulateMediaTypeActionFunc(logger *slog.Logger, mediaType string, mediaFeatures []EmulatedMediaFeature) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		if mediaType == "" {
+			logger.DebugContext(ctx, "no emulated media type")
+			return nil
+		}
+
+		if mediaType != "screen" && mediaType != "print" {
 			return fmt.Errorf("validate emulated media type '%s': %w", mediaType, ErrInvalidEmulatedMediaType)
 		}
 
-		emulatedMedia := emulation.SetEmulatedMedia()
+		logger.DebugContext(ctx, fmt.Sprintf("emulate media type '%s'", mediaType))
 
-		if mediaType != "" {
-			logger.DebugContext(ctx, fmt.Sprintf("emulate media type '%s'", mediaType))
-			emulatedMedia = emulatedMedia.WithMedia(mediaType)
-		}
+		return setEmulatedMedia(ctx, mediaType, mediaFeatures)
+	}
+}
 
-		if len(mediaFeatures) > 0 {
-			logger.DebugContext(ctx, fmt.Sprintf("emulate media features %+v", mediaFeatures))
+// setEmulatedMedia emulates mediaType, unless it is empty, and mediaFeatures.
+func setEmulatedMedia(ctx context.Context, mediaType string, mediaFeatures []EmulatedMediaFeature) error {
+	features := make([]*emulation.MediaFeature, len(mediaFeatures))
+	for i, f := range mediaFeatures {
+		features[i] = &emulation.MediaFeature{Name: f.Name, Value: f.Value}
+	}
 
-			features := make([]*emulation.MediaFeature, len(mediaFeatures))
-			for i, f := range mediaFeatures {
-				features[i] = &emulation.MediaFeature{
-					Name:  f.Name,
-					Value: f.Value,
-				}
-			}
-
-			emulatedMedia = emulatedMedia.WithFeatures(features)
-		}
-
-		err := emulatedMedia.Do(ctx)
-		if err == nil {
-			return nil
-		}
-
+	err := emulation.SetEmulatedMedia().WithMedia(mediaType).WithFeatures(features).Do(ctx)
+	if err != nil {
 		return fmt.Errorf("emulate media: %w", err)
 	}
+
+	return nil
 }
 
 func waitDelayBeforePrintActionFunc(logger *slog.Logger, disableJavaScript bool, delay time.Duration) chromedp.ActionFunc {
