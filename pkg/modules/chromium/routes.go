@@ -1229,6 +1229,16 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		)
 	}
 
+	if errors.Is(err, errContainerOutOfMemory) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(
+				http.StatusServiceUnavailable,
+				"The server ran out of memory while Chromium processed the request. Retry; if the problem persists, reduce the page, give the server more memory, or lower --chromium-max-concurrency (env CHROMIUM_MAX_CONCURRENCY).",
+			),
+		)
+	}
+
 	if errors.Is(err, ErrChromiumCrashed) {
 		return api.WrapError(
 			err,
@@ -1282,6 +1292,13 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(http.StatusBadRequest, headerRefused.message()),
+		)
+	}
+
+	if errors.Is(err, errScreenshotTooLarge) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, "The screenshot is too large for Chromium: lower 'width', 'height' or 'deviceScaleFactor', shorten the page, or capture a part of it with 'clip' or 'selector'"),
 		)
 	}
 

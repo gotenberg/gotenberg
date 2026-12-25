@@ -19,6 +19,7 @@ import (
 
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	cdprotoio "github.com/chromedp/cdproto/io"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
@@ -499,5 +500,54 @@ func TestEnableNetwork(t *testing.T) {
 	want := []string{`Network.enable {"maxTotalBufferSize":1,"maxResourceBufferSize":1,"reportDirectSocketTraffic":false}`}
 	if !slices.Equal(executor.sent, want) {
 		t.Errorf("sent %q, want %q", executor.sent, want)
+	}
+}
+
+// layoutExecutor answers Page.getLayoutMetrics with a page of content, or err.
+type layoutExecutor struct {
+	content *dom.Rect
+	err     error
+}
+
+func (e layoutExecutor) Execute(_ context.Context, method string, _, res any) error {
+	if method != page.CommandGetLayoutMetrics {
+		return fmt.Errorf("unexpected %s", method)
+	}
+	if e.err == nil {
+		res.(*page.GetLayoutMetricsReturns).CSSContentSize = e.content
+	}
+
+	return e.err
+}
+
+// TestCheckScreenshotSize checks that a screenshot is refused from the size no
+// allocation of Chromium holds, and not before: 23170 x 23170 pixels fit.
+func TestCheckScreenshotSize(t *testing.T) {
+	for _, tc := range []struct {
+		scenario    string
+		page        *dom.Rect
+		pageErr     error
+		clip        *page.Viewport
+		scale       float64
+		wantRefused bool
+	}{
+		{scenario: "small page", page: &dom.Rect{Width: 800, Height: 600}},
+		{scenario: "largest page", page: &dom.Rect{Width: 23170, Height: 23170}},
+		{scenario: "page past the limit", page: &dom.Rect{Width: 23171, Height: 23171}, wantRefused: true},
+		{scenario: "scale up to the limit", page: &dom.Rect{Width: 2317, Height: 2317}, scale: 10},
+		{scenario: "scale past the limit", page: &dom.Rect{Width: 800, Height: 600}, scale: 100, wantRefused: true},
+		{scenario: "scale that brings it under", page: &dom.Rect{Width: 30000, Height: 30000}, scale: 0.5},
+		{scenario: "part of a page too large", page: &dom.Rect{Width: 1000, Height: 1e7}, clip: &page.Viewport{Width: 800, Height: 600}},
+		{scenario: "part too large", page: &dom.Rect{Width: 800, Height: 600}, clip: &page.Viewport{Width: 1e7, Height: 1e7}, wantRefused: true},
+		{scenario: "size unknown", pageErr: errors.New("no size")},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			ctx := cdp.WithExecutor(context.Background(), layoutExecutor{content: tc.page, err: tc.pageErr})
+
+			err := checkScreenshotSize(ctx, slog.New(slog.DiscardHandler), tc.clip, tc.scale)
+			if refused := errors.Is(err, errScreenshotTooLarge) && errors.Is(err, ErrScreenshotFailed); refused != tc.wantRefused || (err != nil) != tc.wantRefused {
+				t.Errorf("err = %v, want refused = %t", err, tc.wantRefused)
+			}
+		})
 	}
 }

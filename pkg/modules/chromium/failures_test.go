@@ -3,11 +3,16 @@ package chromium
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/chromedp/cdproto"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 func TestConversionFailures_err(t *testing.T) {
@@ -226,12 +231,69 @@ func TestConversionFailures_Cap(t *testing.T) {
 }
 
 // TestRunErrorScreenshotFailed pins the two answers of Chromium to a
-// screenshot too large to capture.
+// screenshot it does not capture: one blames its size, the other says nothing.
 func TestRunErrorScreenshotFailed(t *testing.T) {
-	for _, message := range []string{"Page is too large.", "Unable to capture screenshot"} {
-		err := runError(fmt.Errorf("capture screenshot: %w", &cdproto.Error{Code: -32000, Message: message}))
-		if !errors.Is(err, ErrScreenshotFailed) {
-			t.Errorf("%q: got %v, want %v", message, err, ErrScreenshotFailed)
+	for _, tc := range []struct {
+		message  string
+		tooLarge bool
+	}{
+		{message: "Page is too large.", tooLarge: true},
+		{message: "Unable to capture screenshot"},
+	} {
+		err := runError(fmt.Errorf("capture screenshot: %w", &cdproto.Error{Code: -32000, Message: tc.message}))
+		if !errors.Is(err, ErrScreenshotFailed) || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("%q: got %v, want %v and the answer of Chromium", tc.message, err, ErrScreenshotFailed)
 		}
+		if got := errors.Is(err, errScreenshotTooLarge); got != tc.tooLarge {
+			t.Errorf("%q: too large = %t, want %t", tc.message, got, tc.tooLarge)
+		}
+	}
+}
+
+// TestOutOfMemoryError checks who a failed screenshot blames: the server once
+// the container ran out of memory, unless no server could capture it.
+func TestOutOfMemoryError(t *testing.T) {
+	failed := fmt.Errorf("%w: Unable to capture screenshot (-32000)", ErrScreenshotFailed)
+
+	for _, tc := range []struct {
+		scenario      string
+		err           error
+		before, after uint64
+		uncounted     bool
+		wantStatus    int
+		wantType      string
+	}{
+		{scenario: "ran out of memory", err: failed, before: 2, after: 3, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_unavailable"},
+		{scenario: "ran out of memory before the conversion", err: failed, before: 2, after: 2, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
+		{scenario: "not counted", err: failed, after: 1, uncounted: true, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
+		{scenario: "too large for any server", err: fmt.Errorf("handle tasks: %w", errScreenshotTooLarge), after: 1, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
+		{scenario: "another failure", err: ErrInvalidHttpStatusCode, after: 1, wantStatus: http.StatusConflict, wantType: gotenberg.ErrorTypeInvalidInput},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			events := tc.before
+			previous := containerOOMEvents
+			containerOOMEvents = func() (uint64, bool) { return events, !tc.uncounted }
+			t.Cleanup(func() { containerOOMEvents = previous })
+
+			ranOut := watchOutOfMemory()
+			events = tc.after
+			err := outOfMemoryError(tc.err, ranOut)
+
+			if got := chromiumErrorType(err); got != tc.wantType {
+				t.Errorf("error type = %q, want %q", got, tc.wantType)
+			}
+
+			var httpErr api.HttpError
+			if !errors.As(handleChromiumError(err, Options{}, 30*time.Second), &httpErr) {
+				t.Fatalf("no HTTP error for %v", err)
+			}
+			if status, message := httpErr.HttpError(); status != tc.wantStatus {
+				t.Errorf("status = %d (%s), want %d", status, message, tc.wantStatus)
+			}
+		})
+	}
+
+	if err := outOfMemoryError(nil, func() bool { return true }); err != nil {
+		t.Errorf("a conversion that succeeds: got %v, want no error", err)
 	}
 }

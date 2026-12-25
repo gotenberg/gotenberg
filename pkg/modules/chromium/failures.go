@@ -1,9 +1,12 @@
 package chromium
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 // conversionFailures gathers what the event listeners of one conversion
@@ -222,8 +225,10 @@ func runError(runErr error) error {
 	switch {
 	case strings.Contains(errMessage, "Printing failed (-32000)"):
 		return ErrPrintingFailed
-	case strings.Contains(errMessage, "Page is too large. (-32000)"), strings.Contains(errMessage, "Unable to capture screenshot (-32000)"):
-		return ErrScreenshotFailed
+	case strings.Contains(errMessage, "Page is too large. (-32000)"):
+		return fmt.Errorf("%w: %v", errScreenshotTooLarge, runErr)
+	case strings.Contains(errMessage, "Unable to capture screenshot (-32000)"):
+		return fmt.Errorf("%w: %v", ErrScreenshotFailed, runErr)
 	case isInvalidPrinterSettingsError(errMessage):
 		return ErrInvalidPrinterSettings
 	case strings.Contains(errMessage, "Page range syntax error"):
@@ -235,4 +240,39 @@ func runError(runErr error) error {
 	default:
 		return fmt.Errorf("handle tasks: %w", runErr)
 	}
+}
+
+// errContainerOutOfMemory is an [ErrChromiumCrashed] due to the memory of the
+// container, and not to the page.
+var errContainerOutOfMemory = fmt.Errorf("the container ran out of memory: %w", ErrChromiumCrashed)
+
+// containerOOMEvents reads how many times the container ran out of memory.
+// Tests replace it.
+var containerOOMEvents = gotenberg.ContainerOOMEvents
+
+// watchOutOfMemory returns a function that tells whether the container ran out
+// of memory since the call to watchOutOfMemory. It always answers no where the
+// kernel does not count it, see [gotenberg.ContainerOOMEvents].
+func watchOutOfMemory() (ranOut func() bool) {
+	before, counted := containerOOMEvents()
+
+	return func() bool {
+		after, ok := containerOOMEvents()
+		return counted && ok && after > before
+	}
+}
+
+// outOfMemoryError returns err, the failure of a conversion, or
+// [errContainerOutOfMemory] when the lack of memory explains it. Short of
+// memory, the kernel may kill the GPU process of Chromium. Chromium starts
+// another one, reports no crash, and refuses the screenshot with the same error
+// as for any other reason. Only a screenshot too large for any server is still
+// the client's to fix.
+func outOfMemoryError(err error, ranOut func() bool) error {
+	if !errors.Is(err, ErrScreenshotFailed) || errors.Is(err, errScreenshotTooLarge) || !ranOut() {
+		return err
+	}
+
+	// Not wrapped: err blames the client.
+	return fmt.Errorf("%w: %v", errContainerOutOfMemory, err)
 }

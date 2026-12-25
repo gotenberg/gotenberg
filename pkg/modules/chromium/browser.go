@@ -932,6 +932,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	defer openCancel()
 
 	failures := new(conversionFailures)
+	ranOutOfMemory := watchOutOfMemory()
 
 	sharedContext := b.arguments.sharesBrowserContext(options)
 
@@ -992,7 +993,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	runErr = requestError(ctx, runErr)
 
-	return failures.err(runErr, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed)
+	return outOfMemoryError(failures.err(runErr, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed), ranOutOfMemory)
 }
 
 // tabCloseTimeout bounds how long a tab may take to close.

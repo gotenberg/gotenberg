@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -206,6 +207,11 @@ func (b *chromiumBrowser) captureScreenshotActionFunc(logger *slog.Logger, outpu
 			})
 		}
 
+		err := checkScreenshotSize(ctx, logger, captureScreenshot.Clip, options.DeviceScaleFactor)
+		if err != nil {
+			return err
+		}
+
 		switch {
 		case options.Format == "jpeg":
 			captureScreenshot = captureScreenshot.WithQuality(int64(cmp.Or(options.Quality, 100)))
@@ -244,6 +250,46 @@ func (b *chromiumBrowser) captureScreenshotActionFunc(logger *slog.Logger, outpu
 
 		return nil
 	}
+}
+
+// maxScreenshotSize is what Chromium cannot allocate at once, on any server.
+// The picture of a screenshot, before its encoding, takes one such allocation,
+// at [screenshotPixelSize] a pixel.
+const (
+	maxScreenshotSize   = 2 << 30
+	screenshotPixelSize = 4
+)
+
+// errScreenshotTooLarge is an [ErrScreenshotFailed] due to the size of the
+// screenshot alone: no server can capture it.
+var errScreenshotTooLarge = fmt.Errorf("too large for Chromium: %w", ErrScreenshotFailed)
+
+// checkScreenshotSize fails with [errScreenshotTooLarge] when the picture of
+// clip, or of the whole page without one, is too large for Chromium. Left to
+// try, Chromium loses its GPU process, which the screenshots of the other tabs
+// share, and the browser exits after a few losses.
+func checkScreenshotSize(ctx context.Context, logger *slog.Logger, clip *page.Viewport, deviceScaleFactor float64) error {
+	var width, height float64
+
+	if clip != nil {
+		width, height = clip.Width, clip.Height
+	} else {
+		_, _, _, _, _, content, err := page.GetLayoutMetrics().Do(ctx)
+		if err != nil || content == nil {
+			// The capture gives the answer.
+			logger.DebugContext(ctx, fmt.Sprintf("get the size of the page: %v", err))
+			return nil
+		}
+		width, height = content.Width, content.Height
+	}
+
+	scale := cmp.Or(deviceScaleFactor, 1)
+	width, height = math.Ceil(width*scale), math.Ceil(height*scale)
+	if width*height*screenshotPixelSize < maxScreenshotSize {
+		return nil
+	}
+
+	return fmt.Errorf("capture %.0f x %.0f pixels: %w", width, height, errScreenshotTooLarge)
 }
 
 // elementClip resolves the first element matching selector to a page-space clip

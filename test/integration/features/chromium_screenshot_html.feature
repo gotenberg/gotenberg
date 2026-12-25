@@ -260,7 +260,7 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Chromium failed to capture the screenshot; this usually happens when it is too large: lower 'width', 'height' or 'deviceScaleFactor'
+      The screenshot is too large for Chromium: lower 'width', 'height' or 'deviceScaleFactor', shorten the page, or capture a part of it with 'clip' or 'selector'
       """
 
   @webhook
