@@ -821,9 +821,9 @@ func parseMarkdownPage(ctx *api.Context, inputPath string, markdownPaths []strin
 	}
 
 	var (
-		parts                    []markdownPagePart
-		seen                     = make(map[string]bool)
-		markdownFilesNotFoundErr error
+		parts    []markdownPagePart
+		seen     = make(map[string]bool)
+		notFound reports
 	)
 
 	for _, node := range tree.Root.Nodes {
@@ -851,11 +851,7 @@ func parseMarkdownPage(ctx *api.Context, inputPath string, markdownPaths []strin
 
 			markdownPath, ok := byFilename[filename]
 			if !ok {
-				markdownFilesNotFoundErr = errors.Join(
-					markdownFilesNotFoundErr,
-					fmt.Errorf("'%s'", filename),
-				)
-
+				notFound.add(fmt.Sprintf("'%s'", filename))
 				continue
 			}
 
@@ -865,12 +861,13 @@ func parseMarkdownPage(ctx *api.Context, inputPath string, markdownPaths []strin
 		}
 	}
 
-	if markdownFilesNotFoundErr != nil {
+	if !notFound.empty() {
+		names := notFound.text("file")
 		return nil, api.WrapError(
-			fmt.Errorf("markdown files not found: %w", markdownFilesNotFoundErr),
+			fmt.Errorf("markdown files not found: %s", names),
 			api.NewSentinelHttpError(
 				http.StatusBadRequest,
-				fmt.Sprintf("Markdown file(s) not found: %s", markdownFilesNotFoundErr),
+				fmt.Sprintf("Markdown file(s) not found: %s", names),
 			),
 		)
 	}

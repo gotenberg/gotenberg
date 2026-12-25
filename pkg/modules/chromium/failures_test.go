@@ -84,7 +84,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then the main page loading",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode = nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode = nil, nil, nil, nil, reports{}
 				return f
 			},
 			runErr: runErr, failOnRes: true,
@@ -94,7 +94,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then the run error",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, reports{}, nil
 				return f
 			},
 			runErr: runErr, failOnRes: true,
@@ -104,7 +104,7 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then console exceptions",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, reports{}, nil
 				return f
 			},
 			failOnRes: true,
@@ -114,7 +114,8 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then console messages",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions = nil, nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, reports{}, nil
+				f.consoleExceptions = reports{}
 				return f
 			},
 			failOnRes: true,
@@ -124,7 +125,8 @@ func TestConversionFailures_err(t *testing.T) {
 			scenario: "then resource loading, when it fails the conversion",
 			failures: func() *conversionFailures {
 				f := all()
-				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed, f.consoleExceptions, f.consoleMessages = nil, nil, nil, nil, nil, nil, nil, nil
+				f.crashed, f.webSocketDenied, f.mainPageDenied, f.invalidHttpStatusCode, f.invalidResourceHttpStatusCode, f.loadingFailed = nil, nil, nil, nil, reports{}, nil
+				f.consoleExceptions, f.consoleMessages = reports{}, reports{}
 				return f
 			},
 			failOnRes: true,
@@ -165,18 +167,61 @@ var (
 	errMainPageDenied  = errors.New("http://internal is denied")
 )
 
-func TestConversionFailures_ConsoleMessagesCap(t *testing.T) {
-	f := new(conversionFailures)
+// TestConversionFailures_Cap checks that a page failing thousands of times gets
+// an answer of a bounded size, which tells how many failures it leaves out.
+func TestConversionFailures_Cap(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		add      func(f *conversionFailures, i int)
+		expect   error
+		omitted  string
+	}{
+		{
+			scenario: "console messages",
+			add:      func(f *conversionFailures, i int) { f.addConsoleMessage(fmt.Sprintf("[log] %d", i)) },
+			expect:   ErrConsoleMessages,
+			omitted:  "(3 more console message(s) omitted)",
+		},
+		{
+			scenario: "console exceptions",
+			add:      func(f *conversionFailures, i int) { f.addConsoleException(fmt.Errorf("boom %d", i)) },
+			expect:   ErrConsoleExceptions,
+			omitted:  "(3 more exception(s) omitted)",
+		},
+		{
+			scenario: "resource status codes",
+			add: func(f *conversionFailures, i int) {
+				f.failResourceStatus(fmt.Errorf("https://cdn/%d.css - 404: Not Found", i))
+			},
+			expect:  ErrInvalidResourceHttpStatusCode,
+			omitted: "(3 more resource(s) omitted)",
+		},
+		{
+			scenario: "resource loading",
+			add: func(f *conversionFailures, i int) {
+				f.failResourceLoading(fmt.Errorf("resource Image %d: net::ERR_FILE_NOT_FOUND", i))
+			},
+			expect:  ErrResourceLoadingFailed,
+			omitted: "(3 more resource(s) omitted)",
+		},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			f := new(conversionFailures)
 
-	var wg sync.WaitGroup
-	for i := range maxConsoleMessages + 3 {
-		wg.Go(func() { f.addConsoleMessage(fmt.Sprintf("[log] %d", i)) })
-	}
-	wg.Wait()
+			var wg sync.WaitGroup
+			for i := range maxReports + 3 {
+				wg.Go(func() { tc.add(f, i) })
+			}
+			wg.Wait()
 
-	err := f.err(nil, false, false)
-	if !errors.Is(err, ErrConsoleMessages) || !strings.Contains(err.Error(), "(3 more console message(s) omitted)") {
-		t.Fatalf("expected the messages past the cap to be counted, got %v", err)
+			err := f.err(nil, false, true)
+			if !errors.Is(err, tc.expect) {
+				t.Fatalf("expected %v, got %v", tc.expect, err)
+			}
+			if lines := strings.Split(err.Error(), "\n"); len(lines) != maxReports+1 || !strings.HasPrefix(lines[maxReports], tc.omitted) {
+				t.Errorf("expected %d failures and %q, got %v", maxReports, tc.omitted, err)
+			}
+		})
 	}
 }
 

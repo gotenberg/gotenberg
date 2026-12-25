@@ -642,6 +642,26 @@ func TestMarkdownToHtml_Rejects(t *testing.T) {
 	}
 }
 
+// TestMarkdownToHtml_ManyFilesNotFound pins that the message names the first
+// missing files, and how many more there are.
+func TestMarkdownToHtml_ManyFilesNotFound(t *testing.T) {
+	var page strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&page, "{{ toHTML \"missing-%d.md\" }}", i)
+	}
+
+	ctx, inputPath, markdownPaths := newMarkdownPage(t, context.Background(), page.String())
+
+	_, err := markdownToHtml(ctx, inputPath, markdownPaths)
+	status, message := api.ParseError(err)
+	if status != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (error: %v)", status, http.StatusBadRequest, err)
+	}
+	if !strings.HasSuffix(message, "'missing-49.md'\n(950 more file(s) omitted)") {
+		t.Errorf("message = %q, want 50 files and the count of the others", message)
+	}
+}
+
 // TestMarkdownToHtml_Cancelled pins that writing the page stops once the
 // request is done.
 func TestMarkdownToHtml_Cancelled(t *testing.T) {

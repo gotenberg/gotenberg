@@ -1,9 +1,7 @@
 package chromium
 
 import (
-	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 )
@@ -19,12 +17,47 @@ type conversionFailures struct {
 	mainPageDenied                error
 	headerRefused                 error
 	invalidHttpStatusCode         error
-	invalidResourceHttpStatusCode error
+	invalidResourceHttpStatusCode reports
 	loadingFailed                 error
-	resourceLoadingFailed         error
-	consoleExceptions             error
-	consoleMessages               []string
-	droppedConsoleMessages        int
+	resourceLoadingFailed         reports
+	consoleExceptions             reports
+	consoleMessages               reports
+}
+
+// maxReports caps the items of one kind an error names. A page or a form field
+// may hold thousands, and the answer and the logs carry them all.
+const maxReports = 50
+
+// reports gathers the items an error names, up to [maxReports], and counts the
+// ones past it.
+type reports struct {
+	items   []string
+	omitted int
+}
+
+// add adds an item.
+func (r *reports) add(item string) {
+	if len(r.items) >= maxReports {
+		r.omitted++
+		return
+	}
+	r.items = append(r.items, item)
+}
+
+// empty reports whether no item was added.
+func (r *reports) empty() bool {
+	return len(r.items) == 0
+}
+
+// text returns one item per line, and how many it omits. kind names an item,
+// such as "resource".
+func (r *reports) text(kind string) string {
+	text := strings.Join(r.items, "\n")
+	if r.omitted == 0 {
+		return text
+	}
+
+	return fmt.Sprintf("%s\n(%d more %s(s) omitted)", text, r.omitted, kind)
 }
 
 // crash records a renderer crash.
@@ -73,7 +106,7 @@ func (f *conversionFailures) failMainPageStatus(err error) {
 func (f *conversionFailures) failResourceStatus(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.invalidResourceHttpStatusCode = errors.Join(f.invalidResourceHttpStatusCode, err)
+	f.invalidResourceHttpStatusCode.add(err.Error())
 }
 
 // failMainPageLoading records the main page failing to load.
@@ -87,26 +120,21 @@ func (f *conversionFailures) failMainPageLoading(err error) {
 func (f *conversionFailures) failResourceLoading(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.resourceLoadingFailed = errors.Join(f.resourceLoadingFailed, err)
+	f.resourceLoadingFailed.add(err.Error())
 }
 
 // addConsoleException adds an exception thrown in the page.
 func (f *conversionFailures) addConsoleException(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.consoleExceptions = errors.Join(f.consoleExceptions, err)
+	f.consoleExceptions.add(err.Error())
 }
 
-// addConsoleMessage adds a console message, up to [maxConsoleMessages], and
-// counts the ones past it.
+// addConsoleMessage adds a console message.
 func (f *conversionFailures) addConsoleMessage(message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.consoleMessages) >= maxConsoleMessages {
-		f.droppedConsoleMessages++
-		return
-	}
-	f.consoleMessages = append(f.consoleMessages, message)
+	f.consoleMessages.add(message)
 }
 
 // err returns the failure the conversion reports, given the error of the
@@ -154,8 +182,8 @@ func (f *conversionFailures) err(runErr error, browserGone, failOnResourceLoadin
 	}
 
 	// See https://github.com/gotenberg/gotenberg/issues/1021.
-	if f.invalidResourceHttpStatusCode != nil {
-		return fmt.Errorf("%v: %w", f.invalidResourceHttpStatusCode, ErrInvalidResourceHttpStatusCode)
+	if !f.invalidResourceHttpStatusCode.empty() {
+		return fmt.Errorf("%s: %w", f.invalidResourceHttpStatusCode.text("resource"), ErrInvalidResourceHttpStatusCode)
 	}
 
 	// See https://github.com/gotenberg/gotenberg/issues/913 and
@@ -169,23 +197,18 @@ func (f *conversionFailures) err(runErr error, browserGone, failOnResourceLoadin
 	}
 
 	// See https://github.com/gotenberg/gotenberg/issues/262.
-	if f.consoleExceptions != nil {
-		return fmt.Errorf("%v: %w", f.consoleExceptions, ErrConsoleExceptions)
+	if !f.consoleExceptions.empty() {
+		return fmt.Errorf("%s: %w", f.consoleExceptions.text("exception"), ErrConsoleExceptions)
 	}
 
 	// See https://github.com/gotenberg/gotenberg/issues/1667.
-	if len(f.consoleMessages) != 0 {
-		messages := f.consoleMessages
-		if f.droppedConsoleMessages != 0 {
-			messages = append(slices.Clone(messages), fmt.Sprintf("(%d more console message(s) omitted)", f.droppedConsoleMessages))
-		}
-
-		return fmt.Errorf("%s: %w", strings.Join(messages, "\n"), ErrConsoleMessages)
+	if !f.consoleMessages.empty() {
+		return fmt.Errorf("%s: %w", f.consoleMessages.text("console message"), ErrConsoleMessages)
 	}
 
 	// See https://github.com/gotenberg/gotenberg/issues/1021.
-	if failOnResourceLoadingFailed && f.resourceLoadingFailed != nil {
-		return fmt.Errorf("%v: %w", f.resourceLoadingFailed, ErrResourceLoadingFailed)
+	if failOnResourceLoadingFailed && !f.resourceLoadingFailed.empty() {
+		return fmt.Errorf("%s: %w", f.resourceLoadingFailed.text("resource"), ErrResourceLoadingFailed)
 	}
 
 	return nil

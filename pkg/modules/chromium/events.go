@@ -809,7 +809,7 @@ func listenForEventExceptionThrown(ctx context.Context, logger *slog.Logger, fai
 		if ev, ok := ev.(*runtime.EventExceptionThrown); ok {
 			logger.DebugContext(ctx, fmt.Sprintf("event EventExceptionThrown fired: %+v", ev.ExceptionDetails))
 
-			failures.addConsoleException(fmt.Errorf("\n%+v", ev.ExceptionDetails))
+			failures.addConsoleException(errors.New(truncateConsoleText(fmt.Sprintf("\n%+v", ev.ExceptionDetails), maxConsoleExceptionLength)))
 		}
 	})
 }
@@ -826,11 +826,11 @@ var consoleMessageTypes = []string{
 	string(runtime.APITypeAssert),
 }
 
-// Caps on the console messages a conversion records, so that a page logging
-// in a loop cannot grow the error response without bound.
+// Caps, in bytes, on what the page itself writes in the error response. An
+// exception carries a stack trace. [maxReports] caps their number.
 const (
-	maxConsoleMessages      = 50
-	maxConsoleMessageLength = 512
+	maxConsoleMessageLength   = 512
+	maxConsoleExceptionLength = 4096
 )
 
 type eventConsoleAPICalledOptions struct {
@@ -871,13 +871,17 @@ func formatConsoleMessage(args []*runtime.RemoteObject) string {
 		parts = append(parts, formatConsoleArg(arg))
 	}
 
-	message := strings.Join(parts, " ")
-	if len(message) <= maxConsoleMessageLength {
-		return message
+	return truncateConsoleText(strings.Join(parts, " "), maxConsoleMessageLength)
+}
+
+// truncateConsoleText cuts text to limit bytes.
+func truncateConsoleText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
 	}
 
 	// Cut on a rune boundary so that the response stays valid UTF-8.
-	return strings.ToValidUTF8(message[:maxConsoleMessageLength], "") + "..."
+	return strings.ToValidUTF8(text[:limit], "") + "..."
 }
 
 func formatConsoleArg(arg *runtime.RemoteObject) string {
