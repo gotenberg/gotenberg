@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,10 +302,10 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 	}
 
 	// Then, copy the form files, if any, and unpack the archives.
-	for field, files := range form.File {
+	for _, field := range fileFieldsInOrder(form.File) {
 		ctx.fileFields[field] = true
 
-		for _, fh := range files {
+		for _, fh := range form.File[field] {
 			if field == ArchivesFormField {
 				err = ctx.extractArchive(fh, archiveCfg, budget)
 				if err != nil {
@@ -328,6 +330,28 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 	ctx.Log().DebugContext(ctx, fmt.Sprintf("total bytes: %d", budget.read.Load()))
 
 	return ctx, cancel, nil
+}
+
+// fileFieldsInOrder returns the multipart fields of files in the order the
+// [Context] takes their files, which decides between files of the same name:
+// the first keeps it, and comes first in a merge. The parser keeps the order
+// of the files of one field, but not the order of the fields, which follow
+// [gotenberg.AlphanumericSort] as filenames do. The archives come last, so
+// that a file sent as is keeps its name over an archive entry.
+func fileFieldsInOrder(files map[string][]*multipart.FileHeader) []string {
+	fields := make([]string, 0, len(files))
+	for field := range files {
+		if field != ArchivesFormField {
+			fields = append(fields, field)
+		}
+	}
+	sort.Sort(gotenberg.AlphanumericSort(fields))
+
+	if _, ok := files[ArchivesFormField]; ok {
+		fields = append(fields, ArchivesFormField)
+	}
+
+	return fields
 }
 
 // parseMultipartForm parses the request body, and counts the form values
@@ -921,7 +945,8 @@ func (ctx *Context) Log() *slog.Logger {
 }
 
 // BuildOutputFile builds the output file according to the output paths
-// registered in the context. If many output paths, an archive is created.
+// registered in the context. If many output paths, an archive is created, whose
+// entries follow the order of the output paths.
 func (ctx *Context) BuildOutputFile() (string, error) {
 	if ctx.cancelled {
 		return "", ErrContextAlreadyClosed
@@ -936,10 +961,20 @@ func (ctx *Context) BuildOutputFile() (string, error) {
 		return ctx.outputPaths[0], nil
 	}
 
-	filesInfo, err := archives.FilesFromDisk(ctx.Context, nil, ctx.archiveEntryNames())
+	names := ctx.archiveEntryNames()
+	filesInfo, err := archives.FilesFromDisk(ctx.Context, nil, names)
 	if err != nil {
 		return "", fmt.Errorf("create files info: %w", err)
 	}
+
+	// The files come in the random order of the names map.
+	order := make(map[string]int, len(names))
+	for i, outputPath := range ctx.outputPaths {
+		order[names[outputPath]] = i
+	}
+	slices.SortFunc(filesInfo, func(a, b archives.FileInfo) int {
+		return cmp.Compare(order[a.NameInArchive], order[b.NameInArchive])
+	})
 
 	archivePath := ctx.GeneratePath(".zip")
 	out, err := os.Create(archivePath)

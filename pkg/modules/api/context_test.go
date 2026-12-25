@@ -1028,6 +1028,77 @@ func TestNewContext_DuplicateFilenamesAreBothKept(t *testing.T) {
 	}
 }
 
+// Files of the same name under several form fields merge in the order of the
+// fields, whatever order the parser gives them in: the downloads first, the
+// archives last.
+func TestNewContext_FilesOfSeveralFieldsKeepOneOrder(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("downloaded"))
+	}))
+	defer server.Close()
+
+	// Numbered fields come first, as numbered filenames do.
+	want := []string{"downloaded", "files2", "files10", "files #1", "files #2", "archived"}
+
+	for range 20 {
+		body := new(bytes.Buffer)
+		writer := multipart.NewWriter(body)
+		for _, file := range []struct{ field, filename, content string }{
+			{"files10", "doc.pdf", "files10"},
+			{ArchivesFormField, "docs.zip", string(buildZip(t, zipEntry{name: "doc.pdf", content: []byte("archived")}))},
+			{"files", "doc.pdf", "files #1"},
+			{"files2", "doc.pdf", "files2"},
+			{"files", "doc.pdf", "files #2"},
+		} {
+			part, err := writer.CreateFormFile(file.field, file.filename)
+			if err != nil {
+				t.Fatalf("create multipart file: %v", err)
+			}
+			_, err = io.WriteString(part, file.content)
+			if err != nil {
+				t.Fatalf("write multipart file: %v", err)
+			}
+		}
+		err := writer.WriteField(DownloadFromFormField, fmt.Sprintf(`[{"url":"%s/doc.pdf"}]`, server.URL))
+		if err != nil {
+			t.Fatalf("write downloadFrom field: %v", err)
+		}
+		err = writer.Close()
+		if err != nil {
+			t.Fatalf("close multipart writer: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/forms/pdf/merge", body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		echoCtx := echo.New().NewContext(req, httptest.NewRecorder())
+		fs := gotenberg.NewFileSystem(new(gotenberg.OsMkdirAll))
+
+		ctx, cancel, err := newContext(echoCtx, slog.New(slog.DiscardHandler), fs, 10*time.Second, gotenberg.Limit{}, downloadFromConfig{}, archiveConfig{maxEntries: 10, maxRatio: 100})
+		if err != nil {
+			t.Fatalf("newContext returned error: %v", err)
+		}
+		defer cancel()
+
+		var paths []string
+		err = ctx.FormData().MandatoryPaths([]string{".pdf"}, &paths).Validate()
+		if err != nil {
+			t.Fatalf("bind paths: %v", err)
+		}
+
+		var got []string
+		for _, path := range paths {
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read file: %v", err)
+			}
+			got = append(got, string(content))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("files = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestContext_UniqueFilename(t *testing.T) {
 	add := func(ctx *Context, name string) string {
 		unique := ctx.uniqueFilename(name)
@@ -1761,7 +1832,8 @@ func TestDownloadFilename(t *testing.T) {
 }
 
 // An archive names each entry through PortableFilename, and tells apart the
-// names Windows and macOS would take for one.
+// names Windows and macOS would take for one. The entries follow the order of
+// the outputs.
 func TestContext_BuildOutputFile_EntryNames(t *testing.T) {
 	dir := t.TempDir()
 	ctx := &Context{Context: context.Background(), dirPath: dir, logger: slog.New(slog.DiscardHandler)}
@@ -1779,26 +1851,30 @@ func TestContext_BuildOutputFile_EntryNames(t *testing.T) {
 		}
 	}
 
-	archivePath, err := ctx.BuildOutputFile()
-	if err != nil {
-		t.Fatalf("BuildOutputFile: %v", err)
-	}
+	want := []string{"C_evil.rtf.pdf", "Doc.pdf", "doc (2).pdf", "a_b.pdf", "a_b (2).pdf", "_CON.pdf"}
 
-	r, err := zip.OpenReader(archivePath)
-	if err != nil {
-		t.Fatalf("open archive: %v", err)
-	}
-	defer r.Close()
+	// Map iteration is randomized, so a wrong order may take several archives
+	// to show.
+	for range 20 {
+		archivePath, err := ctx.BuildOutputFile()
+		if err != nil {
+			t.Fatalf("BuildOutputFile: %v", err)
+		}
 
-	var got []string
-	for _, f := range r.File {
-		got = append(got, f.Name)
-	}
-	slices.Sort(got)
+		r, err := zip.OpenReader(archivePath)
+		if err != nil {
+			t.Fatalf("open archive: %v", err)
+		}
 
-	want := []string{"C_evil.rtf.pdf", "Doc.pdf", "_CON.pdf", "a_b (2).pdf", "a_b.pdf", "doc (2).pdf"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("entries = %q, want %q", got, want)
+		var got []string
+		for _, f := range r.File {
+			got = append(got, f.Name)
+		}
+		_ = r.Close()
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("entries = %q, want %q", got, want)
+		}
 	}
 }
 
