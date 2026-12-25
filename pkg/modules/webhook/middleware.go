@@ -73,6 +73,9 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						return
 					}
 
+					// The event carries no file, and may take minutes.
+					params.ctx.KeepOnly()
+
 					params.client.sendEvent(params.ctx, params.correlationIdHeader, params.correlationId, map[string]any{
 						"event":         "webhook.success",
 						"correlationId": params.correlationId,
@@ -234,6 +237,9 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 					// This method parses an "asynchronous" error, logs it, and
 					// sends it to the events URL with its status and message.
 					handleError := func(err error) {
+						// The event carries no file, and may take minutes.
+						ctx.KeepOnly()
+
 						status, message := api.ParseRequestError(ctx, err)
 
 						// The access record of the request holds the 204 alone.

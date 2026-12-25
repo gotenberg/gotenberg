@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"mime"
@@ -16,12 +17,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -1746,29 +1749,200 @@ func TestContext_BuildOutputFile_EntryNames(t *testing.T) {
 
 	want := []string{"C_evil.rtf.pdf", "Doc.pdf", "doc (2).pdf", "a_b.pdf", "a_b (2).pdf", "_CON.pdf"}
 
-	// Map iteration is randomized, so a wrong order may take several archives
-	// to show.
-	for range 20 {
-		archivePath, err := ctx.BuildOutputFile()
+	archivePath, err := ctx.BuildOutputFile()
+	if err != nil {
+		t.Fatalf("BuildOutputFile: %v", err)
+	}
+
+	r, err := zip.OpenReader(archivePath)
+	if err != nil {
+		t.Fatalf("open archive: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	got := make([]string, len(r.File))
+	for i, f := range r.File {
+		got[i] = f.Name
+
+		content, err := fs.ReadFile(r, f.Name)
 		if err != nil {
-			t.Fatalf("BuildOutputFile: %v", err)
+			t.Fatalf("read entry %q: %v", f.Name, err)
 		}
-
-		r, err := zip.OpenReader(archivePath)
-		if err != nil {
-			t.Fatalf("open archive: %v", err)
-		}
-
-		var got []string
-		for _, f := range r.File {
-			got = append(got, f.Name)
-		}
-		_ = r.Close()
-
-		if !slices.Equal(got, want) {
-			t.Fatalf("entries = %q, want %q", got, want)
+		if string(content) != originals[i] {
+			t.Errorf("entry %q = %q, want %q", f.Name, content, originals[i])
 		}
 	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("entries = %q, want %q", got, want)
+	}
+}
+
+// The files a request received, and those its engines left, go before the
+// archive is written, and each output as soon as the archive has it.
+func TestContext_BuildOutputFile_LeavesTheAnswerAlone(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		outputs  []string
+		wantExt  string
+		wantErr  bool
+	}{
+		{scenario: "one output", outputs: []string{"a.pdf"}, wantExt: ".pdf"},
+		{scenario: "several outputs", outputs: []string{"a.pdf", "b.pdf", "a.pdf"}, wantExt: ".zip"},
+		{scenario: "an output is missing", outputs: []string{"a.pdf", "missing.pdf"}, wantErr: true},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			ctx := newFilledContext(t)
+
+			for _, name := range tc.outputs {
+				path := ctx.GeneratePathFromFilename(name)
+				if name != "missing.pdf" {
+					writeTestFile(t, path, name)
+				}
+
+				err := ctx.AddOutputPaths(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			outputPath, err := ctx.BuildOutputFile()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("got no error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := dirNames(t, ctx.dirPath); !slices.Equal(got, []string{filepath.Base(outputPath)}) || filepath.Ext(outputPath) != tc.wantExt {
+				t.Errorf("working directory = %q, want one %s file", got, tc.wantExt)
+			}
+		})
+	}
+}
+
+// The directory of an archive comes last: a full disk that has no room for it
+// alone must fail the request, not answer an archive nothing opens.
+func TestContext_ArchiveOutputs_FullDisk(t *testing.T) {
+	const full = "/dev/full"
+	_, err := os.Stat(full)
+	if err != nil {
+		t.Skipf("no %s on this system", full)
+	}
+
+	ctx := newFilledContext(t)
+	for _, name := range []string{"a.pdf", "b.pdf"} {
+		path := ctx.GeneratePathFromFilename(name)
+		writeTestFile(t, path, name)
+		err = ctx.AddOutputPaths(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err = ctx.archiveOutputs(full)
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("err = %v, want %v", err, syscall.ENOSPC)
+	}
+}
+
+func TestContext_KeepOnly(t *testing.T) {
+	ctx := newFilledContext(t)
+	sub := filepath.Join(ctx.dirPath, "sub")
+	err := os.Mkdir(sub, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.pdf")
+
+	for _, path := range []string{filepath.Join(sub, "kept.pdf"), filepath.Join(sub, "other.pdf"), outside} {
+		writeTestFile(t, path, "content")
+	}
+	err = os.Symlink(outside, filepath.Join(ctx.dirPath, "link.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx.KeepOnly(filepath.Join(ctx.dirPath, "upload.pdf"), filepath.Join(sub, "kept.pdf"))
+
+	if got, want := dirNames(t, ctx.dirPath), []string{"sub", "upload.pdf"}; !slices.Equal(got, want) {
+		t.Errorf("working directory = %q, want %q", got, want)
+	}
+	_, err = os.Stat(filepath.Join(sub, "kept.pdf"))
+	if err != nil {
+		t.Errorf("the file of the sub-directory: %v", err)
+	}
+	_, err = os.Stat(outside)
+	if err != nil {
+		t.Errorf("the target of the link: %v", err)
+	}
+
+	ctx.KeepOnly()
+
+	if got := dirNames(t, ctx.dirPath); len(got) != 0 {
+		t.Errorf("working directory = %q, want nothing", got)
+	}
+
+	// The end of the request removes the directory, maybe before a late
+	// handler is done with it.
+	err = os.Remove(ctx.dirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.KeepOnly()
+	new(Context).KeepOnly()
+}
+
+// newFilledContext returns a context whose working directory holds an upload,
+// the link to its name, and what an engine left in a folder.
+func newFilledContext(t *testing.T) *Context {
+	t.Helper()
+
+	dir := t.TempDir()
+	ctx := &Context{Context: context.Background(), dirPath: dir, logger: slog.New(slog.DiscardHandler)}
+
+	writeTestFile(t, filepath.Join(dir, "upload.pdf"), "upload")
+	err := os.Symlink("upload.pdf", filepath.Join(dir, "my document.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chunks, err := os.MkdirTemp(dir, "chunks-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(chunks, "upload.pdf"), "copy")
+
+	return ctx
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dirNames returns the names of what dir holds, sorted.
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+
+	return names
 }
 
 func TestContext_GeneratePath(t *testing.T) {

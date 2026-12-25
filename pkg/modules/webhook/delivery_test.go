@@ -338,6 +338,102 @@ func TestWebhookMiddleware_DeliversSmallOutputs(t *testing.T) {
 	}
 }
 
+// While a delivery lasts, retries included, the working directory holds the
+// output alone, and nothing while the event is sent.
+func TestWebhookMiddleware_KeepsTheOutputAlone(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		sync     bool
+		// failures is how many attempts the webhook URL refuses.
+		failures int
+		routeErr error
+		// want is what the directory holds at each request, by extension.
+		want      []string
+		wantEvent string
+	}{
+		{scenario: "sync, first attempt", sync: true, want: []string{"/webhook .zip", "/events "}, wantEvent: "webhook.success"},
+		{scenario: "sync, second attempt", sync: true, failures: 1, want: []string{"/webhook .zip", "/webhook .zip", "/events "}, wantEvent: "webhook.success"},
+		{scenario: "async, second attempt", failures: 1, want: []string{"/webhook .zip", "/webhook .zip", "/events "}, wantEvent: "webhook.success"},
+		{scenario: "async, every attempt fails", failures: 2, want: []string{"/webhook .zip", "/webhook .zip", "/events "}, wantEvent: "webhook.error"},
+		{scenario: "async, the route fails", routeErr: errors.New("boom"), want: []string{"/events "}, wantEvent: "webhook.error"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			var (
+				dirPath string
+				got     []string
+				bodies  []string
+			)
+			done := make(chan string, 1)
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				entries, err := os.ReadDir(dirPath)
+				if err != nil {
+					t.Error(err)
+				}
+				held := make([]string, len(entries))
+				for i, entry := range entries {
+					held[i] = filepath.Ext(entry.Name())
+				}
+				got = append(got, r.URL.Path+" "+strings.Join(held, " "))
+
+				body, _ := io.ReadAll(r.Body)
+				if r.URL.Path == "/events" {
+					done <- string(body)
+					return
+				}
+
+				bodies = append(bodies, string(body))
+				if len(bodies) <= tc.failures {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			defer srv.Close()
+
+			c, ctx, cancel := newWebhookContext(t, map[string]string{
+				"Gotenberg-Webhook-Url":        srv.URL + "/webhook",
+				"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
+			})
+			defer cancel()
+			dirPath = ctx.DirPath()
+
+			next := func(*echo.Context) error {
+				for _, name := range []string{"upload.docx", "a.pdf", "b.pdf"} {
+					err := os.WriteFile(filepath.Join(dirPath, name), []byte(name), 0o600)
+					if err != nil {
+						return err
+					}
+				}
+				if tc.routeErr != nil {
+					return tc.routeErr
+				}
+
+				return ctx.AddOutputPaths(filepath.Join(dirPath, "a.pdf"), filepath.Join(dirPath, "b.pdf"))
+			}
+
+			w := &Webhook{enableSyncMode: tc.sync, clientTimeout: 5 * time.Second, maxRetry: 1, retryMinWait: time.Millisecond, retryMaxWait: time.Millisecond}
+			_ = webhookMiddleware(w).Handler(next)(c)
+
+			select {
+			case event := <-done:
+				if !strings.Contains(event, tc.wantEvent) {
+					t.Errorf("event = %s, want a %s", event, tc.wantEvent)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no event")
+			}
+
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("working directory at each request = %q, want %q", got, tc.want)
+			}
+			for _, body := range bodies {
+				if body == "" || body != bodies[0] {
+					t.Error("the attempts sent different bodies")
+				}
+			}
+		})
+	}
+}
+
 // A header name has no case, and the client's Content-Disposition wins over
 // the one of the output file.
 func TestWebhookMiddleware_ExtraHttpHeadersHaveNoCase(t *testing.T) {

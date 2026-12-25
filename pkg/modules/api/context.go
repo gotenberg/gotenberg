@@ -1,8 +1,8 @@
 package api
 
 import (
+	"archive/zip"
 	"bufio"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +29,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/labstack/echo/v5"
-	"github.com/mholt/archives"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
@@ -988,9 +987,53 @@ func (ctx *Context) Log() *slog.Logger {
 	return ctx.logger
 }
 
+// KeepOnly removes every file of the working directory but the ones at paths,
+// uploads included, so that a request holds no disk for what nothing reads any
+// more: a delivery to a webhook may take minutes. The caller reads, and names
+// as an output, nothing but paths from then on.
+//
+// A file it fails to remove stays until the end of the request, with a
+// warning.
+func (ctx *Context) KeepOnly(paths ...string) {
+	if ctx.dirPath == "" {
+		return
+	}
+
+	// By their first element, which keeps a sub-directory whole.
+	kept := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		rel, err := filepath.Rel(ctx.dirPath, path)
+		if err != nil {
+			ctx.logger.WarnContext(ctx, fmt.Sprintf("keep the files of the working directory: %s", err))
+			return
+		}
+
+		first, _, _ := strings.Cut(rel, string(filepath.Separator))
+		kept[first] = true
+	}
+
+	// The directory is gone when the request ended in the meantime.
+	entries, err := os.ReadDir(ctx.dirPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		ctx.logger.WarnContext(ctx, fmt.Sprintf("list the working directory: %s", err))
+	}
+
+	for _, entry := range entries {
+		if kept[entry.Name()] {
+			continue
+		}
+
+		err = os.RemoveAll(filepath.Join(ctx.dirPath, entry.Name()))
+		if err != nil {
+			ctx.logger.WarnContext(ctx, fmt.Sprintf("remove a file of the working directory: %s", err))
+		}
+	}
+}
+
 // BuildOutputFile builds the output file according to the output paths
 // registered in the context. If many output paths, an archive is created, whose
-// entries follow the order of the output paths.
+// entries follow the order of the output paths. The working directory then
+// holds the output file alone: an output goes as soon as the archive has it.
 func (ctx *Context) BuildOutputFile() (string, error) {
 	if ctx.cancelled {
 		return "", ErrContextAlreadyClosed
@@ -1000,39 +1043,16 @@ func (ctx *Context) BuildOutputFile() (string, error) {
 		return "", errors.New("no output path")
 	}
 
+	ctx.KeepOnly(ctx.outputPaths...)
+
 	if len(ctx.outputPaths) == 1 {
 		ctx.logger.DebugContext(ctx, fmt.Sprintf("only one output file '%s', skip archive creation", ctx.outputPaths[0]))
 		return ctx.outputPaths[0], nil
 	}
 
-	names := ctx.archiveEntryNames()
-	filesInfo, err := archives.FilesFromDisk(ctx.Context, nil, names)
-	if err != nil {
-		return "", fmt.Errorf("create files info: %w", err)
-	}
-
-	// The files come in the random order of the names map.
-	order := make(map[string]int, len(names))
-	for i, outputPath := range ctx.outputPaths {
-		order[names[outputPath]] = i
-	}
-	slices.SortFunc(filesInfo, func(a, b archives.FileInfo) int {
-		return cmp.Compare(order[a.NameInArchive], order[b.NameInArchive])
-	})
-
 	archivePath := ctx.GeneratePath(".zip")
-	out, err := os.Create(archivePath)
-	if err != nil {
-		return "", fmt.Errorf("create zip file: %w", err)
-	}
-	defer func(out *os.File) {
-		err := out.Close()
-		if err != nil {
-			ctx.logger.ErrorContext(ctx, fmt.Sprintf("close zip file: %s", err))
-		}
-	}(out)
 
-	err = archives.Zip{}.Archive(ctx.Context, out, filesInfo)
+	err := ctx.archiveOutputs(archivePath)
 	if err != nil {
 		return "", fmt.Errorf("archive output files: %w", err)
 	}
@@ -1040,6 +1060,81 @@ func (ctx *Context) BuildOutputFile() (string, error) {
 	ctx.logger.DebugContext(ctx, fmt.Sprintf("archive '%s' created", archivePath))
 
 	return archivePath, nil
+}
+
+// archiveOutputs moves the output files into a new zip archive at archivePath.
+func (ctx *Context) archiveOutputs(archivePath string) (err error) {
+	out, err := os.Create(archivePath)
+	if err != nil {
+		return fmt.Errorf("create zip file: %w", err)
+	}
+	defer func() {
+		errClose := out.Close()
+		if err == nil && errClose != nil {
+			err = fmt.Errorf("close zip file: %w", errClose)
+		}
+	}()
+
+	names := ctx.archiveEntryNames()
+	w := zip.NewWriter(out)
+
+	for _, outputPath := range ctx.outputPaths {
+		err = ctx.Err()
+		if err != nil {
+			return err
+		}
+
+		err = addToArchive(w, outputPath, names[outputPath])
+		if err != nil {
+			return fmt.Errorf("add '%s': %w", outputPath, err)
+		}
+
+		err = os.Remove(outputPath)
+		if err != nil {
+			ctx.logger.WarnContext(ctx, fmt.Sprintf("remove an archived file: %s", err))
+		}
+	}
+
+	// It writes the directory of the archive, without which nothing opens it.
+	err = w.Close()
+	if err != nil {
+		return fmt.Errorf("finish zip file: %w", err)
+	}
+
+	return nil
+}
+
+// addToArchive writes the file at path to w, as the entry name. It stores it
+// as it is: a PDF or an image is compressed already.
+func addToArchive(w *zip.Writer, path, name string) error {
+	in, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open file: %w", err)
+	}
+	defer func() { _ = in.Close() }()
+
+	info, err := in.Stat()
+	if err != nil {
+		return fmt.Errorf("get stat of file: %w", err)
+	}
+
+	header, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return fmt.Errorf("describe file: %w", err)
+	}
+	header.Name = name
+
+	entry, err := w.CreateHeader(header)
+	if err != nil {
+		return fmt.Errorf("create entry: %w", err)
+	}
+
+	_, err = io.Copy(entry, in)
+	if err != nil {
+		return fmt.Errorf("copy file: %w", err)
+	}
+
+	return nil
 }
 
 // OutputFilename returns the filename based on the given output path or the
