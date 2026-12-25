@@ -1,20 +1,26 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/labstack/echo/v5"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
@@ -131,6 +137,7 @@ func TestWebhookMiddleware_RejectsInvalidRequests(t *testing.T) {
 		denyList      string
 		expectStatus  int
 		expectMessage string
+		exactMessage  bool
 	}{
 		{
 			scenario:      "missing events URL",
@@ -156,7 +163,29 @@ func TestWebhookMiddleware_RejectsInvalidRequests(t *testing.T) {
 				"Gotenberg-Webhook-Extra-Http-Headers": `{"X-Foo":`,
 			},
 			expectStatus:  http.StatusBadRequest,
-			expectMessage: "'Gotenberg-Webhook-Extra-Http-Headers'",
+			expectMessage: `Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: want a JSON object of strings such as {"X-Header":"value"}: unexpected end of JSON input`,
+		},
+		{
+			scenario: "extra HTTP headers of another type",
+			headers: map[string]string{
+				"Gotenberg-Webhook-Url":                "http://127.0.0.1/webhook",
+				"Gotenberg-Webhook-Events-Url":         "http://127.0.0.1/events",
+				"Gotenberg-Webhook-Extra-Http-Headers": `{"a":1}`,
+			},
+			expectStatus:  http.StatusBadRequest,
+			expectMessage: `Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: want a JSON object of strings such as {"X-Header":"value"}`,
+			exactMessage:  true,
+		},
+		{
+			// The delivery and the event would both fail, with nobody to tell.
+			scenario: "extra HTTP header with a space in its name",
+			headers: map[string]string{
+				"Gotenberg-Webhook-Url":                "http://127.0.0.1/webhook",
+				"Gotenberg-Webhook-Events-Url":         "http://127.0.0.1/events",
+				"Gotenberg-Webhook-Extra-Http-Headers": `{"X Foo":"bar"}`,
+			},
+			expectStatus:  http.StatusBadRequest,
+			expectMessage: "the header 'X Foo' has a name or a value no request can carry",
 		},
 		{
 			// A host that does not resolve is the client's mistake, and says
@@ -210,6 +239,9 @@ func TestWebhookMiddleware_RejectsInvalidRequests(t *testing.T) {
 			if !strings.Contains(message, tc.expectMessage) {
 				t.Errorf("message = %q, want it to name %s", message, tc.expectMessage)
 			}
+			if tc.exactMessage && message != tc.expectMessage {
+				t.Errorf("message = %q, want %q", message, tc.expectMessage)
+			}
 		})
 	}
 }
@@ -234,4 +266,183 @@ func TestWebhookMiddleware_RejectsRoutesAnsweringDirectly(t *testing.T) {
 	if status != http.StatusBadRequest || message != want {
 		t.Fatalf("got %d %q, want 400 %q", status, message, want)
 	}
+}
+
+// deliver runs the webhook middleware in sync mode for a route that outputs
+// content as out.txt, and returns the request the webhook URL got, its body,
+// and the event. The request is nil when the output was not delivered.
+func deliver(t *testing.T, content string, headers map[string]string) (req *http.Request, body, event string) {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/events" {
+			event = string(b)
+		} else {
+			req, body = r, string(b)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	all := map[string]string{
+		"Gotenberg-Webhook-Url":        srv.URL + "/webhook",
+		"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
+	}
+	maps.Copy(all, headers)
+
+	c, ctx, cancel := newWebhookContext(t, all)
+	defer cancel()
+
+	next := func(_ *echo.Context) error {
+		outputPath := filepath.Join(ctx.DirPath(), "out.txt")
+		err := os.WriteFile(outputPath, []byte(content), 0o600)
+		if err != nil {
+			return err
+		}
+
+		return ctx.AddOutputPaths(outputPath)
+	}
+
+	w := &Webhook{enableSyncMode: true, clientTimeout: 5 * time.Second}
+	err := webhookMiddleware(w).Handler(next)(c)
+	if !errors.Is(err, api.ErrNoOutputFile) {
+		t.Fatalf("expected api.ErrNoOutputFile, got: %v", err)
+	}
+
+	return req, body, event
+}
+
+// The text of a PDF that has none is an empty file, not a failure.
+func TestWebhookMiddleware_DeliversSmallOutputs(t *testing.T) {
+	for _, content := range []string{"", "a few words"} {
+		t.Run(fmt.Sprintf("%d bytes", len(content)), func(t *testing.T) {
+			req, body, event := deliver(t, content, map[string]string{"Gotenberg-Webhook-Method": "PUT"})
+			if req == nil {
+				t.Fatalf("nothing delivered, event: %s", event)
+			}
+
+			if body != content {
+				t.Errorf("body = %q, want %q", body, content)
+			}
+			if got := req.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+				t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", got)
+			}
+			if req.ContentLength != int64(len(content)) || len(req.TransferEncoding) != 0 {
+				t.Errorf("Content-Length = %d, Transfer-Encoding = %v, want %d and none", req.ContentLength, req.TransferEncoding, len(content))
+			}
+			if !strings.Contains(event, `"webhook.success"`) {
+				t.Errorf("event = %s, want a webhook.success", event)
+			}
+		})
+	}
+}
+
+// A header name has no case, and the client's Content-Disposition wins over
+// the one of the output file.
+func TestWebhookMiddleware_ExtraHttpHeadersHaveNoCase(t *testing.T) {
+	for _, name := range []string{"Content-Disposition", "content-disposition", "CONTENT-DISPOSITION"} {
+		t.Run(name, func(t *testing.T) {
+			req, _, event := deliver(t, "foo", map[string]string{
+				"Gotenberg-Webhook-Extra-Http-Headers": fmt.Sprintf(`{"%s":"inline"}`, name),
+			})
+			if req == nil {
+				t.Fatalf("nothing delivered, event: %s", event)
+			}
+			if got := req.Header.Values("Content-Disposition"); !slices.Equal(got, []string{"inline"}) {
+				t.Errorf("Content-Disposition = %q, want inline", got)
+			}
+		})
+	}
+}
+
+// The access record of a webhook request holds a 204 alone: the failure is
+// logged apart, as the access record of a direct request would be.
+func TestWebhookMiddleware_LogsFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		scenario   string
+		err        error
+		wantLevel  string
+		wantStatus float64
+	}{
+		{"client mistake", api.WrapError(errors.New("no file"), api.NewSentinelHttpError(http.StatusBadRequest, "Invalid form data")), "WARN", http.StatusBadRequest},
+		{"server failure", errors.New("boom"), "ERROR", http.StatusInternalServerError},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			c, ctx, cancel := newWebhookContext(t, map[string]string{
+				"Gotenberg-Webhook-Url":        srv.URL + "/webhook",
+				"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
+			})
+			defer cancel()
+
+			var logs bytes.Buffer
+			handler := &spanHandler{Handler: slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})}
+			ctx.SetLogger(slog.New(handler))
+
+			spanCtx := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}})
+			ctx.Context.Context = trace.ContextWithSpanContext(ctx.Context.Context, spanCtx)
+
+			w := &Webhook{enableSyncMode: true, clientTimeout: 5 * time.Second}
+			_ = webhookMiddleware(w).Handler(func(*echo.Context) error { return tc.err })(c)
+
+			var record map[string]any
+			err := json.Unmarshal(logs.Bytes(), &record)
+			if err != nil {
+				t.Fatalf("want one record, got %q", logs.String())
+			}
+			if record["level"] != tc.wantLevel || record["status"] != tc.wantStatus {
+				t.Errorf("level = %v, status = %v, want %s and %v", record["level"], record["status"], tc.wantLevel, tc.wantStatus)
+			}
+			if !strings.Contains(record["msg"].(string), tc.err.Error()) {
+				t.Errorf("msg = %v, want %q", record["msg"], tc.err)
+			}
+			if !handler.traced {
+				t.Error("the record carries no trace")
+			}
+		})
+	}
+}
+
+// In sync mode, the work stops with a client that leaves. Its events URL still
+// gets the outcome, which is no failure of the server.
+func TestWebhookMiddleware_SyncModeClientLeaves(t *testing.T) {
+	var event string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		event = r.URL.Path + " " + string(b)
+	}))
+	defer srv.Close()
+
+	c, ctx, leave := newWebhookContext(t, map[string]string{
+		"Gotenberg-Webhook-Url":        srv.URL + "/webhook",
+		"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
+	})
+	defer leave()
+
+	next := func(*echo.Context) error {
+		leave()
+		return fmt.Errorf("convert to PDF: %w", ctx.Err())
+	}
+
+	w := &Webhook{enableSyncMode: true, clientTimeout: 5 * time.Second}
+	_ = webhookMiddleware(w).Handler(next)(c)
+
+	if !strings.HasPrefix(event, "/events ") || !strings.Contains(event, `"error":{"message":"The client closed the request before its end","status":499}`) {
+		t.Errorf("got %q, want an event with the status 499", event)
+	}
+}
+
+// spanHandler tells whether the records it handles carry a span, which the
+// logger of Gotenberg reads the trace ID from.
+type spanHandler struct {
+	slog.Handler
+	traced bool
+}
+
+func (h *spanHandler) Handle(ctx context.Context, record slog.Record) error {
+	h.traced = trace.SpanContextFromContext(ctx).IsValid()
+	return h.Handler.Handle(ctx, record)
 }

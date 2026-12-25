@@ -31,6 +31,44 @@ Feature: Webhook
     Then the webhook request header "Content-Disposition" should be "inline"
     Then there should be 1 PDF(s) in the webhook request
 
+  # A header name has no case.
+  Scenario: Extra HTTP Headers In Lower Case
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files                                | testdata/page_1.pdf              | file   |
+      | Gotenberg-Webhook-Url                | {helper}/webhook                 | header |
+      | Gotenberg-Webhook-Events-Url         | {helper}/webhook/events          | header |
+      | Gotenberg-Webhook-Extra-Http-Headers | {"content-disposition":"inline"} | header |
+    Then the response status code should be 204
+    When I wait for the asynchronous request to the webhook
+    Then the webhook request header "Content-Disposition" should be "inline"
+    Then there should be 1 PDF(s) in the webhook request
+
+  # A scanned page reads as empty: the webhook gets an empty file, as a direct
+  # request does.
+  Scenario: Empty Output
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/extract-text" endpoint with the following form data and header(s):
+      | files                        | testdata/scanned.pdf    | file   |
+      | Gotenberg-Webhook-Url        | {helper}/webhook        | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/webhook/events | header |
+    Then the response status code should be 204
+    When I wait for the asynchronous request to the webhook
+    Then the webhook request header "Content-Type" should contain "text/plain"
+    Then the webhook request header "Content-Length" should be "0"
+    Then there should be the following file(s) in the webhook request:
+      | scanned.txt |
+    Then the webhook event should match JSON:
+      """
+      {
+        "event": "webhook.success",
+        "correlationId": "ignore",
+        "timestamp": "ignore"
+      }
+      """
+
   Scenario: Synchronous
     Given I have a Gotenberg container with the following environment variable(s):
       | WEBHOOK_ENABLE_SYNC_MODE | true |
@@ -103,6 +141,18 @@ Feature: Webhook
         }
       }
       """
+
+  # The access record holds the 204 alone: the failure has its own.
+  Scenario: Failure Log
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | Gotenberg-Webhook-Url        | {helper}/webhook        | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/webhook/events | header |
+    Then the response status code should be 204
+    Then the Gotenberg container should log the following entries:
+      | "level":"warn","msg":"validate form data: |
+      | "status":400                              |
 
   # An upload that fails for good says what the webhook URL answered, and after
   # how many attempts.
@@ -224,9 +274,19 @@ Feature: Webhook
       | Gotenberg-Webhook-Events-Url         | {helper}/webhook/events | header |
       | Gotenberg-Webhook-Extra-Http-Headers | {"X-Foo":               | header |
     Then the response status code should be 400
-    Then the response body should contain string:
+    Then the response body should match string:
       """
-      Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value
+      Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: want a JSON object of strings such as {"X-Header":"value"}: unexpected end of JSON input
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files                                | testdata/page_1.pdf     | file   |
+      | Gotenberg-Webhook-Url                | {helper}/webhook        | header |
+      | Gotenberg-Webhook-Events-Url         | {helper}/webhook/events | header |
+      | Gotenberg-Webhook-Extra-Http-Headers | {"X-Foo":1}             | header |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: want a JSON object of strings such as {"X-Header":"value"}
       """
 
   # The outbound filter refuses a webhook URL the deny-list names, even when

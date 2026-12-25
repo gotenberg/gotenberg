@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/labstack/echo/v5"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
@@ -35,31 +39,9 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 		Handler: func() echo.MiddlewareFunc {
 			return func(next echo.HandlerFunc) echo.HandlerFunc {
 				sendOutputFile := func(params sendOutputFileParams) {
-					outputFile, err := os.Open(params.outputPath)
+					contentType, size, err := describeOutputFile(params.outputPath)
 					if err != nil {
-						params.ctx.Log().Error(fmt.Sprintf("open output file: %s", err))
-						params.handleError(err)
-						return
-					}
-					defer func() {
-						err := outputFile.Close()
-						if err != nil {
-							params.ctx.Log().Error(fmt.Sprintf("close output file: %s", err))
-						}
-					}()
-
-					fileHeader := make([]byte, 512)
-					_, err = outputFile.Read(fileHeader)
-					if err != nil {
-						params.ctx.Log().Error(fmt.Sprintf("read header of output file: %s", err))
-						params.handleError(err)
-						return
-					}
-
-					fileStat, err := outputFile.Stat()
-					if err != nil {
-						params.ctx.Log().Error(fmt.Sprintf("get stat from output file: %s", err))
-						params.handleError(err)
+						params.handleError(fmt.Errorf("describe output file: %w", err))
 						return
 					}
 
@@ -67,18 +49,27 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 					if headers == nil {
 						headers = make(map[string]string)
 					}
-					headers[echo.HeaderContentType] = http.DetectContentType(fileHeader)
-					headers[echo.HeaderContentLength] = strconv.FormatInt(fileStat.Size(), 10)
+					headers[echo.HeaderContentType] = contentType
+					headers[echo.HeaderContentLength] = strconv.FormatInt(size, 10)
 					headers[params.correlationIdHeader] = params.correlationId
 					_, ok := params.extraHttpHeaders[echo.HeaderContentDisposition]
 					if !ok {
 						headers[echo.HeaderContentDisposition] = api.ContentDisposition(params.ctx.OutputFilename(params.outputPath))
 					}
 
-					err = params.client.send(params.ctx, func() (io.Reader, error) { return os.Open(params.outputPath) }, headers)
+					body := func() (io.Reader, error) {
+						// The http package sends any other body without content
+						// chunked, which a presigned upload URL may refuse.
+						if size == 0 {
+							return http.NoBody, nil
+						}
+
+						return os.Open(params.outputPath)
+					}
+
+					err = params.client.send(params.ctx, body, headers)
 					if err != nil {
-						params.ctx.Log().Error(fmt.Sprintf("send output file to webhook: %s", err))
-						params.handleError(err)
+						params.handleError(fmt.Errorf("send output file to webhook: %w", err))
 						return
 					}
 
@@ -192,11 +183,11 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 
 					extraHttpHeadersJson := c.Request().Header.Get("Gotenberg-Webhook-Extra-Http-Headers")
 					if extraHttpHeadersJson != "" {
-						err = json.Unmarshal([]byte(extraHttpHeadersJson), &extraHttpHeaders)
+						extraHttpHeaders, err = parseExtraHttpHeaders(extraHttpHeadersJson)
 						if err != nil {
 							return api.WrapError(
-								fmt.Errorf("unmarshal webhook extra HTTP headers: %w", err),
-								api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: %s", err.Error())),
+								fmt.Errorf("parse webhook extra HTTP headers: %w", err),
+								api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid 'Gotenberg-Webhook-Extra-Http-Headers' header value: %s", err)),
 							)
 						}
 					}
@@ -240,10 +231,18 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						logger: ctx.Log(),
 					}
 
-					// This method parses an "asynchronous" error and sends it to
-					// the events URL with its status and message.
+					// This method parses an "asynchronous" error, logs it, and
+					// sends it to the events URL with its status and message.
 					handleError := func(err error) {
-						status, message := api.ParseError(err)
+						status, message := api.ParseRequestError(ctx, err)
+
+						// The access record of the request holds the 204 alone.
+						// A mistake of the client is no error of the server.
+						level := slog.LevelError
+						if status < http.StatusInternalServerError {
+							level = slog.LevelWarn
+						}
+						ctx.Log().LogAttrs(ctx, level, err.Error(), slog.Int("status", status))
 
 						client.sendEvent(ctx, correlationIdHeader, correlationId, map[string]any{
 							"event":         "webhook.error",
@@ -274,15 +273,13 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 							return
 						}
 						if err != nil {
-							ctx.Log().Error(err.Error())
 							handleError(err)
 							return
 						}
 
 						outputPath, err := ctx.BuildOutputFile()
 						if err != nil {
-							ctx.Log().Error(fmt.Sprintf("build output file: %s", err))
-							handleError(err)
+							handleError(fmt.Errorf("build output file: %w", err))
 							return
 						}
 
@@ -323,8 +320,7 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 							if r == nil {
 								return
 							}
-							ctx.Log().Error(fmt.Sprintf("webhook goroutine panic: %v", r))
-							handleError(fmt.Errorf("internal error: %v", r))
+							handleError(fmt.Errorf("webhook goroutine panic: %v", r))
 						}()
 
 						process()
@@ -335,6 +331,63 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 			}
 		}(),
 	}
+}
+
+// describeOutputFile returns the media type of the output file at path, from
+// its first bytes, and its size. The file may be empty, such as the text of a
+// PDF that has none.
+func describeOutputFile(path string) (contentType string, size int64, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, fmt.Errorf("open file: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	// [http.DetectContentType] considers 512 bytes at most.
+	header, err := io.ReadAll(io.LimitReader(file, 512))
+	if err != nil {
+		return "", 0, fmt.Errorf("read header of file: %w", err)
+	}
+
+	stat, err := file.Stat()
+	if err != nil {
+		return "", 0, fmt.Errorf("get stat of file: %w", err)
+	}
+
+	return http.DetectContentType(header), stat.Size(), nil
+}
+
+// parseExtraHttpHeaders reads the JSON object of the
+// Gotenberg-Webhook-Extra-Http-Headers header. It returns the names in their
+// canonical form, as a header name has no case. Its error is for the client.
+func parseExtraHttpHeaders(value string) (map[string]string, error) {
+	const want = `want a JSON object of strings such as {"X-Header":"value"}`
+
+	var sent map[string]string
+	err := json.Unmarshal([]byte(value), &sent)
+
+	// Any other error names Go types.
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return nil, fmt.Errorf("%s: %w", want, err)
+	}
+	if err != nil {
+		return nil, errors.New(want)
+	}
+
+	headers := make(map[string]string, len(sent))
+	// Sorted, so that the same one of two spellings of a name always wins.
+	for _, name := range slices.Sorted(maps.Keys(sent)) {
+		if !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(sent[name]) {
+			return nil, fmt.Errorf("the header '%s' has a name or a value no request can carry", name)
+		}
+
+		headers[http.CanonicalHeaderKey(name)] = sent[name]
+	}
+
+	return headers, nil
 }
 
 // unresolvableHostError answers a URL of header whose host does not resolve
