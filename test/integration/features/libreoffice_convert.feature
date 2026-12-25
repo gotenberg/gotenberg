@@ -884,6 +884,204 @@ Feature: /forms/libreoffice/convert
     Then the "foo.pdf" PDF page 1 should be 793.7x446.5 points
     Then the "foo.pdf" PDF text "Slide 1" at page 1 should start at 63.8,76.6 points
 
+  # Excel saves a CSV in the code page of Windows. LibreOffice cannot tell most
+  # of the other code pages apart: the locale does.
+  Scenario: POST /forms/libreoffice/convert (Text Encodings)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-windows-1252.csv | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Prénom" at page 1
+    Then the "foo.pdf" PDF should have content matching "Hélène" at page 1
+    Then the "foo.pdf" PDF should have content matching "€" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-windows-1250.txt | file   |
+      | locale                    | pl-PL                                 | field  |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Zażółć gęślą jaźń" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-utf-16.tsv | file   |
+      | Gotenberg-Output-Filename | foo                             | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Prénom" at page 1
+    Then the "foo.pdf" PDF should have content matching "1,50;x" at page 1
+    Then the "foo.pdf" PDF should NOT have content matching "[0-9a-f]{8}-[0-9a-f]{4}" at page 1
+
+  Scenario: POST /forms/libreoffice/convert (CSV Separators)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-windows-1252.csv | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should NOT have content matching "1,50" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-windows-1252.csv | file   |
+      | csvSeparators             | ;                                     | field  |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "1,50" at page 1
+    Then the "foo.pdf" PDF should NOT have content matching "Prénom;" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-utf-16.tsv | file   |
+      | csvSeparators             | \\t;                            | field  |
+      | Gotenberg-Output-Filename | foo                             | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "1,50" at page 1
+    Then the "foo.pdf" PDF should NOT have content matching "1,50;x" at page 1
+
+  Scenario: POST /forms/libreoffice/convert (CSV Without Types)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-types.csv | file   |
+      | Gotenberg-Output-Filename | foo                            | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should NOT have content matching "00123" at page 1
+    Then the "foo.pdf" PDF should NOT have content matching "1234567890123456789" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-types.csv | file   |
+      | csvDetectTypes            | false                          | field  |
+      | Gotenberg-Output-Filename | foo                            | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "00123" at page 1
+    Then the "foo.pdf" PDF should have content matching "1234567890123456789" at page 1
+    Then the "foo.pdf" PDF should have content matching "1/2" at page 1
+    Then the "foo.pdf" PDF should have content matching "1e5" at page 1
+    Then the "foo.pdf" PDF should have content matching "2026-12-25" at page 1
+
+  Scenario: POST /forms/libreoffice/convert (Repeat Rows)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.csv | file   |
+      | fitToPagesWide            | 1                                   | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should NOT have content matching "R1C2" at page 2
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.csv | file   |
+      | fitToPagesWide            | 1                                   | field  |
+      | repeatRows                | 2                                   | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "R1C2" at page 2
+    Then the "foo.pdf" PDF should have content matching "R2C2" at page 2
+    Then the "foo.pdf" PDF should NOT have content matching "R3C2" at page 2
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fods | file   |
+      | repeatRows                | 1                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 7 page(s)
+    Then the "foo.pdf" PDF should have content matching "Wide 1.1" at page 2
+    Then the "foo.pdf" PDF should NOT have content matching "Wide 2.1" at page 2
+    Then the "foo.pdf" PDF should have content matching "Small 1.1" at page 7
+
+  Scenario: POST /forms/libreoffice/convert (Gridlines And Headings)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.csv | file   |
+      | fitToPagesWide            | 1                                   | field  |
+      | printGridlines            | true                                | field  |
+      | printHeadings             | true                                | field  |
+      | marginTop                 | 10mm                                | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "A\s+B\s+C\s+D" at page 1
+    Then the "foo.pdf" PDF should have content matching "A\s+B\s+C\s+D" at page 2
+
+  # A workbook can store results that its cells no longer give. A formula
+  # LibreOffice cannot compute keeps the one of the workbook.
+  Scenario: POST /forms/libreoffice/convert (Recalculate)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-stale-results.xlsx | file   |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "999" at page 1
+    Then the "foo.pdf" PDF should have content matching "777" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-stale-results.xlsx | file   |
+      | recalculate               | true                                    | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should NOT have content matching "999" at page 1
+    Then the "foo.pdf" PDF should have content matching "6" at page 1
+    Then the "foo.pdf" PDF should have content matching "777" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-full-calculation.xlsx | file   |
+      | Gotenberg-Output-Filename | foo                                        | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should NOT have content matching "999" at page 1
+    Then the "foo.pdf" PDF should have content matching "6" at page 1
+    Then the "foo.pdf" PDF should have content matching "777" at page 1
+
+  Scenario: POST /forms/libreoffice/convert (Spreadsheet Fields Bad Request)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files          | testdata/sheet.csv | file  |
+      | csvSeparators  | ;"                 | field |
+      | repeatRows     | 0                  | field |
+      | printGridlines | maybe              | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'csvSeparators' is invalid (got ';"', want characters such as ; or \t, not a double quote nor a line break)
+      form field 'repeatRows' is invalid (got '0', want an integer from 1 to 1048576)
+      form field 'printGridlines' is invalid (got 'maybe', want true or false)
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files      | testdata/page_1.docx | file  |
+      | repeatRows | 1                    | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'repeatRows' applies to spreadsheets, and the request has none
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files         | testdata/table.xlsx | file  |
+      | csvSeparators | ;                   | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'csvSeparators' applies to .csv and .tsv files, and the request has none
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files      | testdata/sheet.csv | file  |
+      | singlePage | true               | field |
+      | repeatRows | 1                  | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: 'singlePage' prints each sheet on one page: remove it, or remove 'repeatRows'
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files         | testdata/sheet.csv | file  |
+      | singlePage    | true               | field |
+      | printHeadings | true               | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: 'printHeadings' does not combine with 'singlePage': set it to false, or remove one of them
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files      | testdata/libreoffice-page-setup.csv | file  |
+      | repeatRows | 60                                  | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      The rows to repeat leave no room for the others on a page of the document 'libreoffice-page-setup.csv'. Lower the 'repeatRows' form field.
+      """
+
   Scenario: POST /forms/libreoffice/convert (Margins Too Large)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
@@ -1081,7 +1279,7 @@ Feature: /forms/libreoffice/convert
     Then the response header "Gotenberg-Version" should be "{version}"
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.123 .602 .abw .bib .bmp .cdr .cgm .cmx .csv .cwk .dbf .dif .doc .docm .docx .dot .dotm .dotx .dxf .emf .eps .fodg .fodp .fods .fodt .fopd .gif .htm .html .hwp .jpeg .jpg .key .ltx .lwp .mcw .met .mml .mw .numbers .odd .odg .odm .odp .ods .odt .otg .oth .otp .ots .ott .pages .pbm .pcd .pct .pcx .pdb .pdf .pgm .png .pot .potm .potx .ppm .pps .ppsm .ppsx .ppt .pptm .pptx .psd .psw .pub .pwp .pxl .ras .rtf .sda .sdc .sdd .sdp .sdw .sgl .slk .smf .stc .std .sti .stw .svg .svm .swf .sxc .sxd .sxg .sxi .sxm .sxw .tga .tif .tiff .txt .uof .uop .uos .uot .vdx .vor .vsd .vsdm .vsdx .wb2 .wk1 .wks .wmf .wpd .wpg .wps .xbm .xhtml .xls .xlsb .xlsm .xlsx .xlt .xltm .xltx .xlw .xml .xpm .zabw]
+      Invalid form data: no form file found for extensions: [.123 .602 .abw .bib .bmp .cdr .cgm .cmx .csv .cwk .dbf .dif .doc .docm .docx .dot .dotm .dotx .dxf .emf .eps .fodg .fodp .fods .fodt .fopd .gif .htm .html .hwp .jpeg .jpg .key .ltx .lwp .mcw .met .mml .mw .numbers .odd .odg .odm .odp .ods .odt .otg .oth .otp .ots .ott .pages .pbm .pcd .pct .pcx .pdb .pdf .pgm .png .pot .potm .potx .ppm .pps .ppsm .ppsx .ppt .pptm .pptx .psd .psw .pub .pwp .pxl .ras .rtf .sda .sdc .sdd .sdp .sdw .sgl .slk .smf .stc .std .sti .stw .svg .svm .swf .sxc .sxd .sxg .sxi .sxm .sxw .tga .tif .tiff .tsv .txt .uof .uop .uos .uot .vdx .vor .vsd .vsdm .vsdx .wb2 .wk1 .wks .wmf .wpd .wpg .wps .xbm .xhtml .xls .xlsb .xlsm .xlsx .xlt .xltm .xltx .xlw .xml .xpm .zabw]
       form field 'locale' is invalid (got 'en_AU', want a BCP 47 language tag, such as en-AU or de-DE)
       form field 'landscape' is invalid (got 'foo', want true or false)
       form field 'marginTop' is invalid (got '-1cm', want a length of 0 or more)

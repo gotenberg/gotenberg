@@ -52,6 +52,10 @@ var (
 	// selects a sheet the workbook does not have.
 	ErrUnknownSheet = errors.New("unknown sheet")
 
+	// ErrRepeatRowsTooLarge happens when the repeated rows leave no room for
+	// the others on a page of the document.
+	ErrRepeatRowsTooLarge = errors.New("repeated rows too large")
+
 	// ErrSaveFailed happens when LibreOffice loads the document but cannot
 	// export it to PDF, for instance with a page range the document does not
 	// have.
@@ -207,6 +211,31 @@ type Options struct {
 	// SinglePageSheets excludes them.
 	FitToPagesWide *int
 	FitToPagesTall *int
+
+	// CSVSeparators lists the characters that separate the cells of a .csv or a
+	// .tsv document. Empty means the comma, the semicolon and the tab for a
+	// .csv, and the tab for a .tsv.
+	CSVSeparators string
+
+	// CSVAsText prints the cells of a .csv or a .tsv document as it has them,
+	// instead of reading numbers, dates and formulas.
+	CSVAsText bool
+
+	// RepeatRows prints that many rows from the top of each sheet on every page
+	// of it, 1 to 1048576, in place of the rows the workbook repeats. nil keeps
+	// these. SinglePageSheets excludes it.
+	RepeatRows *int
+
+	// PrintGridlines prints the lines between the cells, and PrintHeadings the
+	// column letters and the row numbers. nil keeps the workbook's own setting.
+	// SinglePageSheets excludes true.
+	PrintGridlines *bool
+	PrintHeadings  *bool
+
+	// Recalculate computes the formulas of a workbook again, instead of
+	// printing the results it stores. A formula LibreOffice cannot compute
+	// keeps its stored result.
+	Recalculate bool
 
 	// PageRanges allows selecting the pages to convert.
 	PageRanges string
@@ -443,6 +472,7 @@ func (o Options) String() string {
 	set := o
 	o.MarginTop, o.MarginRight, o.MarginBottom, o.MarginLeft = nil, nil, nil, nil
 	o.FitToPagesWide, o.FitToPagesTall = nil, nil
+	o.RepeatRows, o.PrintGridlines, o.PrintHeadings = nil, nil, nil
 	o.NativeWatermarkRotateAngle = nil
 	s := fmt.Sprintf("%+v", plain(o))
 
@@ -452,6 +482,9 @@ func (o Options) String() string {
 	s = withValue(s, "MarginLeft", set.MarginLeft)
 	s = withValue(s, "FitToPagesWide", set.FitToPagesWide)
 	s = withValue(s, "FitToPagesTall", set.FitToPagesTall)
+	s = withValue(s, "RepeatRows", set.RepeatRows)
+	s = withValue(s, "PrintGridlines", set.PrintGridlines)
+	s = withValue(s, "PrintHeadings", set.PrintHeadings)
 
 	return withValue(s, "NativeWatermarkRotateAngle", set.NativeWatermarkRotateAngle)
 }
@@ -1372,6 +1405,7 @@ func libreofficeErrorType(err error) string {
 		errors.Is(err, ErrInvalidPassword),
 		errors.Is(err, ErrMarginsTooLarge),
 		errors.Is(err, ErrUnknownSheet),
+		errors.Is(err, ErrRepeatRowsTooLarge),
 		errors.As(err, new(*MissingFontsError)):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrMemoryLimitExceeded):
@@ -1490,6 +1524,7 @@ func (a *Api) Extensions() []string {
 		".tga",
 		".tif",
 		".tiff",
+		".tsv",
 		".txt",
 		".uof",
 		".uop",

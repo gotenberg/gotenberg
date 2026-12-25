@@ -42,6 +42,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				marginTop, marginRight, marginBottom, marginLeft float64
 			)
 			options := defaults
+			csvDetectTypes := !options.CSVAsText
 
 			// A paper size sets the width and height, which paperWidth and
 			// paperHeight then override one at a time. Without any, each
@@ -70,6 +71,12 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Custom("marginLeft", intoMargin(&options.MarginLeft, &marginLeft)).
 				Custom("fitToPagesWide", intoPointer(&options.FitToPagesWide, parsePageCount)).
 				Custom("fitToPagesTall", intoPointer(&options.FitToPagesTall, parsePageCount)).
+				Custom("csvSeparators", into(&options.CSVSeparators, parseCSVSeparators)).
+				Bool("csvDetectTypes", &csvDetectTypes).
+				Custom("repeatRows", intoPointer(&options.RepeatRows, parseRepeatRows)).
+				Custom("printGridlines", intoBoolPointer(&options.PrintGridlines)).
+				Custom("printHeadings", intoBoolPointer(&options.PrintHeadings)).
+				Bool("recalculate", &options.Recalculate).
 				String("nativePages", &options.PageRanges).
 				Bool("updateIndexes", &options.UpdateIndexes).
 				Bool("exportFormFields", &options.ExportFormFields).
@@ -156,7 +163,14 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				)
 			}
 
+			options.CSVAsText = !csvDetectTypes
+
 			err = checkPageSetup(options)
+			if err != nil {
+				return err
+			}
+
+			err = checkSheetSetup(options)
 			if err != nil {
 				return err
 			}
@@ -183,7 +197,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				)
 			}
 
-			err = checkSheetFields(form, inputPaths)
+			err = checkSpreadsheetFields(form.Sent, inputPaths)
 			if err != nil {
 				return err
 			}
@@ -255,6 +269,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, marginsTooLargeMessage(filename, options))
 					case errors.As(err, &unknownSheet):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data for the document '%s': %s", filename, unknownSheet.Detail))
+					case errors.Is(err, libreofficeapi.ErrRepeatRowsTooLarge):
+						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The rows to repeat leave no room for the others on a page of the document '%s'. Lower the 'repeatRows' form field.", filename))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
 					case errors.As(err, &missingFonts):

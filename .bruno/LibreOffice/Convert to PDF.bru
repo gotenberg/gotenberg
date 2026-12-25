@@ -23,6 +23,12 @@ body:multipart-form {
   ~marginLeft: 1in
   ~fitToPagesWide: 1
   ~fitToPagesTall: 1
+  ~csvSeparators: ;
+  ~csvDetectTypes: false
+  ~repeatRows: 1
+  ~printGridlines: true
+  ~printHeadings: true
+  ~recalculate: true
   ~nativePages:
   ~updateIndexes: false
   ~exportFormFields: true
@@ -93,6 +99,12 @@ docs {
   `sheets` prints only some sheets of a workbook, hidden or not: a JSON array of their names, or of their numbers from 1, such as `[1,3]`, hidden sheets counted. Without it, `exportHiddenSheets` prints the hidden sheets too. Both answer 400 when no document is a workbook. With `singlePage`, an empty sheet has no page.
 
   `nativePages` numbers the slides of a presentation, hidden ones included, and the pages of the sheets that print. With `singlePage`, each sheet left by `sheets`, `exportHiddenSheets` and the empty sheets is one page: `2` is the second of them. A range that selects no page answers 400. A link to a page or a sheet that is left out leads nowhere.
+
+  `csvSeparators` lists the characters that separate the cells of a `.csv` or a `.tsv` file, at most 8, with `\t` for a tab. The default is the comma, the semicolon and the tab for a `.csv`, and the tab for a `.tsv`. `csvDetectTypes=false` prints the cells as the file has them: `00123` keeps its zeros. Both answer 400 without such a file.
+
+  A `.csv`, a `.tsv` or a `.txt` file is read in the encoding of its byte order mark, or in UTF-8. Send `locale` for a file in the code page of a language, such as `ru` for Windows-1251 or `ja` for Shift_JIS.
+
+  `repeatRows` repeats that many rows from the top of each sheet on every page. `printGridlines` and `printHeadings` print the lines between the cells, and the column letters and row numbers; `false` turns off the ones the workbook asks for. `recalculate` computes the formulas again instead of printing the results the workbook stores. They apply to spreadsheets, and answer 400 without one. `repeatRows`, and `printGridlines` or `printHeadings` set to `true`, answer 400 with `singlePage`.
 
   `nativePdfa` PDF/A-4 with `nativePdfua` answers 400: LibreOffice claims PDF/UA-2 without meeting it. Use a `remediate` stage with the pair instead, such as `[{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}]`.
 }

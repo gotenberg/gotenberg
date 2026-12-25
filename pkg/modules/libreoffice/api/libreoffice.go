@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,8 +84,9 @@ func newLibreOfficeProcess(arguments libreOfficeArguments) libreOffice {
 
 // lokRequest is a conversion request of lok's long-running mode. Every option
 // is sent, so lok's own defaults never apply, but the ones the client may leave
-// unset: the margins and the fit to pages, which then stay the document's, and
-// the watermark rotation, whose angle LibreOffice then picks.
+// unset: the margins, the fit to pages and the options of the sheets, which then
+// stay the document's, and the watermark rotation, whose angle LibreOffice then
+// picks.
 type lokRequest struct {
 	InputPath  string `json:"inputPath"`
 	OutputPath string `json:"outputPath"`
@@ -106,6 +108,12 @@ type lokRequest struct {
 	MarginLeft                      *int   `json:"marginLeft,omitempty"`
 	FitToPagesWide                  *int   `json:"fitToPagesWide,omitempty"`
 	FitToPagesTall                  *int   `json:"fitToPagesTall,omitempty"`
+	CSVSeparators                   string `json:"csvSeparators,omitempty"`
+	CSVAsText                       bool   `json:"csvAsText,omitempty"`
+	RepeatRows                      *int   `json:"repeatRows,omitempty"`
+	PrintGridlines                  *bool  `json:"printGridlines,omitempty"`
+	PrintHeadings                   *bool  `json:"printHeadings,omitempty"`
+	Recalculate                     bool   `json:"recalculate,omitempty"`
 	PageRanges                      string `json:"pageRanges"`
 	UpdateIndexes                   bool   `json:"updateIndexes"`
 	DisableCalcHeader               bool   `json:"disableCalcHeader"`
@@ -245,6 +253,12 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 		MarginLeft:     lokMargin(options.MarginLeft),
 		FitToPagesWide: options.FitToPagesWide,
 		FitToPagesTall: options.FitToPagesTall,
+		CSVSeparators:  options.CSVSeparators,
+		CSVAsText:      options.CSVAsText,
+		RepeatRows:     options.RepeatRows,
+		PrintGridlines: options.PrintGridlines,
+		PrintHeadings:  options.PrintHeadings,
+		Recalculate:    options.Recalculate,
 		PageRanges:     options.PageRanges,
 		// See https://github.com/gotenberg/gotenberg/issues/1149.
 		UpdateIndexes: options.UpdateIndexes,
@@ -254,7 +268,7 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 		// would otherwise leak into the rendered PDF. Spreadsheets that carry
 		// their own page styles (XLSX, ODS) are left untouched.
 		// See https://github.com/gotenberg/gotenberg/issues/1568.
-		DisableCalcHeader:               strings.EqualFold(filepath.Ext(inputPath), ".csv"),
+		DisableCalcHeader:               slices.Contains([]string{".csv", ".tsv"}, strings.ToLower(filepath.Ext(inputPath))),
 		ExportFormFields:                options.ExportFormFields,
 		AllowDuplicateFieldNames:        options.AllowDuplicateFieldNames,
 		ExportBookmarks:                 options.ExportBookmarks,
@@ -767,14 +781,15 @@ const reapTimeout = 5 * time.Second
 
 // Codes of lok's long-running answers.
 const (
-	lokCodeInvalidRequest  = "invalid_request"
-	lokCodeInvalidPassword = "invalid_password"
-	lokCodeLoadFailed      = "load_failed"
-	lokCodeMarginsTooLarge = "margins_too_large"
-	lokCodeUnknownSheet    = "unknown_sheet"
-	lokCodeSaveFailed      = "save_failed"
-	lokCodeOfficeDestroyed = "office_destroyed"
-	lokCodePanic           = "panic"
+	lokCodeInvalidRequest     = "invalid_request"
+	lokCodeInvalidPassword    = "invalid_password"
+	lokCodeLoadFailed         = "load_failed"
+	lokCodeMarginsTooLarge    = "margins_too_large"
+	lokCodeRepeatRowsTooLarge = "repeat_rows_too_large"
+	lokCodeUnknownSheet       = "unknown_sheet"
+	lokCodeSaveFailed         = "save_failed"
+	lokCodeOfficeDestroyed    = "office_destroyed"
+	lokCodePanic              = "panic"
 )
 
 // lokError maps a failed lok answer to the matching sentinel error.
@@ -790,6 +805,8 @@ func lokError(resp lokResponse) error {
 		return fmt.Errorf("%w: %w", ErrMarginsTooLarge, detail)
 	case lokCodeUnknownSheet:
 		return &UnknownSheetError{Detail: strings.TrimPrefix(resp.Error, "unknown sheet: ")}
+	case lokCodeRepeatRowsTooLarge:
+		return fmt.Errorf("%w: %w", ErrRepeatRowsTooLarge, detail)
 	case lokCodeSaveFailed:
 		return fmt.Errorf("%w: %w", ErrSaveFailed, detail)
 	default:

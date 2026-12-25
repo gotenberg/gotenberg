@@ -45,6 +45,22 @@ func TestOptions_String_ShowsWatermarkRotation(t *testing.T) {
 	}
 }
 
+func TestOptions_String_ShowsSheetOptions(t *testing.T) {
+	options := DefaultOptions()
+
+	unset := "RepeatRows:<nil> PrintGridlines:<nil> PrintHeadings:<nil>"
+	if got := fmt.Sprintf("%v", options); !strings.Contains(got, unset) {
+		t.Errorf("unset sheet options should read <nil>, got: %s", got)
+	}
+
+	options.RepeatRows, options.PrintGridlines, options.PrintHeadings = new(2), new(true), new(false)
+
+	set := "RepeatRows:2 PrintGridlines:true PrintHeadings:false"
+	if got := fmt.Sprintf("%v", options); !strings.Contains(got, set) {
+		t.Errorf("set sheet options should read their values, got: %s", got)
+	}
+}
+
 func TestOptions_String_ShowsPageSetup(t *testing.T) {
 	options := DefaultOptions()
 

@@ -369,10 +369,60 @@ func TestLokError_UnknownSheet(t *testing.T) {
 	}
 }
 
-func TestLokError_MarginsTooLarge(t *testing.T) {
-	err := lokError(lokResponse{Code: "margins_too_large", Error: "a page keeps 0 mm down"})
-	if !errors.Is(err, ErrMarginsTooLarge) {
-		t.Fatalf("lokError() = %v, want %v", err, ErrMarginsTooLarge)
+// The request leaves a sheet option out when the client sets none, so that the
+// workbook keeps its own, and sends any set, false included.
+func TestNewLokRequest_SheetSetup(t *testing.T) {
+	request := func(options Options) string {
+		req, err := newLokRequest("in.xlsx", "out.pdf", options)
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+
+		return string(b)
+	}
+
+	unset := request(DefaultOptions())
+	for _, field := range []string{"csv", "repeatRows", "printGridlines", "printHeadings", "recalculate"} {
+		if strings.Contains(unset, field) {
+			t.Errorf("expected no %s, got %s", field, unset)
+		}
+	}
+
+	options := DefaultOptions()
+	options.CSVSeparators, options.CSVAsText, options.Recalculate = ";", true, true
+	options.RepeatRows, options.PrintGridlines, options.PrintHeadings = new(2), new(false), new(true)
+
+	want := `"csvSeparators":";","csvAsText":true,"repeatRows":2,"printGridlines":false,"printHeadings":true,"recalculate":true`
+	if got := request(options); !strings.Contains(got, want) {
+		t.Errorf("expected %s, got %s", want, got)
+	}
+}
+
+// LibreOffice names the sheet of a delimited file after the upload's internal
+// filename, which must not print.
+func TestNewLokRequest_DisableCalcHeader(t *testing.T) {
+	for name, want := range map[string]bool{"a.csv": true, "a.CSV": true, "a.tsv": true, "a.xlsx": false, "a.txt": false} {
+		req, err := newLokRequest(name, "out.pdf", DefaultOptions())
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+
+		if req.DisableCalcHeader != want {
+			t.Errorf("DisableCalcHeader of %s = %t, want %t", name, req.DisableCalcHeader, want)
+		}
+	}
+}
+
+func TestLokError_TooLarge(t *testing.T) {
+	for code, want := range map[string]error{"margins_too_large": ErrMarginsTooLarge, "repeat_rows_too_large": ErrRepeatRowsTooLarge} {
+		if err := lokError(lokResponse{Code: code, Error: "a page keeps 0 mm down"}); !errors.Is(err, want) {
+			t.Errorf("lokError(%s) = %v, want %v", code, err, want)
+		}
 	}
 }
 

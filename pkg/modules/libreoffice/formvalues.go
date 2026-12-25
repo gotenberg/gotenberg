@@ -239,37 +239,9 @@ func parseSheets(value string) (names []string, numbers []int, err error) {
 	return nil, numbers, nil
 }
 
-// workbookExtensions lists the formats that hold several named sheets, or may:
-// an .xml or a .uof file is a workbook or another document. A CSV file and the
-// like hold one sheet, which LibreOffice names after the file.
-var workbookExtensions = []string{
-	".123", ".fods", ".numbers", ".ods", ".ots", ".pxl", ".sdc", ".stc", ".sxc",
-	".uof", ".uos", ".wb2", ".wk1", ".wks", ".xls", ".xlsb", ".xlsm", ".xlsx",
-	".xlt", ".xltm", ".xltx", ".xlw", ".xml",
-}
-
 // isWorkbook reports whether the document at path has sheets to select.
 func isWorkbook(path string) bool {
 	return slices.Contains(workbookExtensions, strings.ToLower(filepath.Ext(path)))
-}
-
-// checkSheetFields rejects the form fields about the sheets of a workbook when
-// no document of the request is one.
-func checkSheetFields(form *api.FormData, inputPaths []string) error {
-	if slices.ContainsFunc(inputPaths, isWorkbook) {
-		return nil
-	}
-
-	for _, field := range []string{"sheets", "exportHiddenSheets"} {
-		if form.Sent(field) != "" {
-			return api.NewSentinelHttpError(
-				http.StatusBadRequest,
-				fmt.Sprintf("Invalid form data: form field '%s' applies to workbooks, such as .xlsx and .ods files, and the request has none", field),
-			)
-		}
-	}
-
-	return nil
 }
 
 // margin is a margin form field and its value, nil when the client sets none.
