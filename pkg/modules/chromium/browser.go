@@ -53,10 +53,13 @@ import (
 // deployments.
 // See https://github.com/gotenberg/gotenberg/issues/1706.
 //
+// SpareRendererForSitePerProcess makes Chromium start a renderer ahead of the
+// next page, in the browser context of each conversion, which opens none.
+//
 // IsolateSandboxedIframes would give a sandboxed srcdoc iframe a process of its
 // own, which Chromium does not start paused: it would run before its filters,
 // see [filterFrame].
-const chromiumDisableFeatures = "site-per-process,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying"
+const chromiumDisableFeatures = "site-per-process,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying,SpareRendererForSitePerProcess"
 
 // chromiumGaiaUrl replaces Chromium's Google sign-in URL with a closed
 // loopback port. No feature switch stops the ListAccounts calls Chromium

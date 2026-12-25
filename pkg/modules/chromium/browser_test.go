@@ -260,6 +260,8 @@ func TestChromiumDisableFeatures(t *testing.T) {
 		// The address-bar popup WebUI, built even in headless.
 		"WebUIOmniboxPopup",
 		"WebUIOmniboxAimPopup",
+		// A renderer for a next page no conversion opens.
+		"SpareRendererForSitePerProcess",
 	} {
 		if !slices.Contains(strings.Split(chromiumDisableFeatures, ","), feature) {
 			t.Errorf("expected %q to be disabled, got %q", feature, chromiumDisableFeatures)
