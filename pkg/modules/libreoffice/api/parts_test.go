@@ -252,6 +252,51 @@ func TestApi_Pdf_PartsLayout(t *testing.T) {
 	}
 }
 
+// An Office document ignores the instance-wide defaults of the PDF export: it
+// saves in one go, retries after a crash included, with its own pictures.
+func TestApi_Pdf_OutputFormat(t *testing.T) {
+	src := testPackage(t, []testEntry{{name: "word/media/image1.png", content: testPng(t, 1000, 500)}})
+
+	var inputs []string
+	a := &Api{
+		supervisor: &gotenberg.ProcessSupervisorMock{
+			RunMock: func(_ context.Context, _ *slog.Logger, task func() error) error { return task() },
+		},
+		libreOffice: &libreOfficeMock{
+			pdfMock: func(_ context.Context, _ *slog.Logger, inputPath, _ string, options Options) (documentPages, error) {
+				inputs = append(inputs, inputPath)
+				if options.OutputFormat != "docx" {
+					t.Errorf("output format = %q, want docx", options.OutputFormat)
+				}
+				if len(inputs) == 1 {
+					return documentPages{}, ErrCrashed
+				}
+				return documentPages{}, nil
+			},
+			pagesMock: func(context.Context, *slog.Logger, string, Options) (documentPages, error) {
+				t.Error("the page count asked for an Office document")
+				return documentPages{}, nil
+			},
+		},
+	}
+	meter := gotenberg.Meter()
+	a.pdfOutputSizeCounter, _ = meter.Int64Histogram("gotenberg.libreoffice.pdf.output.size")
+	a.crashRetriesCounter, _ = meter.Int64Counter("gotenberg.libreoffice.conversion.retries")
+
+	options := DefaultOptions()
+	options.OutputFormat = "docx"
+	options.PagesPerExport = 1
+	options.DownscaleImagesTo = 100
+	err := a.Pdf(context.Background(), slog.New(slog.DiscardHandler), src, filepath.Join(t.TempDir(), "out.docx"), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(inputs, []string{src, src}) {
+		t.Errorf("saves read %q, want the document itself, once and after the crash", inputs)
+	}
+}
+
 // Without --libreoffice-max-memory, half the limit of the container bounds an
 // export, whatever is free.
 func TestContainerShare(t *testing.T) {

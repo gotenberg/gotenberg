@@ -87,6 +87,8 @@ func newLibreOfficeProcess(arguments libreOfficeArguments) libreOffice {
 type lokRequest struct {
 	InputPath  string `json:"inputPath"`
 	OutputPath string `json:"outputPath"`
+	// OutputFormat is left out for a PDF, lok's default.
+	OutputFormat string `json:"outputFormat,omitempty"`
 	// CountPages asks for the page count without exporting.
 	CountPages bool   `json:"countPages,omitempty"`
 	Password   string `json:"password,omitempty"` //nolint:gosec // document open password, sent to the local lok process only
@@ -207,16 +209,22 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 		paperHeight = int(math.Round(options.PaperHeight * 2540))
 	}
 
+	outputFormat := options.OutputFormat
+	if options.ExportsPdf() {
+		outputFormat = ""
+	}
+
 	return lokRequest{
-		InputPath:   inputPath,
-		OutputPath:  outputPath,
-		Password:    options.Password,
-		Locale:      options.Locale,
-		Landscape:   options.Landscape,
-		PaperFormat: paperFormat,
-		PaperWidth:  paperWidth,
-		PaperHeight: paperHeight,
-		PageRanges:  options.PageRanges,
+		InputPath:    inputPath,
+		OutputPath:   outputPath,
+		OutputFormat: outputFormat,
+		Password:     options.Password,
+		Locale:       options.Locale,
+		Landscape:    options.Landscape,
+		PaperFormat:  paperFormat,
+		PaperWidth:   paperWidth,
+		PaperHeight:  paperHeight,
+		PageRanges:   options.PageRanges,
 		// See https://github.com/gotenberg/gotenberg/issues/1149.
 		UpdateIndexes: options.UpdateIndexes,
 		// A CSV becomes a single Calc sheet named after the input file, and

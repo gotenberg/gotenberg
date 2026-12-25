@@ -23,7 +23,8 @@ const unattributableFailureMessage = "LibreOffice failed to convert the document
 
 // convertRoute returns an [api.Route] which can convert LibreOffice documents
 // to PDF. When the stages extract the text as Markdown, LibreOffice exports a
-// tagged PDF whatever nativeTaggedPdf says.
+// tagged PDF whatever nativeTaggedPdf says. With outputFormat, it saves them as
+// Office documents instead, which no stage processes.
 func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor, defaults libreofficeapi.Options) api.Route {
 	return api.Route{
 		Method:      http.MethodPost,
@@ -39,6 +40,14 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 
 			var inputPaths []string
 			options := defaults
+
+			// Updating the indexes rewrites them with the page numbers of
+			// LibreOffice's layout: right for a PDF, but an Office document
+			// keeps its own unless the client asks.
+			form.Custom("outputFormat", into(&options.OutputFormat, parseOutputFormat))
+			if !options.ExportsPdf() {
+				options.UpdateIndexes = false
+			}
 
 			// A paper size sets the width and height, which paperWidth and
 			// paperHeight then override one at a time. Without any, each
@@ -121,6 +130,13 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				return fmt.Errorf("validate form data: %w", err)
 			}
 
+			if sent := sentPdfOnlyFields(form); !options.ExportsPdf() && len(sent) > 0 {
+				return api.NewSentinelHttpError(
+					http.StatusBadRequest,
+					fmt.Sprintf("Invalid form data: form field 'outputFormat' %s cannot be combined with %s, which only a PDF supports; remove them, or set 'outputFormat' to pdf", options.OutputFormat, strings.Join(sent, ", ")),
+				)
+			}
+
 			if (options.PaperWidth == 0) != (options.PaperHeight == 0) {
 				return api.NewSentinelHttpError(
 					http.StatusBadRequest,
@@ -185,7 +201,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 
 				// document.docx -> document.docx.pdf, which names the output,
 				// or the archive entry, and the parts of a split.
-				outputPaths[i] = ctx.GeneratePathFromFilename(filename + ".pdf")
+				outputPaths[i] = ctx.GeneratePathFromFilename(filename + "." + options.OutputFormat)
 
 				// The filename tells which document a warning, such as one
 				// about missing fonts, is about.
@@ -208,6 +224,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not read the document '%s'. Ensure the file is not corrupted and that its extension matches its actual format.", filename))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
+					case errors.Is(err, libreofficeapi.ErrSaveFailed) && !options.ExportsPdf():
+						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not save the document '%s' as %s. Check the 'outputFormat' form field: xlsx takes a spreadsheet, docx a text document and pptx a presentation.", filename, options.OutputFormat))
 					case errors.As(err, &missingFonts):
 						sentinel = api.NewSentinelHttpError(http.StatusConflict, fmt.Sprintf("The document '%s' uses fonts that are not installed: %s. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.", filename, strings.Join(missingFonts.Fonts, ", ")))
 					case errors.Is(err, libreofficeapi.ErrMemoryLimitExceeded):
@@ -229,9 +247,11 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				}
 			}
 
-			outputPaths, err = processor.Run(ctx, stages, outputPaths, files)
-			if err != nil {
-				return fmt.Errorf("run stages: %w", err)
+			if options.ExportsPdf() {
+				outputPaths, err = processor.Run(ctx, stages, outputPaths, files)
+				if err != nil {
+					return fmt.Errorf("run stages: %w", err)
+				}
 			}
 
 			err = ctx.AddOutputPaths(outputPaths...)

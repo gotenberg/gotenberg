@@ -136,6 +136,14 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			wantBody:   "The document 'page_1.docx' uses fonts that are not installed: Minion Pro, Zapfino. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.",
 		},
 		{
+			name:       "output format of another document type",
+			inputPath:  plain,
+			values:     map[string][]string{"outputFormat": {"xlsx"}},
+			err:        libreofficeapi.ErrSaveFailed,
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "LibreOffice could not save the document 'page_1.docx' as xlsx. Check the 'outputFormat' form field: xlsx takes a spreadsheet, docx a text document and pptx a presentation.",
+		},
+		{
 			name:       "nothing implicated, save failed",
 			inputPath:  plain,
 			err:        libreofficeapi.ErrSaveFailed,
@@ -604,6 +612,90 @@ func TestConvertRoute_Locale(t *testing.T) {
 
 			if got != tc.want {
 				t.Fatalf("LibreOffice got locale %q, want %q (err %v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
+// TestConvertRoute_OutputFormat checks that an Office format names the output,
+// reaches LibreOffice without the index update a PDF gets by default, and runs
+// no stage, and that the PDF-only fields answer 400 with it before LibreOffice
+// runs.
+func TestConvertRoute_OutputFormat(t *testing.T) {
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name              string
+		values            map[string][]string
+		wantOutput        string
+		wantUpdateIndexes bool
+		wantErr           string
+	}{
+		{name: "default", wantOutput: "legacy.xls.pdf", wantUpdateIndexes: true},
+		{name: "empty", values: map[string][]string{"outputFormat": {""}}, wantOutput: "legacy.xls.pdf", wantUpdateIndexes: true},
+		{name: "pdf", values: map[string][]string{"outputFormat": {"pdf"}, "nativeQuality": {"50"}}, wantOutput: "legacy.xls.pdf", wantUpdateIndexes: true},
+		{name: "xlsx", values: map[string][]string{"outputFormat": {"xlsx"}, "landscape": {"true"}, "locale": {"en-AU"}}, wantOutput: "legacy.xls.xlsx"},
+		{name: "xlsx with updated indexes", values: map[string][]string{"outputFormat": {"xlsx"}, "updateIndexes": {"true"}}, wantOutput: "legacy.xls.xlsx", wantUpdateIndexes: true},
+		{
+			name:    "unknown format",
+			values:  map[string][]string{"outputFormat": {"xls"}},
+			wantErr: "Invalid form data: form field 'outputFormat' is invalid (got 'xls', want pdf, xlsx, docx or pptx)",
+		},
+		{
+			name:    "stages",
+			values:  map[string][]string{"outputFormat": {"xlsx"}, "stages": {`[{"op":"merge"}]`}},
+			wantErr: "Invalid form data: form field 'outputFormat' xlsx cannot be combined with 'stages', which only a PDF supports; remove them, or set 'outputFormat' to pdf",
+		},
+		{
+			name:    "PDF fields",
+			values:  map[string][]string{"outputFormat": {"docx"}, "nativePdfa": {"PDF/A-2b"}, "showTrackedChanges": {"false"}},
+			wantErr: "Invalid form data: form field 'outputFormat' docx cannot be combined with 'showTrackedChanges', 'nativePdfa', which only a PDF supports; remove them, or set 'outputFormat' to pdf",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &api.ContextMock{Context: &api.Context{Context: context.Background()}}
+			ctx.SetDirPath(dir)
+			ctx.SetFiles(map[string]string{"legacy.xls": compoundFile(t, dir, "legacy.xls")})
+			ctx.SetValues(tc.values)
+			ctx.SetLogger(slog.New(slog.DiscardHandler))
+
+			ran := false
+			var got libreofficeapi.Options
+			converter := &libreofficeapi.ApiMock{
+				ExtensionsMock: func() []string { return []string{".xls"} },
+				PdfMock: func(_ context.Context, _ *slog.Logger, _, _ string, options libreofficeapi.Options) error {
+					ran = true
+					got = options
+					return nil
+				},
+			}
+
+			c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
+			c.Set("context", ctx.Context)
+
+			err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
+			if tc.wantErr != "" {
+				status, message := api.ParseError(err)
+				if status != http.StatusBadRequest || message != tc.wantErr {
+					t.Fatalf("got %d %q, want 400 %q", status, message, tc.wantErr)
+				}
+				if ran {
+					t.Error("LibreOffice ran with an invalid combination")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+
+			outputs := ctx.OutputPaths()
+			if len(outputs) != 1 || ctx.OriginalFilename(outputs[0]) != tc.wantOutput {
+				t.Errorf("outputs = %q, want %q", outputs, tc.wantOutput)
+			}
+
+			if got.UpdateIndexes != tc.wantUpdateIndexes {
+				t.Errorf("UpdateIndexes = %t, want %t", got.UpdateIndexes, tc.wantUpdateIndexes)
 			}
 		})
 	}

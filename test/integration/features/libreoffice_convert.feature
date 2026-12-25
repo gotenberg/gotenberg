@@ -100,6 +100,76 @@ Feature: /forms/libreoffice/convert
       Inserted text.
       """
 
+  # The second request reads the saved workbook back: LibreOffice kept its
+  # cells and its formula.
+  Scenario: POST /forms/libreoffice/convert (Output Format)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/legacy.xls | file  |
+      | outputFormat | xlsx                | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    Then there should be the following file(s) in the response:
+      | legacy.xls.xlsx |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | teststore/legacy.xls.xlsx | file   |
+      | Gotenberg-Output-Filename | foo                       | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Alice
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      1234
+      """
+
+  # A saved document keeps its tracked changes, which a PDF accepts by default.
+  Scenario: POST /forms/libreoffice/convert (Output Format Keeps Tracked Changes)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/tracked_changes.docx | file   |
+      | outputFormat              | docx                          | field  |
+      | Gotenberg-Output-Filename | foo                           | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | teststore/foo.docx | file   |
+      | showTrackedChanges        | true               | field  |
+      | Gotenberg-Output-Filename | bar                | header |
+    Then the response status code should be 200
+    Then the "bar.pdf" PDF should have the following content at page 1:
+      """
+      Deleted text.
+      """
+
+  Scenario: POST /forms/libreoffice/convert (Output Format Bad Request)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/legacy.xls | file  |
+      | outputFormat | xls                 | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'outputFormat' is invalid (got 'xls', want pdf, xlsx, docx or pptx)
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/legacy.xls | file  |
+      | outputFormat | xlsx                | field |
+      | stages       | [{"op":"merge"}]    | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'outputFormat' xlsx cannot be combined with 'stages', which only a PDF supports; remove them, or set 'outputFormat' to pdf
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files        | testdata/page_1.docx | file  |
+      | outputFormat | xlsx                 | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      LibreOffice could not save the document 'page_1.docx' as xlsx. Check the 'outputFormat' form field: xlsx takes a spreadsheet, docx a text document and pptx a presentation.
+      """
+
   Scenario: POST /forms/libreoffice/convert (Missing Fonts)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

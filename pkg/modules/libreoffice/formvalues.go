@@ -65,6 +65,84 @@ func parseLocale(value string) (string, error) {
 	return value, nil
 }
 
+// outputFormats lists the values of the 'outputFormat' form field.
+var outputFormats = []string{"pdf", "xlsx", "docx", "pptx"}
+
+// parseOutputFormat checks an output format.
+func parseOutputFormat(value string) (string, error) {
+	if !slices.Contains(outputFormats, value) {
+		return "", fmt.Errorf("want %s", api.OrList(outputFormats))
+	}
+
+	return value, nil
+}
+
+// pdfOnlyFields lists the form fields that configure the PDF export, or what
+// comes after it. An Office document would silently ignore them.
+var pdfOnlyFields = []string{
+	"nativePages",
+	"exportFormFields",
+	"allowDuplicateFieldNames",
+	"nativeBookmarks",
+	"exportBookmarksToPdfDestination",
+	"exportPlaceholders",
+	"exportNotes",
+	"exportNotesPages",
+	"exportOnlyNotesPages",
+	"exportNotesInMargin",
+	"showTrackedChanges",
+	"failOnMissingFonts",
+	"convertOooTargetToPdfTarget",
+	"exportLinksRelativeFsys",
+	"exportHiddenSlides",
+	"skipEmptyPages",
+	"addOriginalDocumentAsStream",
+	"singlePage",
+	"nativeTaggedPdf",
+	"initialView",
+	"initialPage",
+	"magnification",
+	"zoom",
+	"pageLayout",
+	"resizeWindowToInitialPage",
+	"centerWindow",
+	"openInFullScreenMode",
+	"displayPDFDocumentTitle",
+	"hideViewerMenubar",
+	"hideViewerToolbar",
+	"hideViewerWindowControls",
+	"useTransitionEffects",
+	"openBookmarkLevels",
+	"nativeLosslessImageCompression",
+	"nativeQuality",
+	"nativeReduceImageResolution",
+	"nativeMaxImageResolution",
+	"downscaleImagesTo",
+	"pagesPerExport",
+	"nativeWatermarkText",
+	"nativeWatermarkColor",
+	"nativeWatermarkFontSize",
+	"nativeWatermarkRotation",
+	"nativeWatermarkFont",
+	"nativeTiledWatermarkText",
+	"nativePdfa",
+	"nativePdfua",
+	pdf.StagesFormField,
+}
+
+// sentPdfOnlyFields returns the quoted names of the [pdfOnlyFields] the client
+// sent a value for.
+func sentPdfOnlyFields(form *api.FormData) []string {
+	var sent []string
+	for _, field := range pdfOnlyFields {
+		if form.Sent(field) != "" {
+			sent = append(sent, "'"+field+"'")
+		}
+	}
+
+	return sent
+}
+
 // enum maps the names of a form field's values to the numbers LibreOffice
 // reads, in the order of those numbers.
 type enum []string

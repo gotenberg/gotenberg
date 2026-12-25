@@ -12,6 +12,7 @@ post {
 
 body:multipart-form {
   files: @file(../test/integration/testdata/page_1.docx)
+  ~outputFormat: pdf
   ~password:
   ~landscape: false
   ~paperSize: A4
@@ -76,6 +77,8 @@ headers {
 }
 
 docs {
+  `outputFormat` takes `pdf`, `xlsx` for a spreadsheet, `docx` for a text document or `pptx` for a presentation. With an Office format, only `password`, `locale`, `landscape`, the paper fields and `updateIndexes` apply: any other field answers 400.
+
   Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400.
 
   `nativePdfa` PDF/A-4 with `nativePdfua` answers 400: LibreOffice claims PDF/UA-2 without meeting it. Use a `remediate` stage with the pair instead, such as `[{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}]`.

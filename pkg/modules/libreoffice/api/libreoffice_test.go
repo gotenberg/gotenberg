@@ -230,6 +230,32 @@ func TestNewLokRequest_Locale(t *testing.T) {
 	}
 }
 
+// The request names the output format only for an Office document, so that a
+// PDF request stays the same.
+func TestNewLokRequest_OutputFormat(t *testing.T) {
+	for format, want := range map[string]string{"": "", "pdf": "", "xlsx": `"outputFormat":"xlsx"`} {
+		options := DefaultOptions()
+		options.OutputFormat = format
+
+		req, err := newLokRequest("in.xls", "out", options)
+		if err != nil {
+			t.Fatalf("%q: expected no error, got %v", format, err)
+		}
+
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+
+		if want == "" && strings.Contains(string(b), "outputFormat") {
+			t.Errorf("%q: expected no outputFormat, got %s", format, b)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%q: expected %s, got %s", format, want, b)
+		}
+	}
+}
+
 // lok runs macros when enableMacros is true, so the request must say false
 // rather than rely on lok's default.
 func TestNewLokRequest_DisablesMacrosExplicitly(t *testing.T) {

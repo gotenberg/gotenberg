@@ -139,6 +139,13 @@ type PdfFormats struct {
 // Options gathers available options when converting a document to PDF.
 // See: https://help.libreoffice.org/latest/en-US/text/shared/guide/pdf_params.html.
 type Options struct {
+	// OutputFormat is the format to write: "pdf", or "xlsx" for a spreadsheet,
+	// "docx" for a text document and "pptx" for a presentation. Empty means
+	// "pdf". The Office formats keep the document as it is, tracked changes
+	// included: only Password, Locale, Landscape, PaperWidth, PaperHeight and
+	// UpdateIndexes apply to them.
+	OutputFormat string
+
 	// Password specifies the password for opening the source file.
 	Password string // #nosec
 
@@ -365,6 +372,12 @@ type Options struct {
 	PdfFormats PdfFormats
 }
 
+// ExportsPdf reports whether the options write a PDF rather than an Office
+// document.
+func (o Options) ExportsPdf() bool {
+	return o.OutputFormat == "" || o.OutputFormat == "pdf"
+}
+
 // String renders the options with the password masked, so that logging them
 // never leaks it, and the watermark rotation by its value rather than its
 // address.
@@ -388,6 +401,7 @@ func (o Options) String() string {
 // DefaultOptions returns the default values for Options.
 func DefaultOptions() Options {
 	return Options{
+		OutputFormat:                    "pdf",
 		Password:                        "",
 		Landscape:                       false,
 		PageRanges:                      "",
@@ -441,7 +455,8 @@ func DefaultOptions() Options {
 	}
 }
 
-// Converter converts documents to PDF with LibreOffice.
+// Converter converts documents with LibreOffice, to PDF unless
+// [Options.OutputFormat] says otherwise.
 type Converter interface {
 	Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error
 	Extensions() []string
@@ -784,7 +799,7 @@ func (a *Api) LibreOffice() (Converter, error) {
 	return a, nil
 }
 
-// Pdf converts a document to PDF.
+// Pdf converts a document to PDF, or to [Options.OutputFormat].
 func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPath string, options Options) error {
 	ctx, span := gotenberg.Tracer().Start(ctx, "libreoffice.pdf",
 		trace.WithSpanKind(trace.SpanKindClient),
@@ -793,6 +808,14 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	defer span.End()
 
 	span.SetAttributes(conversionRequestAttributes(inputPath, options)...)
+
+	// Both options have an instance-wide default, meant for the PDF export: an
+	// Office document would keep the smaller pictures, and its parts would not
+	// merge.
+	if !options.ExportsPdf() {
+		options.DownscaleImagesTo = 0
+		options.PagesPerExport = 0
+	}
 
 	// Once, before the retries: a crash changes neither the chunks nor the
 	// pictures.
@@ -811,7 +834,9 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 
 	stat, statErr := os.Stat(outputPath)
 	if statErr == nil {
-		a.pdfOutputSizeCounter.Record(ctx, stat.Size())
+		if options.ExportsPdf() {
+			a.pdfOutputSizeCounter.Record(ctx, stat.Size())
+		}
 		span.SetAttributes(attribute.Int64("gotenberg.conversion.output.size", stat.Size()))
 	}
 
