@@ -233,8 +233,8 @@ func TestApi_Pdf_PartsLayout(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("exports = %+v, want the layout and 2 parts", got)
 	}
-	if got[0].input == src || got[0].embeds || got[0].pages != "" {
-		t.Errorf("layout export = %+v, want the placeholder copy, without the original", got[0])
+	if got[0].input == src || got[0].embeds || got[0].pages != "1-" {
+		t.Errorf("layout export = %+v, want every page of the placeholder copy, without the original", got[0])
 	}
 	if got[1] != (export{input: src, pages: "1-2", embeds: true}) || got[2] != (export{input: src, pages: "3"}) {
 		t.Errorf("part exports = %+v", got[1:])

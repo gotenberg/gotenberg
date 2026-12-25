@@ -99,6 +99,7 @@ type lokRequest struct {
 	PaperFormat                     int    `json:"paperFormat"`
 	PaperWidth                      int    `json:"paperWidth"`
 	PaperHeight                     int    `json:"paperHeight"`
+	KeepPageOrientation             bool   `json:"keepPageOrientation,omitempty"`
 	MarginTop                       *int   `json:"marginTop,omitempty"`
 	MarginRight                     *int   `json:"marginRight,omitempty"`
 	MarginBottom                    *int   `json:"marginBottom,omitempty"`
@@ -124,6 +125,7 @@ type lokRequest struct {
 	SkipEmptyPages                  bool   `json:"skipEmptyPages"`
 	AddOriginalDocumentAsStream     bool   `json:"addOriginalDocumentAsStream"`
 	SinglePageSheets                bool   `json:"singlePageSheets"`
+	ExportHiddenSheets              bool   `json:"exportHiddenSheets,omitempty"`
 	InitialView                     int    `json:"initialView"`
 	InitialPage                     int    `json:"initialPage"`
 	Magnification                   int    `json:"magnification"`
@@ -152,6 +154,9 @@ type lokRequest struct {
 	PdfUniversalAccess              bool   `json:"pdfUniversalAccess"`
 	TaggedPdf                       bool   `json:"taggedPdf"`
 	EmbedStandardFonts              bool   `json:"embedStandardFonts"`
+
+	Sheets       []string `json:"sheets,omitempty"`
+	SheetNumbers []int    `json:"sheetNumbers,omitempty"`
 }
 
 // lokResponse is the answer of lok's long-running mode to a request.
@@ -266,6 +271,10 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 		SkipEmptyPages:                  options.SkipEmptyPages,
 		AddOriginalDocumentAsStream:     options.AddOriginalDocumentAsStream,
 		SinglePageSheets:                options.SinglePageSheets,
+		Sheets:                          options.Sheets,
+		SheetNumbers:                    options.SheetNumbers,
+		ExportHiddenSheets:              options.ExportHiddenSheets,
+		KeepPageOrientation:             options.KeepPageOrientation,
 		InitialView:                     options.InitialView,
 		InitialPage:                     options.InitialPage,
 		Magnification:                   options.Magnification,
@@ -762,6 +771,7 @@ const (
 	lokCodeInvalidPassword = "invalid_password"
 	lokCodeLoadFailed      = "load_failed"
 	lokCodeMarginsTooLarge = "margins_too_large"
+	lokCodeUnknownSheet    = "unknown_sheet"
 	lokCodeSaveFailed      = "save_failed"
 	lokCodeOfficeDestroyed = "office_destroyed"
 	lokCodePanic           = "panic"
@@ -778,6 +788,8 @@ func lokError(resp lokResponse) error {
 		return fmt.Errorf("%w: %w", ErrLoadFailed, detail)
 	case lokCodeMarginsTooLarge:
 		return fmt.Errorf("%w: %w", ErrMarginsTooLarge, detail)
+	case lokCodeUnknownSheet:
+		return &UnknownSheetError{Detail: strings.TrimPrefix(resp.Error, "unknown sheet: ")}
 	case lokCodeSaveFailed:
 		return fmt.Errorf("%w: %w", ErrSaveFailed, detail)
 	default:

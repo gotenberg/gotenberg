@@ -41,6 +41,8 @@ body:multipart-form {
   ~skipEmptyPages: false
   ~addOriginalDocumentAsStream: false
   ~singlePage: false
+  ~sheets: ["Budget","2026"]
+  ~exportHiddenSheets: false
   ~nativeTaggedPdf: false
   ~initialView: outline
   ~initialPage: 1
@@ -82,11 +84,15 @@ headers {
 }
 
 docs {
-  Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400.
+  Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400. `paperSize` turns to the orientation of each page of the document unless `landscape` sets it, while `paperWidth` and `paperHeight` give the exact page. A slide, a drawing or a picture shrinks to fit the paper, centered, and never grows.
 
   `marginTop`, `marginRight`, `marginBottom` and `marginLeft` set the distance from the edges of the page to its content, for spreadsheets, CSV and text documents. Leave a side out to keep the document's own margin. With `singlePage`, they go around the sheet, and a side left out has none. Margins that leave no room for the content answer 400.
 
   `fitToPagesWide` and `fitToPagesTall` shrink each sheet of a spreadsheet or a CSV to at most that many pages across and down. Leave one out for as many pages as the sheet needs. They answer 400 with `singlePage`.
+
+  `sheets` prints only some sheets of a workbook, hidden or not: a JSON array of their names, or of their numbers from 1, such as `[1,3]`, hidden sheets counted. Without it, `exportHiddenSheets` prints the hidden sheets too. Both answer 400 when no document is a workbook. With `singlePage`, an empty sheet has no page.
+
+  `nativePages` numbers the slides of a presentation, hidden ones included, and the pages of the sheets that print. With `singlePage`, each sheet left by `sheets`, `exportHiddenSheets` and the empty sheets is one page: `2` is the second of them. A range that selects no page answers 400. A link to a page or a sheet that is left out leads nowhere.
 
   `nativePdfa` PDF/A-4 with `nativePdfua` answers 400: LibreOffice claims PDF/UA-2 without meeting it. Use a `remediate` stage with the pair instead, such as `[{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}]`.
 }

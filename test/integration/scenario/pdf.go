@@ -597,6 +597,67 @@ func (s *scenario) thePdfShouldHaveAnnotation(ctx context.Context, name, should,
 	})
 }
 
+// thePdfLinksShouldLeadTo checks where the links of a page lead, whatever their
+// order in the page: the page numbers, then the URIs, as want lists them.
+func (s *scenario) thePdfLinksShouldLeadTo(ctx context.Context, name string, page int, want string) error {
+	return s.withNamedPdf(ctx, name, func(r *litho.Reader) error {
+		annotations, err := r.ExtractAnnotations(ctx, page)
+		if err != nil {
+			return fmt.Errorf("extract the annotations of page %d: %w", page, err)
+		}
+
+		var pages []int
+		var uris []string
+		for _, a := range annotations {
+			switch {
+			case a.Subtype != "Link":
+			case a.DestPage > 0:
+				pages = append(pages, a.DestPage)
+			default:
+				uris = append(uris, a.URI)
+			}
+		}
+
+		slices.Sort(pages)
+		slices.Sort(uris)
+
+		targets := make([]string, 0, len(pages)+len(uris))
+		for _, page := range pages {
+			targets = append(targets, strconv.Itoa(page))
+		}
+
+		targets = append(targets, uris...)
+
+		if actual := strings.Join(targets, ", "); actual != want {
+			return fmt.Errorf("expected the links of page %d to lead to %q, but actual is %q", page, want, actual)
+		}
+
+		return nil
+	})
+}
+
+// thePdfBookmarksShouldBe checks the bookmarks of the first level, each its
+// title and its page number.
+func (s *scenario) thePdfBookmarksShouldBe(ctx context.Context, name, want string) error {
+	return s.withNamedPdf(ctx, name, func(r *litho.Reader) error {
+		bookmarks, err := r.Bookmarks(ctx)
+		if err != nil {
+			return fmt.Errorf("read bookmarks: %w", err)
+		}
+
+		actual := make([]string, 0, len(bookmarks))
+		for _, b := range bookmarks {
+			actual = append(actual, fmt.Sprintf("%s %d", b.Title, b.PageNumber))
+		}
+
+		if got := strings.Join(actual, ", "); got != want {
+			return fmt.Errorf("expected the bookmarks to be %q, but actual is %q", want, got)
+		}
+
+		return nil
+	})
+}
+
 // thePdfTextShouldRunAt checks the direction text advances along on a page,
 // in degrees counter-clockwise from the page's horizontal, as litho reads it
 // from the glyphs, within a degree. text must be the characters of

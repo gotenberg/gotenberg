@@ -48,6 +48,10 @@ var (
 	// on a page of the document.
 	ErrMarginsTooLarge = errors.New("margins too large")
 
+	// ErrUnknownSheet happens when [Options.Sheets] or [Options.SheetNumbers]
+	// selects a sheet the workbook does not have.
+	ErrUnknownSheet = errors.New("unknown sheet")
+
 	// ErrSaveFailed happens when LibreOffice loads the document but cannot
 	// export it to PDF, for instance with a page range the document does not
 	// have.
@@ -77,6 +81,23 @@ type MissingFontsError struct {
 // Error implements the error interface.
 func (e *MissingFontsError) Error() string {
 	return "missing fonts: " + strings.Join(e.Fonts, ", ")
+}
+
+// UnknownSheetError tells which sheet a workbook does not have. It matches
+// [ErrUnknownSheet].
+type UnknownSheetError struct {
+	// Detail names the sheet, such as "the workbook has no sheet 7: it has 3".
+	Detail string
+}
+
+// Error implements the error interface.
+func (e *UnknownSheetError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrUnknownSheet, e.Detail)
+}
+
+// Unwrap returns [ErrUnknownSheet].
+func (e *UnknownSheetError) Unwrap() error {
+	return ErrUnknownSheet
 }
 
 // MemoryLimitError tells which memory limit a conversion ran into. It matches
@@ -155,10 +176,16 @@ type Options struct {
 	// Landscape allows changing the orientation of the resulting PDF.
 	Landscape bool
 
-	// PaperWidth and PaperHeight set the page size of every page style, in
-	// inches. Zero keeps the document's own page size.
+	// PaperWidth and PaperHeight set the page size of every page, in inches.
+	// Zero keeps the document's own page size. A slide or a drawing shrinks to
+	// fit the page, centered, and never grows.
 	PaperWidth  float64
 	PaperHeight float64
+
+	// KeepPageOrientation turns the paper to the orientation of each page of
+	// the document. Without it, every page takes the paper as it is. Landscape
+	// wins over it.
+	KeepPageOrientation bool
 
 	// MarginTop, MarginRight, MarginBottom and MarginLeft set the distance from
 	// the edges of the page to its content, in inches, on every page of a
@@ -216,8 +243,8 @@ type Options struct {
 	// Notes pages are available in Impress documents only.
 	ExportNotesPages bool
 
-	// ExportOnlyNotesPages specifies if the property ExportNotesPages is set
-	// to true if only notes pages are exported to PDF.
+	// ExportOnlyNotesPages exports the notes pages without the slides, whatever
+	// ExportNotesPages says.
 	ExportOnlyNotesPages bool
 
 	// ExportNotesInMargin specifies if notes in the margin are exported to
@@ -258,10 +285,23 @@ type Options struct {
 	// PDF file which contains the original document for archiving purposes.
 	AddOriginalDocumentAsStream bool
 
-	// SinglePageSheets ignores each sheet’s paper size, print ranges and
-	// shown/hidden status and puts every sheet (even hidden sheets) on exactly
-	// one page.
+	// SinglePageSheets puts each sheet on one page of its size, whatever its
+	// paper size and print ranges. An empty sheet has no page. PageRanges
+	// numbers the sheets that print.
 	SinglePageSheets bool
+
+	// Sheets prints only the sheets of a workbook with these names, in the
+	// order of the workbook, hidden ones included. The conversion fails with an
+	// [UnknownSheetError] when the workbook lacks one.
+	Sheets []string
+
+	// SheetNumbers selects sheets as Sheets does, by their position in the
+	// workbook, from 1, hidden sheets counted.
+	SheetNumbers []int
+
+	// ExportHiddenSheets prints the hidden sheets of a workbook too. It has no
+	// effect with Sheets or SheetNumbers.
+	ExportHiddenSheets bool
 
 	// InitialView specifies how the PDF document should be displayed when
 	// opened. 0 = neither outlines nor thumbnails, 1 = outline pane open,
@@ -1075,6 +1115,12 @@ func (a *Api) layout(ctx context.Context, logger *slog.Logger, span trace.Span, 
 	layoutOptions := options
 	layoutOptions.AddOriginalDocumentAsStream = false
 
+	// As in the parts, a link whose target has no page then leads nowhere,
+	// instead of to the path of the document.
+	if layoutOptions.PageRanges == "" {
+		layoutOptions.PageRanges = "1-"
+	}
+
 	layoutPath := outputPath + ".layout.pdf"
 	var pages documentPages
 	err := a.supervised(ctx, logger, span, func() error {
@@ -1325,6 +1371,7 @@ func libreofficeErrorType(err error) string {
 		errors.Is(err, ErrLoadFailed),
 		errors.Is(err, ErrInvalidPassword),
 		errors.Is(err, ErrMarginsTooLarge),
+		errors.Is(err, ErrUnknownSheet),
 		errors.As(err, new(*MissingFontsError)):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrMemoryLimitExceeded):

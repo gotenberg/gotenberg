@@ -175,6 +175,8 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Then(`^the "([^"]*)" PDF should have the form field "([^"]*)" set to "([^"]*)"$`, s.thePdfShouldHaveFormField)
 	ctx.Then(`^the "([^"]*)" PDF (should|should NOT) have the page layout "([^"]*)"$`, s.thePdfShouldHavePageLayout)
 	ctx.Then(`^the "([^"]*)" PDF (should|should NOT) have a "([^"]*)" annotation at page (\d+)$`, s.thePdfShouldHaveAnnotation)
+	ctx.Then(`^the "([^"]*)" PDF links at page (\d+) should lead to "([^"]*)"$`, s.thePdfLinksShouldLeadTo)
+	ctx.Then(`^the "([^"]*)" PDF bookmarks should be "([^"]*)"$`, s.thePdfBookmarksShouldBe)
 	ctx.Then(`^the "([^"]*)" PDF text "([^"]*)" at page (\d+) should run at (-?[\d.]+) degrees$`, s.thePdfTextShouldRunAt)
 	ctx.Then(`^the "([^"]*)" PDF text "([^"]*)" at page (\d+) should start at (-?[\d.]+),(-?[\d.]+) points$`, s.thePdfTextShouldStartAt)
 	ctx.Then(`^the "([^"]*)" PDF page (\d+) should be rotated by (\d+) degrees$`, s.thePdfPageShouldBeRotatedBy)

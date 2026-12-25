@@ -1,10 +1,12 @@
 package libreoffice
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -165,6 +167,18 @@ func checkPageSetup(options libreofficeapi.Options) error {
 		width, height = max(width, height), min(width, height)
 	}
 
+	err := checkMargins(options, width, height)
+	if err != nil && options.KeepPageOrientation && checkMargins(options, height, width) == nil {
+		// LibreOffice tells which way the pages of the document are.
+		return nil
+	}
+
+	return err
+}
+
+// checkMargins rejects the margins that leave no room on a page of width by
+// height inches.
+func checkMargins(options libreofficeapi.Options, width, height float64) error {
 	for _, axis := range []struct {
 		name  string
 		paper float64
@@ -194,6 +208,65 @@ func checkPageSetup(options libreofficeapi.Options) error {
 			http.StatusBadRequest,
 			fmt.Sprintf("Invalid form data: %s %s no room for the content: want less than the %s of the page, %.2fin", strings.Join(names, " and "), verb, axis.name, axis.paper),
 		)
+	}
+
+	return nil
+}
+
+// errWantSheets happens when the sheets form field is not a JSON array of names
+// or of numbers.
+var errWantSheets = errors.New(`want a JSON array of sheet names, such as ["Budget","2026"], or of sheet numbers from 1, such as [1,3]`)
+
+// parseSheets reads the sheets form field: the names of the sheets to print, or
+// their numbers, not both.
+func parseSheets(value string) (names []string, numbers []int, err error) {
+	if value == "" {
+		return nil, nil, nil
+	}
+
+	if json.Unmarshal([]byte(value), &names) == nil {
+		if slices.Contains(names, "") {
+			return nil, nil, errWantSheets
+		}
+
+		return names, nil, nil
+	}
+
+	if json.Unmarshal([]byte(value), &numbers) != nil || slices.ContainsFunc(numbers, func(n int) bool { return n < 1 }) {
+		return nil, nil, errWantSheets
+	}
+
+	return nil, numbers, nil
+}
+
+// workbookExtensions lists the formats that hold several named sheets, or may:
+// an .xml or a .uof file is a workbook or another document. A CSV file and the
+// like hold one sheet, which LibreOffice names after the file.
+var workbookExtensions = []string{
+	".123", ".fods", ".numbers", ".ods", ".ots", ".pxl", ".sdc", ".stc", ".sxc",
+	".uof", ".uos", ".wb2", ".wk1", ".wks", ".xls", ".xlsb", ".xlsm", ".xlsx",
+	".xlt", ".xltm", ".xltx", ".xlw", ".xml",
+}
+
+// isWorkbook reports whether the document at path has sheets to select.
+func isWorkbook(path string) bool {
+	return slices.Contains(workbookExtensions, strings.ToLower(filepath.Ext(path)))
+}
+
+// checkSheetFields rejects the form fields about the sheets of a workbook when
+// no document of the request is one.
+func checkSheetFields(form *api.FormData, inputPaths []string) error {
+	if slices.ContainsFunc(inputPaths, isWorkbook) {
+		return nil
+	}
+
+	for _, field := range []string{"sheets", "exportHiddenSheets"} {
+		if form.Sent(field) != "" {
+			return api.NewSentinelHttpError(
+				http.StatusBadRequest,
+				fmt.Sprintf("Invalid form data: form field '%s' applies to workbooks, such as .xlsx and .ods files, and the request has none", field),
+			)
+		}
 	}
 
 	return nil

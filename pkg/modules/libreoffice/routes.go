@@ -48,6 +48,11 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 			// document keeps its own page size.
 			form.PaperSize("paperSize", &options.PaperWidth, &options.PaperHeight)
 
+			// A named size turns to the orientation of each page of the document
+			// unless landscape sets it. Exact sides give the page itself.
+			options.KeepPageOrientation = form.Sent("paperSize") != "" && form.Sent("landscape") == "" &&
+				form.Sent("paperWidth") == "" && form.Sent("paperHeight") == ""
+
 			err = form.
 				MandatoryPaths(libreOffice.Extensions(), &inputPaths).
 				String("password", &options.Password).
@@ -81,6 +86,16 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Bool("convertOooTargetToPdfTarget", &options.ConvertOooTargetToPdfTarget).
 				Bool("exportLinksRelativeFsys", &options.ExportLinksRelativeFsys).
 				Bool("exportHiddenSlides", &options.ExportHiddenSlides).
+				Custom("sheets", func(value string) error {
+					names, numbers, err := parseSheets(value)
+					if err != nil {
+						return err
+					}
+					options.Sheets, options.SheetNumbers = names, numbers
+
+					return nil
+				}).
+				Bool("exportHiddenSheets", &options.ExportHiddenSheets).
 				Bool("skipEmptyPages", &options.SkipEmptyPages).
 				Bool("addOriginalDocumentAsStream", &options.AddOriginalDocumentAsStream).
 				Bool("singlePage", &options.SinglePageSheets).
@@ -168,6 +183,11 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				)
 			}
 
+			err = checkSheetFields(form, inputPaths)
+			if err != nil {
+				return err
+			}
+
 			err = options.PdfFormats.Validate()
 			if err != nil {
 				return api.WrapError(
@@ -205,9 +225,15 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				// or the archive entry, and the parts of a split.
 				outputPaths[i] = ctx.GeneratePathFromFilename(filename + ".pdf")
 
+				// The sheets a request selects are those of its workbooks.
+				documentOptions := options
+				if !isWorkbook(inputPath) {
+					documentOptions.Sheets, documentOptions.SheetNumbers = nil, nil
+				}
+
 				// The filename tells which document a warning, such as one
 				// about missing fonts, is about.
-				err = libreOffice.Pdf(ctx, ctx.Log().With(slog.String("filename", filename)), inputPath, outputPaths[i], options)
+				err = libreOffice.Pdf(ctx, ctx.Log().With(slog.String("filename", filename)), inputPath, outputPaths[i], documentOptions)
 				if err != nil {
 					// Blame the client only when one of its inputs is actually
 					// implicated, since the server is the only remaining
@@ -217,6 +243,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					var sentinel api.SentinelHttpError
 					var missingFonts *libreofficeapi.MissingFontsError
 					var memoryLimit *libreofficeapi.MemoryLimitError
+					var unknownSheet *libreofficeapi.UnknownSheetError
 					switch {
 					case errors.Is(err, libreofficeapi.ErrInvalidPassword):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The password for the document '%s' is incorrect. Check the 'password' form field.", filename))
@@ -226,6 +253,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not read the document '%s'. Ensure the file is not corrupted and that its extension matches its actual format.", filename))
 					case errors.Is(err, libreofficeapi.ErrMarginsTooLarge):
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, marginsTooLargeMessage(filename, options))
+					case errors.As(err, &unknownSheet):
+						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data for the document '%s': %s", filename, unknownSheet.Detail))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
 					case errors.As(err, &missingFonts):

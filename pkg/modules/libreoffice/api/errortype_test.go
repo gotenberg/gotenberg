@@ -24,6 +24,7 @@ func TestLibreofficeErrorType(t *testing.T) {
 		{"invalid password", ErrInvalidPassword, "invalid_input"},
 		{"missing fonts", fmt.Errorf("supervisor run task: %w", &MissingFontsError{Fonts: []string{"Minion Pro"}}), "invalid_input"},
 		{"margins too large", ErrMarginsTooLarge, "invalid_input"},
+		{"unknown sheet", fmt.Errorf("supervisor run task: %w", &UnknownSheetError{Detail: "the workbook has no sheet 7: it has 3"}), "invalid_input"},
 		{"save failed", ErrSaveFailed, "libreoffice_exception"},
 		{"crashed", ErrCrashed, "libreoffice_exception"},
 		{"queue size exceeded", gotenberg.ErrMaximumQueueSizeExceeded, "libreoffice_unavailable"},

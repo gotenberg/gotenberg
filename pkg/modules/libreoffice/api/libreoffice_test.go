@@ -322,6 +322,53 @@ func TestNewLokRequest_PageSetup(t *testing.T) {
 	}
 }
 
+// A request that selects no sheet and keeps no orientation reads as before.
+func TestNewLokRequest_Sheets(t *testing.T) {
+	request := func(options Options) string {
+		req, err := newLokRequest("in.xlsx", "out.pdf", options)
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+
+		return string(b)
+	}
+
+	unset := request(DefaultOptions())
+	for _, field := range []string{"sheets", "sheetNumbers", "exportHiddenSheets", "keepPageOrientation"} {
+		if strings.Contains(unset, field+`"`) {
+			t.Errorf("expected no %s, got %s", field, unset)
+		}
+	}
+
+	options := DefaultOptions()
+	options.Sheets, options.SheetNumbers = []string{"Budget", "2026"}, []int{3}
+	options.ExportHiddenSheets, options.KeepPageOrientation = true, true
+
+	got := request(options)
+	for _, want := range []string{`"sheets":["Budget","2026"]`, `"sheetNumbers":[3]`, `"exportHiddenSheets":true`, `"keepPageOrientation":true`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %s, got %s", want, got)
+		}
+	}
+}
+
+func TestLokError_UnknownSheet(t *testing.T) {
+	err := lokError(lokResponse{Code: "unknown_sheet", Error: `unknown sheet: the workbook has no sheet named "Nope"`})
+
+	var unknown *UnknownSheetError
+	if !errors.As(err, &unknown) || !errors.Is(err, ErrUnknownSheet) {
+		t.Fatalf("lokError() = %v, want %v", err, ErrUnknownSheet)
+	}
+	if want := `the workbook has no sheet named "Nope"`; unknown.Detail != want {
+		t.Errorf("detail = %q, want %q", unknown.Detail, want)
+	}
+}
+
 func TestLokError_MarginsTooLarge(t *testing.T) {
 	err := lokError(lokResponse{Code: "margins_too_large", Error: "a page keeps 0 mm down"})
 	if !errors.Is(err, ErrMarginsTooLarge) {

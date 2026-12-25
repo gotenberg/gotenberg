@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +151,13 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			err:        libreofficeapi.ErrMarginsTooLarge,
 			wantStatus: http.StatusBadRequest,
 			wantBody:   "The margins leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginRight' form field.",
+		},
+		{
+			name:       "unknown sheet",
+			inputPath:  plain,
+			err:        &libreofficeapi.UnknownSheetError{Detail: "the workbook has no sheet 7: it has 3"},
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "Invalid form data for the document 'page_1.docx': the workbook has no sheet 7: it has 3",
 		},
 		{
 			name:       "nothing implicated, save failed",
@@ -391,6 +399,21 @@ func TestConvertRoute_PageSetup(t *testing.T) {
 			values: map[string][]string{"paperWidth": {"4"}, "paperHeight": {"6"}, "landscape": {"true"}, "marginRight": {"5"}},
 			want:   setup{right: new(5.0)},
 		},
+		{
+			name:   "a named size may turn",
+			values: map[string][]string{"paperSize": {"A5"}, "marginRight": {"6"}},
+			want:   setup{right: new(6.0)},
+		},
+		{
+			name:    "a named size that does not turn",
+			values:  map[string][]string{"paperSize": {"A5"}, "landscape": {"false"}, "marginRight": {"6"}},
+			wantErr: "Invalid form data: 'marginRight' leaves no room for the content: want less than the width of the page, 5.83in",
+		},
+		{
+			name:    "too wide for a named size either way",
+			values:  map[string][]string{"paperSize": {"A5"}, "marginRight": {"9"}},
+			wantErr: "Invalid form data: 'marginRight' leaves no room for the content: want less than the width of the page, 5.83in",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := &api.ContextMock{Context: &api.Context{Context: context.Background()}}
@@ -435,6 +458,138 @@ func TestConvertRoute_PageSetup(t *testing.T) {
 			assertSame(t, "fitToPagesTall", got.FitToPagesTall, tc.want.tall)
 		})
 	}
+}
+
+// TestConvertRoute_PageOrientation checks that only a named paper size alone
+// keeps the orientation of the pages of the document.
+func TestConvertRoute_PageOrientation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string][]string
+		want   bool
+	}{
+		{name: "no paper"},
+		{name: "named size", values: map[string][]string{"paperSize": {"A4"}}, want: true},
+		{name: "empty fields", values: map[string][]string{"paperSize": {"A4"}, "landscape": {""}, "paperWidth": {""}}, want: true},
+		{name: "portrait", values: map[string][]string{"paperSize": {"A4"}, "landscape": {"false"}}},
+		{name: "landscape", values: map[string][]string{"paperSize": {"A4"}, "landscape": {"true"}}},
+		{name: "exact sides", values: map[string][]string{"paperWidth": {"4"}, "paperHeight": {"6"}}},
+		{name: "exact side over a named size", values: map[string][]string{"paperSize": {"A4"}, "paperHeight": {"6"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := convertedOptions(t, tc.values, "page_1.docx")
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+			if got[0].KeepPageOrientation != tc.want {
+				t.Errorf("KeepPageOrientation = %t, want %t", got[0].KeepPageOrientation, tc.want)
+			}
+		})
+	}
+}
+
+// TestConvertRoute_Sheets checks that the sheets go to the workbooks of the
+// request only, and what the route refuses before LibreOffice runs.
+func TestConvertRoute_Sheets(t *testing.T) {
+	const (
+		want       = `want a JSON array of sheet names, such as ["Budget","2026"], or of sheet numbers from 1, such as [1,3])`
+		noWorkbook = "applies to workbooks, such as .xlsx and .ods files, and the request has none"
+	)
+
+	for _, tc := range []struct {
+		name        string
+		values      map[string][]string
+		files       []string
+		wantNames   []string
+		wantNumbers []int
+		wantHidden  bool
+		wantErr     string
+	}{
+		{name: "unset", files: []string{"a.xlsx"}},
+		{name: "names", values: map[string][]string{"sheets": {`["Budget","2026"]`}}, files: []string{"a.xlsx"}, wantNames: []string{"Budget", "2026"}},
+		{name: "numbers", values: map[string][]string{"sheets": {`[3, 1]`}}, files: []string{"a.ods"}, wantNumbers: []int{3, 1}},
+		{name: "hidden sheets", values: map[string][]string{"exportHiddenSheets": {"true"}}, files: []string{"a.xls"}, wantHidden: true},
+		{name: "every sheet", values: map[string][]string{"sheets": {`[]`}}, files: []string{"a.xlsx"}},
+		{name: "names and numbers", values: map[string][]string{"sheets": {`["Budget",1]`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "number from 0", values: map[string][]string{"sheets": {`[0]`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "part of a number", values: map[string][]string{"sheets": {`[1.5]`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "empty name", values: map[string][]string{"sheets": {`[""]`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "null", values: map[string][]string{"sheets": {`[null]`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "no array", values: map[string][]string{"sheets": {`Budget`}}, files: []string{"a.xlsx"}, wantErr: want},
+		{name: "no workbook", values: map[string][]string{"sheets": {`[1]`}}, files: []string{"a.docx", "b.csv"}, wantErr: "Invalid form data: form field 'sheets' " + noWorkbook},
+		{name: "hidden sheets of no workbook", values: map[string][]string{"exportHiddenSheets": {"false"}}, files: []string{"a.docx"}, wantErr: "Invalid form data: form field 'exportHiddenSheets' " + noWorkbook},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := convertedOptions(t, tc.values, tc.files...)
+			if tc.wantErr != "" {
+				status, message := api.ParseError(err)
+				if status != http.StatusBadRequest || !strings.HasSuffix(message, tc.wantErr) {
+					t.Fatalf("got %d\n%s\nwant a 400\n%s", status, message, tc.wantErr)
+				}
+				if len(got) > 0 {
+					t.Fatal("LibreOffice ran")
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+
+			if !slices.Equal(got[0].Sheets, tc.wantNames) || !slices.Equal(got[0].SheetNumbers, tc.wantNumbers) || got[0].ExportHiddenSheets != tc.wantHidden {
+				t.Errorf("sheets = %q, %v, hidden %t, want %q, %v, %t", got[0].Sheets, got[0].SheetNumbers, got[0].ExportHiddenSheets, tc.wantNames, tc.wantNumbers, tc.wantHidden)
+			}
+		})
+	}
+
+	got, err := convertedOptions(t, map[string][]string{"sheets": {`["Budget"]`}}, "a.csv", "b.docx", "c.XLSX")
+	if err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if len(got) != 3 || got[0].Sheets != nil || got[1].Sheets != nil || len(got[2].Sheets) != 1 {
+		t.Errorf("options = %v, want the sheets for the workbook alone", got)
+	}
+}
+
+// convertedOptions returns the options the route converts each of files with.
+func convertedOptions(t *testing.T, values map[string][]string, files ...string) ([]libreofficeapi.Options, error) {
+	t.Helper()
+
+	dir := t.TempDir()
+	paths := make(map[string]string, len(files))
+	for _, name := range files {
+		paths[name] = zipPackage(t, dir, name)
+	}
+
+	ctx := &api.ContextMock{Context: &api.Context{Context: context.Background()}}
+	ctx.SetDirPath(dir)
+	ctx.SetFiles(paths)
+	ctx.SetValues(values)
+	ctx.SetLogger(slog.New(slog.DiscardHandler))
+
+	got := make(map[string]libreofficeapi.Options)
+	converter := &libreofficeapi.ApiMock{
+		ExtensionsMock: func() []string { return []string{".docx", ".csv", ".xlsx", ".XLSX", ".xls", ".ods"} },
+		PdfMock: func(_ context.Context, _ *slog.Logger, inputPath, _ string, options libreofficeapi.Options) error {
+			got[filepath.Base(inputPath)] = options
+			return nil
+		},
+	}
+
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/forms/libreoffice/convert", nil), httptest.NewRecorder())
+	c.Set("context", ctx.Context)
+
+	err := convertRoute(converter, new(pdf.Processor), libreofficeapi.DefaultOptions()).Handler(c)
+
+	var options []libreofficeapi.Options
+	for _, name := range files {
+		if o, ok := got[name]; ok {
+			options = append(options, o)
+		}
+	}
+
+	return options, err
 }
 
 // assertSame fails unless got and want are both nil or point to equal values.

@@ -365,6 +365,381 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the "foo.pdf" PDF first page should be 288x432 points
 
+  # A named size turns to the orientation of each page, here two portrait pages
+  # and a landscape one, unless landscape sets it. A width and a height give the
+  # exact page.
+  Scenario: POST /forms/libreoffice/convert (Paper Size Keeps The Orientation Of Each Page)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | paperSize                 | A3                                   | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 841.9x1190.6 points
+    Then the "foo.pdf" PDF page 2 should be 1190.6x841.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | paperSize                 | A3                                   | field  |
+      | landscape                 | false                                | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 841.9x1190.6 points
+    Then the "foo.pdf" PDF page 2 should be 841.9x1190.6 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | paperSize                 | A3                                   | field  |
+      | landscape                 | true                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF page 1 should be 1190.6x841.9 points
+    Then the "foo.pdf" PDF page 2 should be 1190.6x841.9 points
+    Then the "foo.pdf" PDF page 3 should be 1190.6x841.9 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-page-setup.fodt | file   |
+      | paperWidth                | 297mm                                | field  |
+      | paperHeight               | 420mm                                | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 841.9x1190.6 points
+    Then the "foo.pdf" PDF page 2 should be 841.9x1190.6 points
+
+  # A slide or a drawing shrinks to fit the paper, centered, and never grows.
+  Scenario: POST /forms/libreoffice/convert (Paper Size On A Presentation)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | paperSize                 | A5                               | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 595.3x419.5 points
+    Then the "foo.pdf" PDF page 2 should be 595.3x419.5 points
+    Then the "foo.pdf" PDF text "Slide 1" at page 1 should start at 47.9,99.8 points
+    Then the "foo.pdf" PDF should have a "Link" annotation at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | paperSize                 | A4                               | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 841.9x595.3 points
+    Then the "foo.pdf" PDF page 2 should be 841.9x595.3 points
+    Then the "foo.pdf" PDF text "Slide 1" at page 1 should start at 87.9,151.0 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | paperSize                 | A5                               | field  |
+      | landscape                 | false                            | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 419.5x595.3 points
+    Then the "foo.pdf" PDF page 2 should be 419.5x595.3 points
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | paperWidth                | 100mm                            | field  |
+      | paperHeight               | 100mm                            | field  |
+      | nativePdfa                | PDF/A-2b                         | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 283.5x283.5 points
+    Then the "foo.pdf" PDF page 2 should be 283.5x283.5 points
+    Then the response PDF(s) should be valid "PDF/A-2b" with a tolerance of 0 failed rule(s)
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | paperSize                 | A5                               | field  |
+      | pagesPerExport            | 1                                | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 595.3x419.5 points
+    Then the "foo.pdf" PDF page 2 should be 595.3x419.5 points
+
+  Scenario: POST /forms/libreoffice/convert (Only Notes Pages)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-slides.fodp | file   |
+      | exportOnlyNotesPages      | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF page 1 should be 595.3x841.9 points
+    Then the "foo.pdf" PDF page 2 should be 595.3x841.9 points
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Speaker note 2
+      """
+
+  # The second of the four sheets is hidden, and the third one is empty. The
+  # first one reads the hidden sheet.
+  Scenario: POST /forms/libreoffice/convert (Hidden Sheets)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Budget total 42
+      """
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Plan 2026
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | exportHiddenSheets        | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Rate one 40
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | singlePage                | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Budget total 42
+      """
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Plan 2026
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | singlePage                | true                             | field  |
+      | exportHiddenSheets        | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Rate one 40
+      """
+
+  # A sheet the field names prints even when it is hidden. A number counts the
+  # hidden sheets.
+  Scenario: POST /forms/libreoffice/convert (Sheets)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | sheets                    | ["2026"]                         | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Plan 2026
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | sheets                    | [2,1]                            | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Budget total 42
+      """
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Rate one 40
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | sheets                    | ["Rates"]                        | field  |
+      | singlePage                | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Rate one 40
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-sheets.fods | file   |
+      | sheets                    | ["Empty"]                        | field  |
+      | singlePage                | true                             | field  |
+      | Gotenberg-Output-Filename | foo                              | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF page 1 should be 595.3x841.9 points
+
+  # Each slide links to the five slides and to a file, and slide One to a slide
+  # that does not exist. Slide Two is hidden. A link to a slide the PDF leaves
+  # out leads nowhere: never to the path of the document on the server.
+  Scenario: POST /forms/libreoffice/convert (Links Of Left Out Slides)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-slides.odp | file   |
+      | nativePages               | 3-4                                    | field  |
+      | Gotenberg-Output-Filename | foo                                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Slide Three" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide Four" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF bookmarks should be "Three 1, Four 2"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-slides.odp | file   |
+      | nativePages               | 5,1                                    | field  |
+      | Gotenberg-Output-Filename | foo                                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Slide Five" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide One" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF bookmarks should be "Five 1, One 2"
+
+  # Sheet Two is hidden and sheet Three is empty.
+  Scenario: POST /forms/libreoffice/convert (Links Of Left Out Sheets)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | singlePage                | true                                    | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet One" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, 3, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Four" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, 3, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Five" at page 3
+    Then the "foo.pdf" PDF links at page 3 should lead to "1, 2, 3, file:///srv/report.docx"
+    Then the "foo.pdf" PDF bookmarks should be "One 1, Four 2, Five 3"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | singlePage                | true                                    | field  |
+      | exportHiddenSheets        | true                                    | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 4 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet One" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Two" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Four" at page 3
+    Then the "foo.pdf" PDF links at page 3 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Five" at page 4
+    Then the "foo.pdf" PDF links at page 4 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | singlePage                | true                                    | field  |
+      | sheets                    | ["Two","Five"]                          | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet Two" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Five" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | sheets                    | ["One","Two"]                           | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet One" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Two" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+
+  # The pages are the sheets that print, once the hidden, unselected and empty
+  # ones are out.
+  Scenario: POST /forms/libreoffice/convert (Native Pages With Single Page)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | singlePage                | true                                    | field  |
+      | nativePages               | 2-3                                     | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet Four" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Sheet Five" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-sheets.fods | file   |
+      | singlePage                | true                                    | field  |
+      | sheets                    | [1,2,5]                                 | field  |
+      | nativePages               | 2                                       | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have content matching "Sheet Two" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, file:///srv/report.docx"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files       | testdata/libreoffice-linked-sheets.fods | file  |
+      | singlePage  | true                                    | field |
+      | nativePages | 4                                       | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      LibreOffice could not apply the pages '4' to the document 'libreoffice-linked-sheets.fods'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.
+      """
+
+  Scenario: POST /forms/libreoffice/convert (Sheets Bad Request)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/libreoffice-sheets.fods | file  |
+      | sheets | ["Nope"]                         | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data for the document 'libreoffice-sheets.fods': the workbook has no sheet named "Nope"
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/libreoffice-sheets.fods | file  |
+      | sheets | [1,5]                            | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data for the document 'libreoffice-sheets.fods': the workbook has no sheet 5: it has 4
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/libreoffice-sheets.fods | file  |
+      | sheets | ["Budget",2]                     | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'sheets' is invalid (got '["Budget",2]', want a JSON array of sheet names, such as ["Budget","2026"], or of sheet numbers from 1, such as [1,3])
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/libreoffice-slides.fodp | file  |
+      | files  | testdata/sheet.csv               | file  |
+      | sheets | [1]                              | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'sheets' applies to workbooks, such as .xlsx and .ods files, and the request has none
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files              | testdata/page_1.docx | file  |
+      | exportHiddenSheets | true                 | field |
+    Then the response status code should be 400
+    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'exportHiddenSheets' applies to workbooks, such as .xlsx and .ods files, and the request has none
+      """
+
   # A margin is the distance from the edge of the page to its content, on every
   # page. The header keeps its own distance from the edge while it fits.
   Scenario: POST /forms/libreoffice/convert (Margins)
@@ -670,6 +1045,7 @@ Feature: /forms/libreoffice/convert
       | convertOooTargetToPdfTarget     | foo   | field |
       | exportLinksRelativeFsys         | foo   | field |
       | exportHiddenSlides              | foo   | field |
+      | exportHiddenSheets              | foo   | field |
       | skipEmptyPages                  | foo   | field |
       | addOriginalDocumentAsStream     | foo   | field |
       | singlePage                      | foo   | field |
@@ -728,6 +1104,7 @@ Feature: /forms/libreoffice/convert
       form field 'convertOooTargetToPdfTarget' is invalid (got 'foo', want true or false)
       form field 'exportLinksRelativeFsys' is invalid (got 'foo', want true or false)
       form field 'exportHiddenSlides' is invalid (got 'foo', want true or false)
+      form field 'exportHiddenSheets' is invalid (got 'foo', want true or false)
       form field 'skipEmptyPages' is invalid (got 'foo', want true or false)
       form field 'addOriginalDocumentAsStream' is invalid (got 'foo', want true or false)
       form field 'singlePage' is invalid (got 'foo', want true or false)
@@ -1204,6 +1581,37 @@ Feature: /forms/libreoffice/convert
     Then the "foo.pdf" PDF should be tagged
     Then the "foo.pdf" PDF should have a "Link" annotation at page 5
     Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 2 failed rule(s)
+
+  # Each part holds one slide, so that every link goes to another part.
+  Scenario: POST /forms/libreoffice/convert (Pages Per Export Keeps Links And Bookmarks Of Slides)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-slides.odp | file   |
+      | pagesPerExport            | 1                                      | field  |
+      | Gotenberg-Output-Filename | foo                                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 4 page(s)
+    Then the "foo.pdf" PDF should have content matching "Slide One" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide Three" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide Four" at page 3
+    Then the "foo.pdf" PDF links at page 3 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide Five" at page 4
+    Then the "foo.pdf" PDF links at page 4 should lead to "1, 2, 3, 4, file:///srv/report.docx"
+    Then the "foo.pdf" PDF bookmarks should be "One 1, Three 2, Four 3, Five 4"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-linked-slides.odp | file   |
+      | pagesPerExport            | 1                                      | field  |
+      | nativePages               | 3-4                                    | field  |
+      | Gotenberg-Output-Filename | foo                                    | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have content matching "Slide Three" at page 1
+    Then the "foo.pdf" PDF links at page 1 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF should have content matching "Slide Four" at page 2
+    Then the "foo.pdf" PDF links at page 2 should lead to "1, 2, file:///srv/report.docx"
+    Then the "foo.pdf" PDF bookmarks should be "Three 1, Four 2"
 
   Scenario: POST /forms/libreoffice/convert (Pages Per Export With Native PDF/A-2b)
     Given I have a default Gotenberg container
