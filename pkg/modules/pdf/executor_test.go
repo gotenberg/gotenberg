@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -1186,6 +1187,30 @@ func TestRunSetFormUnknownField(t *testing.T) {
 			}
 		})
 	}
+
+	// A stage may name thousands: the message gives the first ones.
+	t.Run("many unknown fields", func(t *testing.T) {
+		const count = 5000
+
+		values := make(map[string]string, count)
+		for i := range count {
+			values[fmt.Sprintf("f%04d", i)] = "x"
+		}
+		fields, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, paths := testContext(t, "form.pdf")
+		_, err = testProcessor().Run(ctx, mustStages(t, fmt.Sprintf(`[{"op":"set-form","fields":%s}]`, fields)), []string{paths["form.pdf"]}, nil)
+
+		status, message := api.ParseError(err)
+		if status != http.StatusBadRequest ||
+			!strings.HasPrefix(message, `Stage 'set-form' failed on 'form.pdf': form fields "f0000", "f0001", `) ||
+			!strings.HasSuffix(message, `"f0019", and 4980 more, not found; the PDF's fields are: name`) {
+			t.Fatalf("got %d %.300q", status, message)
+		}
+	})
 
 	// The known field still fills.
 	ctx, paths := testContext(t, "form.pdf")

@@ -828,7 +828,7 @@ func signatureRemoval(s rewriter) []litho.WriteOption {
 }
 
 // maxFormFieldsInMessage bounds the field names an unknown field's message
-// lists.
+// lists, of the stages and of the PDF each.
 const maxFormFieldsInMessage = 20
 
 // formFieldError words err, a [litho.ErrFormFieldNotFound] of a set-form
@@ -841,6 +841,7 @@ func formFieldError(ctx context.Context, r *litho.Reader, run Stages, err error)
 	}
 
 	var names []string
+	known := make(map[string]bool, len(fields))
 	for _, f := range fields {
 		// An XFA form names its fields in its own template, which set-form
 		// does not fill.
@@ -848,14 +849,16 @@ func formFieldError(ctx context.Context, r *litho.Reader, run Stages, err error)
 			continue
 		}
 
-		if !slices.Contains(names, f.Name) {
+		if !known[f.Name] {
+			known[f.Name] = true
 			names = append(names, f.Name)
 		}
 	}
 
-	// litho names the first field it misses, in the stages' order: every
-	// one the PDF lacks helps more.
+	// litho names the first field it misses alone, in the stages' order:
+	// naming the others helps more.
 	var missing []string
+	seen := make(map[string]bool)
 	for _, s := range run {
 		set, ok := s.(*setFormStage)
 		if !ok {
@@ -863,23 +866,26 @@ func formFieldError(ctx context.Context, r *litho.Reader, run Stages, err error)
 		}
 
 		for _, name := range sortedKeys(set.Fields) {
-			if !slices.Contains(names, name) && !slices.Contains(missing, name) {
+			if !known[name] && !seen[name] {
+				seen[name] = true
 				missing = append(missing, name)
 			}
 		}
 	}
 
-	quoted := make([]string, len(missing))
-	for i, name := range missing {
-		quoted[i] = strconv.Quote(name)
+	quoted := make([]string, min(len(missing), maxFormFieldsInMessage))
+	for i := range quoted {
+		quoted[i] = strconv.Quote(missing[i])
 	}
 
 	var message string
-	switch len(quoted) {
-	case 0:
+	switch {
+	case len(missing) == 0:
 		message = "a form field the stage names was not found"
-	case 1:
+	case len(missing) == 1:
 		message = fmt.Sprintf("form field %s not found", quoted[0])
+	case len(missing) > len(quoted):
+		message = fmt.Sprintf("form fields %s, and %d more, not found", strings.Join(quoted, ", "), len(missing)-len(quoted))
 	default:
 		message = fmt.Sprintf("form fields %s not found", strings.Join(quoted, ", "))
 	}
