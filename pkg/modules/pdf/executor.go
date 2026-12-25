@@ -124,7 +124,11 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 	// opens with an empty user password.
 	encryptionHandled := slices.ContainsFunc(stages, func(s stage) bool { return s.op() == "encrypt" || s.op() == "decrypt" })
 
-	var err error
+	err := p.checkDocumentCount(ctx, stages, docs, files, password)
+	if err != nil {
+		return nil, err
+	}
+
 	for i := 0; i < len(stages); {
 		switch s := stages[i].(type) {
 		case *mergeStage:

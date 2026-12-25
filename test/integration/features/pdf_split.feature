@@ -142,3 +142,33 @@ Feature: /forms/pdf/split
       """
       Invalid form data: split: "every" must be at least 1, got -1
       """
+
+  Scenario: POST /forms/pdf/split (Too Many Documents)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/split" endpoint with the following form data and header(s):
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                          | file  |
+      | ranges | ["1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1","1"] | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'split' brings the request to 1020 documents, past the maximum of 1000: one per page of its PDFs, or 1000 when they have fewer pages. List fewer "ranges", or send several requests
+      """

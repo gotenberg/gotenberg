@@ -341,3 +341,25 @@ Feature: /forms/pdf/pipe
       """
       Gotenberg 9 replaced the /forms/pdfengines routes with the /forms/pdf routes
       """
+
+  @pdf-split
+  Scenario: POST /forms/pdf/pipe (Too Many Documents)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/pages_3.pdf                                                                                                                                                                                                | file  |
+      | stages | [{"op":"split","ranges":["1","1","1","1","1","1","1","1","1","1","1"]},{"op":"split","ranges":["1","1","1","1","1","1","1","1","1","1","1"]},{"op":"split","ranges":["1","1","1","1","1","1","1","1","1","1","1"]}] | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'split' brings the request to 1331 documents, past the maximum of 1000: one per page of its PDFs, or 1000 when they have fewer pages. List fewer "ranges", or send several requests
+      """
+
+  @pdf-split
+  Scenario: POST /forms/pdf/pipe (Every Page Of A Long PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/pages_1100.pdf                               | file  |
+      | stages | [{"op":"split","every":100},{"op":"split","every":1}] | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/zip"
+    Then there should be 1100 PDF(s) in the response
