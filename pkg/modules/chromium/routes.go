@@ -38,6 +38,17 @@ const (
 	extraHttpHeaderScopeMatchTimeout = 250 * time.Millisecond
 )
 
+// Bounds on the entries of a form field Chromium takes one by one. No real page
+// meets them: browsers keep 180 cookies per domain, and a few thousand in all,
+// and CSS defines about 40 media features.
+const (
+	maxCookies               = 3300
+	maxEmulatedMediaFeatures = 64
+
+	// maxInvalidCookies caps the invalid cookies a message names.
+	maxInvalidCookies = 5
+)
+
 var sameSiteRegexp = regexp2.MustCompile(
 	`("sameSite"\s*:\s*")(?i:(lax|strict|none))(")`,
 	regexp2.None,
@@ -212,14 +223,22 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 				return err
 			}
 
+			if len(cookies) > maxCookies {
+				return fmt.Errorf("too many cookies, expected at most %d", maxCookies)
+			}
+
+			var invalid []error
 			for i, cookie := range cookies {
 				if strings.TrimSpace(cookie.Name) == "" || strings.TrimSpace(cookie.Value) == "" || strings.TrimSpace(cookie.Domain) == "" {
-					err = errors.Join(err, fmt.Errorf("cookie %d must have its name, value and domain set", i))
+					invalid = append(invalid, fmt.Errorf("cookie %d must have its name, value and domain set", i))
 				}
+			}
+			if more := len(invalid) - maxInvalidCookies; more > 0 {
+				invalid = append(invalid[:maxInvalidCookies], fmt.Errorf("and %d more invalid cookies", more))
 			}
 
 			options.Cookies = cookies
-			return err
+			return errors.Join(invalid...)
 		}).
 		String("userAgent", &options.UserAgent).
 		Custom("extraHttpHeaders", func(value string) error {
@@ -327,6 +346,10 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 			err := json.Unmarshal([]byte(value), &features)
 			if err != nil {
 				return errors.New(`want a JSON object of media features, such as {"prefers-color-scheme":"dark"}`)
+			}
+
+			if len(features) > maxEmulatedMediaFeatures {
+				return fmt.Errorf("too many media features, got %d, expected at most %d", len(features), maxEmulatedMediaFeatures)
 			}
 
 			for k, v := range features {

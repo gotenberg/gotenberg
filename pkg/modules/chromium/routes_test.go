@@ -288,6 +288,55 @@ func TestFormDataChromiumPdfOptions_NativeFields(t *testing.T) {
 	}
 }
 
+func TestFormDataChromiumOptions_Entries(t *testing.T) {
+	features := func(n int) string {
+		values := make(map[string]string, n)
+		for i := range n {
+			values[fmt.Sprintf("feature-%d", i)] = "x"
+		}
+		b, err := json.Marshal(values)
+		if err != nil {
+			t.Fatalf("marshal media features: %v", err)
+		}
+
+		return string(b)
+	}
+
+	const valid = `{"name":"a","value":"1","domain":"x.test"}`
+
+	for _, tc := range []struct {
+		name    string
+		field   string
+		value   string
+		wantErr string
+	}{
+		{name: "most media features", field: "emulatedMediaFeatures", value: features(64)},
+		{name: "too many media features", field: "emulatedMediaFeatures", value: features(65), wantErr: "too many media features, got 65, expected at most 64)"},
+		{name: "most cookies", field: "cookies", value: "[" + strings.Repeat(valid+",", 3299) + valid + "]"},
+		{name: "too many cookies", field: "cookies", value: "[" + strings.Repeat(valid+",", 3300) + valid + "]", wantErr: "too many cookies, expected at most 3300)"},
+		{name: "a few invalid cookies", field: "cookies", value: `[{},` + valid + `,{}]`, wantErr: "cookie 0 must have its name, value and domain set\ncookie 2 must have its name, value and domain set)"},
+		{name: "many invalid cookies", field: "cookies", value: "[" + strings.Repeat("{},", 99) + "{}]", wantErr: "cookie 4 must have its name, value and domain set\nand 95 more invalid cookies)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &api.ContextMock{Context: new(api.Context)}
+			ctx.SetValues(map[string][]string{tc.field: {tc.value}})
+
+			form, _ := FormDataChromiumOptions(ctx.Context)
+			err := form.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validate: %v", err)
+				}
+				return
+			}
+
+			if err == nil || !strings.HasSuffix(clientMessage(err), tc.wantErr) {
+				t.Fatalf("validate = %v, want %q at the end", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // JSON objects are unordered: the form must bind them in a stable order.
 func TestFormDataChromiumOptions_SortsObjectFields(t *testing.T) {
 	ctx := &api.ContextMock{Context: new(api.Context)}
