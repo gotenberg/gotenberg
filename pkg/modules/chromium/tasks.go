@@ -14,7 +14,10 @@ import (
 
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/css"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
@@ -294,6 +297,46 @@ func elementClip(ctx context.Context, selector string) (*page.Viewport, error) {
 		Height: rect.Height,
 		Scale:  1,
 	}, nil
+}
+
+// disableUnusedDomains turns off the DevTools domains chromedp turns on in
+// every page and iframe, and Gotenberg does not read. It must run before the
+// page loads. readsConsole keeps the console messages and the exceptions of the
+// page coming.
+//
+// With the DOM domain on, chromedp asks Chromium for the document each time the
+// page has a new one, from the loop that handles the events of the page. If the
+// page logs thousands of console messages meanwhile, they fill the queue the
+// answer comes through: neither moves again, and chromedp reads nothing more
+// from Chromium, for any page.
+//
+// Gotenberg reads each event from the one pipe Chromium has for all pages, so
+// the others wait while a page sends events by the thousand.
+//
+// The CSS domain depends on the DOM one, so it goes first.
+func disableUnusedDomains(readsConsole bool) chromedp.Action {
+	actions := chromedp.Tasks{css.Disable(), disableDOMActionFunc(), log.Disable()}
+	if !readsConsole {
+		actions = append(actions, runtime.Disable())
+	}
+
+	return actions
+}
+
+// disableDOMActionFunc turns off the DOM domain. Chromium refuses when it is
+// already off, as on an iframe chromedp could not finish attaching to, see
+// [attachToPausedFrame].
+func disableDOMActionFunc() chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		err := dom.Disable().Do(ctx)
+
+		var refusal *cdproto.Error
+		if err == nil || errors.As(err, &refusal) {
+			return nil
+		}
+
+		return fmt.Errorf("disable DOM domain: %w", err)
+	}
 }
 
 func setDeviceMetricsOverride(logger *slog.Logger, width, height int, deviceScaleFactor float64) chromedp.ActionFunc {
@@ -800,18 +843,58 @@ func waitForSelectorVisibleBeforePrintActionFunc(logger *slog.Logger, selector s
 		}
 
 		logger.DebugContext(ctx, fmt.Sprintf("wait until '%s' is visible before print", selector))
-		err := chromedp.WaitVisible(selector, chromedp.ByQuery, chromedp.RetryInterval(time.Duration(100)*time.Millisecond)).Do(ctx)
-		if err != nil {
-			// chromedp retries until the element shows, so a selector that
-			// matches nothing waits until the request runs out of time.
-			if timedOut(ctx) {
-				return &waitTimeoutError{field: "waitForSelector", value: selector}
-			}
 
+		return waitForSelectorVisible(ctx, selector)
+	}
+}
+
+// visibleSelectorScript tells whether the first element matching a selector
+// has a box, by the test of [chromedp.WaitVisible]. It calls querySelector
+// from the prototype, as an element named "querySelector" hides the method of
+// the document.
+const visibleSelectorScript = `(() => {
+	const element = Document.prototype.querySelector.call(document, %s);
+	return element !== null && Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length);
+})()`
+
+// waitForSelectorVisible waits until the first element matching selector is
+// visible, or until ctx is done. [chromedp.WaitVisible] would need the DOM
+// domain, see [disableUnusedDomains].
+func waitForSelectorVisible(ctx context.Context, selector string) error {
+	literal, err := json.Marshal(selector)
+	if err != nil {
+		return fmt.Errorf("encode selector: %w", err)
+	}
+	expression := fmt.Sprintf(visibleSelectorScript, literal)
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for ctx.Err() == nil {
+		var visible bool
+		err := chromedp.Evaluate(expression, &visible).Do(ctx)
+
+		var exception *runtime.ExceptionDetails
+		if errors.As(err, &exception) {
 			return fmt.Errorf("wait visible: %v: %w", err, ErrInvalidSelectorQuery)
 		}
-		return nil
+		// Any other error, such as the one of a page that navigates away
+		// meanwhile, does not end the wait.
+		if err == nil && visible {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
+
+	if timedOut(ctx) {
+		return &waitTimeoutError{field: "waitForSelector", value: selector}
+	}
+
+	return fmt.Errorf("context done while waiting for '%s': %w", selector, ctx.Err())
 }
 
 // timedOut reports whether ctx ended because the request ran out of time.

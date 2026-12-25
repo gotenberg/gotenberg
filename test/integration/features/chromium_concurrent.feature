@@ -32,3 +32,21 @@ Feature: Chromium concurrent conversions
       """
       , running ones included, and the limit is 1. Retry shortly, or raise the limit with --chromium-max-queue-size (CHROMIUM_MAX_QUEUE_SIZE).
       """
+
+  Scenario: Conversions of pages that log thousands of console messages
+    Given I have a Gotenberg container with the following environment variable(s):
+      | API_TIMEOUT | 10s |
+    When I make 3 concurrent "POST" requests to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files | testdata/chatty-html/index.html | file |
+    Then all concurrent response status codes should be 200
+    Then all concurrent responses should have 1 PDF(s)
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/chatty-html/index.html | file   |
+      | waitForSelector           | #late                           | field  |
+      | Gotenberg-Output-Filename | foo                             | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Late
+      """

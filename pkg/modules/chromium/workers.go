@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
@@ -123,6 +124,10 @@ func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) 
 
 	err := chromedp.Run(workerCtx,
 		network.SetBlockedURLs([]string{"file://*"}),
+		// Nothing reads what a worker logs, see [disableUnusedDomains]. The
+		// other domains do not exist on it.
+		log.Disable(),
+		runtime.Disable(),
 		pauseChildrenOnStart(),
 		runtime.RunIfWaitingForDebugger(),
 	)

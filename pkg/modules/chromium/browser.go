@@ -21,7 +21,6 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/shirou/gopsutil/v4/process"
@@ -771,7 +770,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 	return b.do(ctx, logger, url, options.Options, aggregate, chromedp.Tasks{
 		network.Enable(),
 		fetch.Enable(),
-		runtime.Enable(),
+		disableUnusedDomains(b.readsConsole(options.Options)),
 		pauseChildrenActionFunc(logger),
 		clearCacheActionFunc(logger, b.arguments.clearCache),
 		clearCookiesActionFunc(logger, b.arguments.clearCookies),
@@ -798,7 +797,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 	return b.do(ctx, logger, url, options.Options, aggregate, chromedp.Tasks{
 		network.Enable(),
 		fetch.Enable(),
-		runtime.Enable(),
+		disableUnusedDomains(b.readsConsole(options.Options)),
 		pauseChildrenActionFunc(logger),
 		clearCacheActionFunc(logger, b.arguments.clearCache),
 		clearCookiesActionFunc(logger, b.arguments.clearCookies),
@@ -818,6 +817,12 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		// Screenshot specific.
 		captureScreenshotActionFunc(logger, outputPath, options),
 	})
+}
+
+// readsConsole reports whether a conversion with options listens to the console
+// messages or the exceptions of its page, see [chromiumBrowser.listen].
+func (b *chromiumBrowser) readsConsole(options Options) bool {
+	return !b.arguments.disableJavaScript && (options.FailOnConsoleExceptions || len(options.FailOnConsoleMessageTypes) != 0)
 }
 
 // newIsolatedTarget creates a browser context and opens a blank tab in it, so
@@ -1175,6 +1180,7 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		})
 	}
 
+	// Both need the Runtime domain, see readsConsole.
 	// See https://github.com/gotenberg/gotenberg/issues/262.
 	if options.FailOnConsoleExceptions && !b.arguments.disableJavaScript {
 		listenForEventExceptionThrown(taskCtx, logger, failures)

@@ -77,6 +77,7 @@ func filterFrame(parent context.Context, logger *slog.Logger, ev *target.EventAt
 		err = chromedp.Run(frameCtx, append([]chromedp.Action{
 			network.Enable(),
 			fetch.Enable(),
+			disableUnusedDomains(false),
 			pauseChildrenOnStart(),
 		}, filter.setup...)...)
 	}

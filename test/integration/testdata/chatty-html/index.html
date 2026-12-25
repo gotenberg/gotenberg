@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <body>
+    <p>Page 1</p>
+    <p id="late" hidden>Late</p>
+    <script>
+      for (let i = 0; i < 10000; i++) {
+        console.log("message " + i);
+      }
+      setTimeout(() => {
+        document.getElementById("late").hidden = false;
+      }, 200);
+    </script>
+  </body>
+</html>

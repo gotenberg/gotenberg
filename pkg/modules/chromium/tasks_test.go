@@ -13,7 +13,7 @@ import (
 
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
-	"github.com/chromedp/chromedp"
+	"github.com/chromedp/cdproto/runtime"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
@@ -90,16 +90,10 @@ func TestWindowStatusExpression(t *testing.T) {
 func TestWaitTimeout(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
-	// A tab-less executor makes chromedp's selector fail at once, as a wait
-	// does when its context ends.
-	tabless := func(ctx context.Context) context.Context {
-		return cdp.WithExecutor(ctx, (*chromedp.Target)(nil))
-	}
-
 	ended := func(cause error) context.Context {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(cause)
-		return tabless(ctx)
+		return ctx
 	}
 
 	for _, tc := range []struct {
@@ -137,13 +131,7 @@ func TestWaitTimeout(t *testing.T) {
 			name:    "selector, client gone",
 			wait:    waitForSelectorVisibleBeforePrintActionFunc(logger, "#never"),
 			ctx:     ended(context.Canceled),
-			wantErr: ErrInvalidSelectorQuery,
-		},
-		{
-			name:    "selector failing on its own",
-			wait:    waitForSelectorVisibleBeforePrintActionFunc(logger, "#never"),
-			ctx:     tabless(context.Background()),
-			wantErr: ErrInvalidSelectorQuery,
+			wantErr: context.Canceled,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +155,75 @@ func TestWaitTimeout(t *testing.T) {
 
 			if got := timeout.message(30 * time.Second); got != tc.wantTimeout {
 				t.Errorf("message = %q, want %q", got, tc.wantTimeout)
+			}
+		})
+	}
+}
+
+// evaluateExecutor answers each Runtime.evaluate with the next of its answers.
+type evaluateExecutor struct {
+	answers []func(res *runtime.EvaluateReturns) error
+}
+
+func (e *evaluateExecutor) Execute(_ context.Context, method string, _, res any) error {
+	if method != runtime.CommandEvaluate || len(e.answers) == 0 {
+		return fmt.Errorf("unexpected %s", method)
+	}
+
+	answer := e.answers[0]
+	e.answers = e.answers[1:]
+
+	return answer(res.(*runtime.EvaluateReturns))
+}
+
+// TestWaitForSelector checks what ends the wait: an element with a box, or a
+// selector Chromium cannot read. A page that navigates away does not.
+func TestWaitForSelector(t *testing.T) {
+	visible := func(value string) func(*runtime.EvaluateReturns) error {
+		return func(res *runtime.EvaluateReturns) error {
+			res.Result = &runtime.RemoteObject{Type: runtime.TypeBoolean, Value: []byte(value)}
+			return nil
+		}
+	}
+
+	for _, tc := range []struct {
+		scenario string
+		answers  []func(*runtime.EvaluateReturns) error
+		wantErr  error
+	}{
+		{scenario: "visible", answers: []func(*runtime.EvaluateReturns) error{visible("true")}},
+		{scenario: "visible later", answers: []func(*runtime.EvaluateReturns) error{visible("false"), visible("true")}},
+		{
+			scenario: "visible once the page navigated",
+			answers: []func(*runtime.EvaluateReturns) error{
+				func(*runtime.EvaluateReturns) error {
+					return &cdproto.Error{Code: -32000, Message: "Inspected target navigated or closed"}
+				},
+				visible("true"),
+			},
+		},
+		{
+			scenario: "invalid selector",
+			answers: []func(*runtime.EvaluateReturns) error{
+				func(res *runtime.EvaluateReturns) error {
+					res.Result = &runtime.RemoteObject{Type: runtime.TypeObject}
+					res.ExceptionDetails = &runtime.ExceptionDetails{Text: "Uncaught"}
+					return nil
+				},
+			},
+			wantErr: ErrInvalidSelectorQuery,
+		},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			executor := &evaluateExecutor{answers: tc.answers}
+			wait := waitForSelectorVisibleBeforePrintActionFunc(slog.New(slog.DiscardHandler), "#x")
+
+			err := wait(cdp.WithExecutor(context.Background(), executor))
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("err = %v, want %v", err, tc.wantErr)
+			}
+			if len(executor.answers) != 0 {
+				t.Errorf("the wait ended with %d answers left", len(executor.answers))
 			}
 		})
 	}
