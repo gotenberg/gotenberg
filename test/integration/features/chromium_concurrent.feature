@@ -50,3 +50,17 @@ Feature: Chromium concurrent conversions
       """
       Late
       """
+
+  Scenario: Concurrent screenshots of a large page
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_MAX_CONCURRENCY | 3 |
+    When I make 3 concurrent "POST" requests to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files | testdata/large-image-html/index.html | file  |
+      | width | 1600                                 | field |
+    Then all concurrent response status codes should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/large-image-html/index.html | file   |
+      | width                     | 1600                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.png" image pixel at 1590,2990 should be "#ff0000"

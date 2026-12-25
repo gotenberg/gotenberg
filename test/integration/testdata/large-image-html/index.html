@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Large image</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      canvas {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="noise" width="1600" height="3000"></canvas>
+    <script>
+      // Noise does not compress: the image takes more than 10 MB as a PNG.
+      const canvas = document.getElementById("noise");
+      const context = canvas.getContext("2d");
+      const image = context.createImageData(canvas.width, canvas.height);
+      const pixels = new Uint32Array(image.data.buffer);
+      let seed = 1;
+      for (let i = 0; i < pixels.length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+        pixels[i] = (seed >>> 8) | 0xff000000;
+      }
+      context.putImageData(image, 0, 0);
+      // The last corner shows that the image is complete.
+      context.fillStyle = "#ff0000";
+      context.fillRect(1500, 2900, 100, 100);
+    </script>
+  </body>
+</html>

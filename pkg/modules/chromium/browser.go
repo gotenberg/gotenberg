@@ -814,7 +814,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		waitForSelectorVisibleBeforePrintActionFunc(logger, options.WaitForSelector),
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// Screenshot specific.
-		captureScreenshotActionFunc(logger, outputPath, options),
+		b.captureScreenshotActionFunc(logger, outputPath, options),
 	})
 }
 
@@ -946,6 +946,9 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	runErr := chromedp.Run(tabCtx)
 	keepTab()
 	if runErr == nil {
+		// Until the tab is closed, Chromium may answer with a screenshot nobody
+		// waits for anymore.
+		defer b.pipe.forgetScreenshot(chromedp.FromContext(tabCtx).Target.SessionID)
 		defer func() {
 			// What the page does from now on fails no conversion.
 			taskCancel()

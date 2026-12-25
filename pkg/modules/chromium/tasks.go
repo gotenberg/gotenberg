@@ -201,7 +201,7 @@ func printToPdfAttrs(options PdfOptions) []attribute.KeyValue {
 	}
 }
 
-func captureScreenshotActionFunc(logger *slog.Logger, outputPath string, options ScreenshotOptions) chromedp.ActionFunc {
+func (b *chromiumBrowser) captureScreenshotActionFunc(logger *slog.Logger, outputPath string, options ScreenshotOptions) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		captureScreenshot := page.CaptureScreenshot().
 			WithCaptureBeyondViewport(true).
@@ -233,11 +233,6 @@ func captureScreenshotActionFunc(logger *slog.Logger, outputPath string, options
 
 		logger.DebugContext(ctx, fmt.Sprintf("capture screenshot with: %+v", captureScreenshot))
 
-		buffer, err := captureScreenshot.Do(ctx)
-		if err != nil {
-			return fmt.Errorf("capture screenshot: %w", err)
-		}
-
 		file, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("open output path: %w", err)
@@ -250,7 +245,17 @@ func captureScreenshotActionFunc(logger *slog.Logger, outputPath string, options
 			}
 		}()
 
-		_, err = file.Write(buffer)
+		answer := b.pipe.expectScreenshot(chromedp.FromContext(ctx).Target.SessionID, file)
+
+		buffer, err := captureScreenshot.Do(ctx)
+		if err != nil {
+			return fmt.Errorf("capture screenshot: %w", err)
+		}
+
+		written, err := answer.result()
+		if err == nil && !written {
+			_, err = file.Write(buffer)
+		}
 		if err != nil {
 			return fmt.Errorf("write result to output path: %w", err)
 		}

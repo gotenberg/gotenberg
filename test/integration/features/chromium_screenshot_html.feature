@@ -84,6 +84,19 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 200
     Then the response header "Content-Type" should be "image/png"
 
+  Scenario: POST /forms/chromium/screenshot/html (Large Image)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/large-image-html/index.html | file   |
+      | width                     | 1600                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "image/png"
+    Then the "foo.png" image should be 1600x3000 pixels
+    Then the "foo.png" file size should be greater than 10000 KB
+    # The last corner of the page.
+    Then the "foo.png" image pixel at 1590,2990 should be "#ff0000"
+
   # The target element is 300x200 and sits below a spacer, so a correct clip
   # proves both the element size and its page offset. See issue #947.
   Scenario: POST /forms/chromium/screenshot/html (Selector)

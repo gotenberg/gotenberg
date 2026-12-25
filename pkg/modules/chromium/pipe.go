@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,7 +38,16 @@ type devToolsPipe struct {
 	// sendMu keeps the messages of concurrent senders whole.
 	sendMu    sync.Mutex
 	closeOnce sync.Once
+
+	// screenshotsMu guards screenshots, the answers whose picture goes to a
+	// file, by the session of their tab.
+	screenshotsMu sync.Mutex
+	screenshots   map[target.SessionID]*screenshotAnswer
 }
+
+// messagesBufferSize is what a Linux pipe holds, and the most Chromium writes at
+// once.
+const messagesBufferSize = 64 << 10
 
 // newDevToolsPipe returns the pipe, and the files Chromium inherits as its
 // file descriptors 3 and 4, in that order, for [exec.Cmd.ExtraFiles]. The
@@ -58,7 +68,7 @@ func newDevToolsPipe() (*devToolsPipe, []*os.File, error) {
 	p := &devToolsPipe{
 		commands: commands,
 		messages: messages,
-		reader:   bufio.NewReader(messages),
+		reader:   bufio.NewReaderSize(messages, messagesBufferSize),
 	}
 
 	return p, []*os.File{chromiumCommands, chromiumMessages}, nil
@@ -69,6 +79,8 @@ func (p *devToolsPipe) send(message []byte) error {
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
 
+	p.noteScreenshot(message)
+
 	_, err := p.commands.Write(append(message, 0))
 	if err != nil {
 		return fmt.Errorf("write to Chromium: %w", err)
@@ -77,15 +89,27 @@ func (p *devToolsPipe) send(message []byte) error {
 	return nil
 }
 
-// receive reads the next message from Chromium, without its NUL byte. It is
-// not safe for concurrent use.
+// receive reads the next message from Chromium, without its NUL byte. The
+// picture of an expected screenshot goes to its file, and the message has an
+// empty one, see [devToolsPipe.expectScreenshot]. It is not safe for concurrent
+// use.
 func (p *devToolsPipe) receive() ([]byte, error) {
+	screenshot, start := p.nextScreenshot()
+	if screenshot != nil {
+		screenshot.write(p.reader)
+	}
+
 	message, err := p.reader.ReadBytes(0)
 	if err != nil {
 		return nil, fmt.Errorf("read from Chromium: %w", err)
 	}
+	message = message[:len(message)-1]
 
-	return message[:len(message)-1], nil
+	if screenshot != nil {
+		message = slices.Concat(start, message)
+	}
+
+	return message, nil
 }
 
 // resume lets the paused target that Chromium attached to session run. For an
