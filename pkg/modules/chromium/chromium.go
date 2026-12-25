@@ -198,6 +198,12 @@ type Options struct {
 	// "error" and "assert".
 	FailOnConsoleMessageTypes []string
 
+	// FailOnMissingFonts sets if the conversion should fail if the page draws
+	// text in fonts that are neither installed nor loaded by the page, which
+	// other fonts would replace. A font of the same widths, such as Liberation
+	// Sans for Arial, is no loss.
+	FailOnMissingFonts bool
+
 	// WaitDelay is the duration to wait when loading an HTML document before
 	// converting it.
 	WaitDelay time.Duration
@@ -309,6 +315,7 @@ func DefaultOptions() Options {
 		IgnoreResourceLoadingFailedDomains: nil,
 		FailOnConsoleExceptions:            false,
 		FailOnConsoleMessageTypes:          nil,
+		FailOnMissingFonts:                 false,
 		WaitDelay:                          0,
 		WaitForWindowStatus:                "",
 		WaitForExpression:                  "",
@@ -1071,11 +1078,13 @@ func chromiumErrorType(err error) string {
 	var cookieRefused *cookieRefusedError
 	var headerRefused *headerRefusedError
 	var fieldRefused *fieldRefusedError
+	var missingFonts *missingFontsError
 
 	switch {
 	case errors.As(err, &cookieRefused),
 		errors.As(err, &headerRefused),
-		errors.As(err, &fieldRefused):
+		errors.As(err, &fieldRefused),
+		errors.As(err, &missingFonts):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrWaitTimeout):
 		return gotenberg.ErrorTypeTimeout

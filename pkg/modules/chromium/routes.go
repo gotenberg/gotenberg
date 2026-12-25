@@ -166,6 +166,7 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 			options.FailOnConsoleMessageTypes = messageTypes
 			return nil
 		}).
+		Bool("failOnMissingFonts", &options.FailOnMissingFonts).
 		Custom("waitDelay", func(value string) error {
 			if value == "" {
 				return nil
@@ -1265,6 +1266,14 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(http.StatusBadRequest, fieldRefused.message()),
+		)
+	}
+
+	var missingFonts *missingFontsError
+	if errors.As(err, &missingFonts) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusConflict, missingFonts.message()),
 		)
 	}
 

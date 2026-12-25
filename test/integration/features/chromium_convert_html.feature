@@ -1632,6 +1632,27 @@ Feature: /forms/chromium/convert/html
       form field 'deviceScaleFactor' is invalid (got '11', want a number from 0 to 10)
       """
 
+  Scenario: POST /forms/chromium/convert/html (Fail on Missing Fonts)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/missing-font-html/index.html | file   |
+      | failOnMissingFonts        | true                                  | field  |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 409
+    Then the response body should match string:
+      """
+      The page uses fonts that are not installed: Another Missing Font, Missing Font. Install them on the server, load them with the page, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/missing-font-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | failOnMissingFonts        | true                               | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+
   Scenario: POST /forms/chromium/convert/html (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):

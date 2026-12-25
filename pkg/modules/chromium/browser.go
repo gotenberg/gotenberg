@@ -799,6 +799,8 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// PDF specific.
 		printToPdfActionFunc(ctx, logger, outputPath, options, b.arguments.disableJavaScript),
+		emulatePrintForFontsActionFunc(options),
+		failOnMissingFontsActionFunc(logger, options.FailOnMissingFonts),
 	})
 }
 
@@ -831,6 +833,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		// Screenshot specific.
 		loadLazyImagesActionFunc(logger),
 		b.captureScreenshotActionFunc(logger, outputPath, options),
+		failOnMissingFontsActionFunc(logger, options.FailOnMissingFonts),
 	})
 }
 
