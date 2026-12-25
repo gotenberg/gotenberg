@@ -724,3 +724,34 @@ func TestLibreOfficeProcess_ContainerMemoryGuard(t *testing.T) {
 		}
 	})
 }
+
+// A failed exec of lok during Start must return an error without panicking and
+// remove the user profile directory it created.
+func TestLibreOfficeProcess_StartFailureCleansUp(t *testing.T) {
+	p := newLibreOfficeProcess(libreOfficeArguments{
+		binPath:      "/opt/libreoffice/program/soffice.bin",
+		lokBinPath:   filepath.Join(t.TempDir(), "missing-lok"),
+		startTimeout: 5 * time.Second,
+	}).(*libreOfficeProcess)
+
+	t.Cleanup(func() { _ = os.RemoveAll(p.fs.WorkingDirPath()) })
+
+	logger := slog.New(slog.DiscardHandler)
+
+	err := p.Start(context.Background(), logger)
+	if err == nil {
+		t.Fatal("expected Start to fail for missing lok binary")
+	}
+
+	if p.Healthy(logger) {
+		t.Fatal("failed Start left lok healthy")
+	}
+
+	entries, err := os.ReadDir(p.fs.WorkingDirPath())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read working directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("profile directory left behind after failed Start: %v", entries)
+	}
+}
