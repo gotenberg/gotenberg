@@ -65,6 +65,15 @@ Feature: /forms/libreoffice/convert
       """
     Then the "foo.pdf" PDF should NOT have content matching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" at page 1
 
+  Scenario: POST /forms/libreoffice/convert (Folder Of The Document)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-file-fields.fodt | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Full: [^/]+\.fodt end" at page 1
+    Then the "foo.pdf" PDF should have content matching "Folder: +end" at page 1
+
   Scenario: POST /forms/libreoffice/convert (Tracked Changes Accepted By Default)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):

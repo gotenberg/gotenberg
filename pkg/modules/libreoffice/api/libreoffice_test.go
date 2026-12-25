@@ -248,6 +248,15 @@ func TestNewLokRequest_DisablesMacrosExplicitly(t *testing.T) {
 	}
 }
 
+// A field that shows the path of the document must not show the folder of the
+// request.
+func TestNewLokRequest_HidesTheFolder(t *testing.T) {
+	req, err := newLokRequest("in.docx", "out.pdf", DefaultOptions())
+	if err != nil || !req.HideDocumentFolder {
+		t.Fatalf("hideDocumentFolder = %t, %v, want true", req.HideDocumentFolder, err)
+	}
+}
+
 // The request leaves the watermark rotation out when the client sets none, so
 // that LibreOffice picks the angle, and sends any angle set, 0 included.
 func TestNewLokRequest_WatermarkRotation(t *testing.T) {

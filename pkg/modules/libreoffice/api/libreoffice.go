@@ -96,7 +96,10 @@ type lokRequest struct {
 	Locale     string `json:"locale,omitempty"`
 	// EnableMacros is always sent, so lok's own default never applies. See
 	// --libreoffice-enable-macros.
-	EnableMacros                    bool   `json:"enableMacros"`
+	EnableMacros bool `json:"enableMacros"`
+	// HideDocumentFolder is always true: a field that shows the path of the
+	// document would show the folder of the request.
+	HideDocumentFolder              bool   `json:"hideDocumentFolder"`
 	Landscape                       bool   `json:"landscape"`
 	PaperFormat                     int    `json:"paperFormat"`
 	PaperWidth                      int    `json:"paperWidth"`
@@ -239,27 +242,28 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 	}
 
 	return lokRequest{
-		InputPath:      inputPath,
-		OutputPath:     outputPath,
-		Password:       options.Password,
-		Locale:         options.Locale,
-		Landscape:      options.Landscape,
-		PaperFormat:    paperFormat,
-		PaperWidth:     paperWidth,
-		PaperHeight:    paperHeight,
-		MarginTop:      lokMargin(options.MarginTop),
-		MarginRight:    lokMargin(options.MarginRight),
-		MarginBottom:   lokMargin(options.MarginBottom),
-		MarginLeft:     lokMargin(options.MarginLeft),
-		FitToPagesWide: options.FitToPagesWide,
-		FitToPagesTall: options.FitToPagesTall,
-		CSVSeparators:  options.CSVSeparators,
-		CSVAsText:      options.CSVAsText,
-		RepeatRows:     options.RepeatRows,
-		PrintGridlines: options.PrintGridlines,
-		PrintHeadings:  options.PrintHeadings,
-		Recalculate:    options.Recalculate,
-		PageRanges:     options.PageRanges,
+		InputPath:          inputPath,
+		OutputPath:         outputPath,
+		HideDocumentFolder: true,
+		Password:           options.Password,
+		Locale:             options.Locale,
+		Landscape:          options.Landscape,
+		PaperFormat:        paperFormat,
+		PaperWidth:         paperWidth,
+		PaperHeight:        paperHeight,
+		MarginTop:          lokMargin(options.MarginTop),
+		MarginRight:        lokMargin(options.MarginRight),
+		MarginBottom:       lokMargin(options.MarginBottom),
+		MarginLeft:         lokMargin(options.MarginLeft),
+		FitToPagesWide:     options.FitToPagesWide,
+		FitToPagesTall:     options.FitToPagesTall,
+		CSVSeparators:      options.CSVSeparators,
+		CSVAsText:          options.CSVAsText,
+		RepeatRows:         options.RepeatRows,
+		PrintGridlines:     options.PrintGridlines,
+		PrintHeadings:      options.PrintHeadings,
+		Recalculate:        options.Recalculate,
+		PageRanges:         options.PageRanges,
 		// See https://github.com/gotenberg/gotenberg/issues/1149.
 		UpdateIndexes: options.UpdateIndexes,
 		// A CSV becomes a single Calc sheet named after the input file, and
