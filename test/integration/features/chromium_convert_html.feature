@@ -1562,6 +1562,48 @@ Feature: /forms/chromium/convert/html
       Invalid form data: form field 'waitDelay' is invalid (got '10s', must be shorter than the API timeout of 5s: raise --api-timeout (API_TIMEOUT) or lower the delay)
       """
 
+  Scenario: POST /forms/chromium/convert/html (Timezone, Locale and Device Scale Factor)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | timezone                  | Asia/Tokyo                         | field  |
+      | locale                    | de-DE                              | field  |
+      | deviceScaleFactor         | 3                                  | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Time: 1.1.1970, 09:00:00
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Number: 1.234,5
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Language: de-DE
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Ratio: 3
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Number: 1,234.5
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Language: en-US
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Ratio: 1
+      """
+
   Scenario: POST /forms/chromium/convert/html (Emulated Media Features at Load)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
@@ -1572,6 +1614,22 @@ Feature: /forms/chromium/convert/html
     Then the "foo.pdf" PDF should have the following content at page 1:
       """
       Dark: true
+      """
+
+  Scenario: POST /forms/chromium/convert/html (Invalid Timezone, Locale and Device Scale Factor)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | timezone                  | Mars/Olympus                       | field  |
+      | locale                    | de_DE                              | field  |
+      | deviceScaleFactor         | 11                                 | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'timezone' is invalid (got 'Mars/Olympus', want an IANA time zone name, such as Europe/Paris or UTC)
+      form field 'locale' is invalid (got 'de_DE', want a BCP 47 language tag, such as en-AU or de-DE)
+      form field 'deviceScaleFactor' is invalid (got '11', want a number from 0 to 10)
       """
 
   Scenario: POST /forms/chromium/convert/html (Bad Request)

@@ -45,6 +45,9 @@ body:multipart-form {
   ~extraHttpHeaders: {"X-Custom-Header":"value"}
   ~emulatedMediaType: print
   ~emulatedMediaFeatures: {"prefers-color-scheme":"dark"}
+  ~timezone: Europe/Paris
+  ~locale: en-AU
+  ~deviceScaleFactor: 1.0
   ~omitBackground: false
   ~stages: [{"op":"set-metadata","title":"My title"},{"op":"remediate","profile":"PDF/A-2b"},{"op":"render","pages":"1"}]
 }

@@ -99,6 +99,14 @@ type browserArguments struct {
 	disableJavaScript    bool
 }
 
+// sharesBrowserContext reports whether a conversion with options runs in the
+// browser context every conversion shares. In that context, iframes of the same
+// site share a process whatever their tab, and a process has one time zone and
+// one locale: a conversion that sets them gets a context of its own.
+func (a browserArguments) sharesBrowserContext(options Options) bool {
+	return a.sharedBrowserContext && options.Timezone == "" && options.Locale == ""
+}
+
 // restrictsNetwork reports whether the outbound policy can reject a network
 // URL. The default deny-list only rejects file:// URLs, so it does not count.
 func (a browserArguments) restrictsNetwork() bool {
@@ -776,8 +784,11 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		clearStorageActionFunc(logger, b.arguments.clearStorage, url),
 		disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
 		setCookiesActionFunc(logger, options.Cookies),
-		userAgentOverride(logger, options.UserAgent),
+		userAgentOverride(logger, options.UserAgent, options.Locale),
+		emulateTimezoneActionFunc(logger, options.Timezone),
+		emulateLocaleActionFunc(logger, options.Locale),
 		emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
+		setDeviceScaleFactorActionFunc(logger, options.DeviceScaleFactor),
 		navigateActionFunc(logger, url, options.SkipNetworkIdleEvent, options.SkipNetworkAlmostIdleEvent),
 		hideDefaultWhiteBackgroundActionFunc(logger, options.OmitBackground, options.PrintBackground),
 		forceExactColorsActionFunc(logger, options.PrintBackground),
@@ -804,7 +815,9 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		clearStorageActionFunc(logger, b.arguments.clearStorage, url),
 		disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
 		setCookiesActionFunc(logger, options.Cookies),
-		userAgentOverride(logger, options.UserAgent),
+		userAgentOverride(logger, options.UserAgent, options.Locale),
+		emulateTimezoneActionFunc(logger, options.Timezone),
+		emulateLocaleActionFunc(logger, options.Locale),
 		emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
 		setDeviceMetricsOverride(logger, options.Width, options.Height, options.DeviceScaleFactor),
 		navigateActionFunc(logger, url, options.SkipNetworkIdleEvent, options.SkipNetworkAlmostIdleEvent),
@@ -917,8 +930,10 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	failures := new(conversionFailures)
 
+	sharedContext := b.arguments.sharesBrowserContext(options)
+
 	var tabOpts []chromedp.ContextOption
-	if !b.arguments.sharedBrowserContext {
+	if !sharedContext {
 		browserContextID, targetID, err := b.newIsolatedTarget(openCtx, logger)
 		if err != nil {
 			err = fmt.Errorf("create isolated browser context: %w", requestError(ctx, err))
@@ -941,7 +956,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	taskCtx, taskCancel := endWithRequest(tabCtx, ctx, deadline)
 	defer taskCancel()
 
-	sessions := &tabSessions{page: tabCtx, sharedContext: b.arguments.sharedBrowserContext}
+	sessions := &tabSessions{page: tabCtx, sharedContext: sharedContext}
 	b.listen(ctx, tabCtx, taskCtx, taskCancel, logger, options, aggregate, failures, sessions)
 
 	// A tab that opens is blank: it may end with the request.
@@ -1154,7 +1169,9 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		sessions: sessions,
 		setup: []chromedp.Action{
 			disableJavaScriptActionFunc(logger, b.arguments.disableJavaScript),
-			userAgentOverride(logger, options.UserAgent),
+			userAgentOverride(logger, options.UserAgent, options.Locale),
+			emulateTimezoneActionFunc(logger, options.Timezone),
+			emulateLocaleActionFunc(logger, options.Locale),
 			emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
 		},
 		resume: b.pipe.resume,

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,6 +333,67 @@ func TestFormDataChromiumOptions_Entries(t *testing.T) {
 
 			if err == nil || !strings.HasSuffix(clientMessage(err), tc.wantErr) {
 				t.Fatalf("validate = %v, want %q at the end", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestFormDataChromiumPdfOptions_Emulation checks the fields that set what the
+// page sees of the client.
+func TestFormDataChromiumPdfOptions_Emulation(t *testing.T) {
+	const (
+		wantTimezone = "want an IANA time zone name, such as Europe/Paris or UTC)"
+		wantLocale   = "want a BCP 47 language tag, such as en-AU or de-DE)"
+		wantFactor   = "want a number from 0 to 10)"
+	)
+
+	for _, tc := range []struct {
+		field, value, wantErr string
+	}{
+		{field: "timezone", value: ""},
+		{field: "timezone", value: "UTC"},
+		{field: "timezone", value: "Asia/Tokyo"},
+		{field: "timezone", value: "US/Eastern"},
+		{field: "timezone", value: "America/Argentina/Buenos_Aires"},
+		{field: "timezone", value: "Local", wantErr: wantTimezone},
+		{field: "timezone", value: "Mars/Olympus", wantErr: wantTimezone},
+		{field: "timezone", value: "../../etc/passwd", wantErr: wantTimezone},
+		{field: "timezone", value: "+02:00", wantErr: wantTimezone},
+		{field: "locale", value: ""},
+		{field: "locale", value: "fr"},
+		{field: "locale", value: "de-DE"},
+		{field: "locale", value: "zh-Hans-CN"},
+		{field: "locale", value: "de_DE", wantErr: wantLocale},
+		{field: "locale", value: "de-DE,en;q=0.5", wantErr: wantLocale},
+		{field: "deviceScaleFactor", value: "0"},
+		{field: "deviceScaleFactor", value: "2.5"},
+		{field: "deviceScaleFactor", value: "10"},
+		{field: "deviceScaleFactor", value: "-1", wantErr: wantFactor},
+		{field: "deviceScaleFactor", value: "10.1", wantErr: wantFactor},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			ctx := &api.ContextMock{Context: new(api.Context)}
+			ctx.SetValues(map[string][]string{tc.field: {tc.value}})
+
+			form, options := FormDataChromiumPdfOptions(ctx.Context)
+			err := form.Validate()
+			if tc.wantErr != "" {
+				if err == nil || !strings.HasSuffix(clientMessage(err), tc.wantErr) {
+					t.Fatalf("validate = %v, want %q at the end", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("validate: %v", err)
+			}
+
+			got := map[string]string{
+				"timezone":          options.Timezone,
+				"locale":            options.Locale,
+				"deviceScaleFactor": strconv.FormatFloat(options.DeviceScaleFactor, 'g', -1, 64),
+			}[tc.field]
+			if got != tc.value {
+				t.Errorf("%s = %q, want %q", tc.field, got, tc.value)
 			}
 		})
 	}

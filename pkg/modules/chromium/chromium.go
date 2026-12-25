@@ -232,6 +232,15 @@ type Options struct {
 	// [{"name": "prefers-color-scheme", "value": "dark"}].
 	EmulatedMediaFeatures []EmulatedMediaFeature
 
+	// Timezone is the IANA time zone of the page, such as "Europe/Paris".
+	// Empty keeps the one of the server.
+	Timezone string
+
+	// Locale is the BCP 47 language tag of the page, such as "de-DE": the
+	// language it asks servers for, and the one its scripts write numbers and
+	// dates in. Empty keeps Chromium's own, en-US.
+	Locale string
+
 	// OmitBackground hides the default white background and allows generating
 	// PDFs with transparency.
 	OmitBackground bool
@@ -309,6 +318,8 @@ func DefaultOptions() Options {
 		ExtraHttpHeaders:                   nil,
 		EmulatedMediaType:                  "",
 		EmulatedMediaFeatures:              nil,
+		Timezone:                           "",
+		Locale:                             "",
 		OmitBackground:                     false,
 	}
 }
@@ -380,6 +391,11 @@ type PdfOptions struct {
 	// GenerateTaggedPdf defines whether to generate tagged (accessible)
 	// PDF.
 	GenerateTaggedPdf bool
+
+	// DeviceScaleFactor is the ratio of physical pixels to CSS pixels the page
+	// sees: a canvas or an image that follows it has more detail. 0 keeps
+	// Chromium's own, 1.
+	DeviceScaleFactor float64
 }
 
 // DefaultPdfOptions returns the default values for PdfOptions.
@@ -402,6 +418,7 @@ func DefaultPdfOptions() PdfOptions {
 		PreferCssPageSize:       false,
 		GenerateDocumentOutline: false,
 		GenerateTaggedPdf:       false,
+		DeviceScaleFactor:       0,
 	}
 }
 
@@ -1053,9 +1070,12 @@ func conversionInputAttrs(ctx context.Context, url string) []attribute.KeyValue 
 func chromiumErrorType(err error) string {
 	var cookieRefused *cookieRefusedError
 	var headerRefused *headerRefusedError
+	var fieldRefused *fieldRefusedError
 
 	switch {
-	case errors.As(err, &cookieRefused), errors.As(err, &headerRefused):
+	case errors.As(err, &cookieRefused),
+		errors.As(err, &headerRefused),
+		errors.As(err, &fieldRefused):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrWaitTimeout):
 		return gotenberg.ErrorTypeTimeout

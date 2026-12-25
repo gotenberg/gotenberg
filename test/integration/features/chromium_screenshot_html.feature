@@ -201,6 +201,26 @@ Feature: /forms/chromium/screenshot/html
     Then the response status code should be 200
     Then the "foo.png" image pixel at 50,50 should be "#00ff00"
 
+  Scenario: POST /forms/chromium/screenshot/html (Timezone and Locale)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | timezone                  | Asia/Tokyo                         | field  |
+      | locale                    | de-DE                              | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | timezone                  | Mars/Olympus                       | field  |
+      | locale                    | de_DE                              | field  |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'timezone' is invalid (got 'Mars/Olympus', want an IANA time zone name, such as Europe/Paris or UTC)
+      form field 'locale' is invalid (got 'de_DE', want a BCP 47 language tag, such as en-AU or de-DE)
+      """
+
   Scenario: POST /forms/chromium/screenshot/html (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):

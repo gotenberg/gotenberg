@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto"
@@ -350,6 +351,19 @@ func setDeviceMetricsOverride(logger *slog.Logger, width, height int, deviceScal
 	}
 }
 
+// setDeviceScaleFactorActionFunc sets the device scale factor of a page that
+// keeps the size of the window.
+func setDeviceScaleFactorActionFunc(logger *slog.Logger, deviceScaleFactor float64) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		if deviceScaleFactor == 0 {
+			logger.DebugContext(ctx, "no device scale factor")
+			return nil
+		}
+
+		return setDeviceMetricsOverride(logger, 0, 0, deviceScaleFactor).Do(ctx)
+	}
+}
+
 func clearCacheActionFunc(logger *slog.Logger, clear bool) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		// See https://github.com/gotenberg/gotenberg/issues/753.
@@ -514,20 +528,72 @@ func setCookiesActionFunc(logger *slog.Logger, cookies []Cookie) chromedp.Action
 	}
 }
 
-func userAgentOverride(logger *slog.Logger, userAgent string) chromedp.ActionFunc {
+// userAgentOverride sets the User-Agent header to userAgent, and the languages
+// the page asks for to the one of locale. Chromium takes both in one command,
+// and keeps its own value for the one that is empty.
+func userAgentOverride(logger *slog.Logger, userAgent, locale string) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
-		if len(userAgent) == 0 {
+		if userAgent == "" && locale == "" {
 			logger.DebugContext(ctx, "no user agent override")
 			return nil
 		}
 
-		logger.DebugContext(ctx, fmt.Sprintf("user agent override: %s", userAgent))
-		err := emulation.SetUserAgentOverride(userAgent).Do(ctx)
+		logger.DebugContext(ctx, fmt.Sprintf("user agent override: '%s', languages of '%s'", userAgent, locale))
+		err := emulation.SetUserAgentOverride(userAgent).WithAcceptLanguage(acceptLanguage(locale)).Do(ctx)
 		if err == nil {
 			return nil
 		}
 
 		return fmt.Errorf("set user agent override: %w", err)
+	}
+}
+
+// acceptLanguage returns the languages a browser set in locale asks for: de-DE,
+// then de.
+func acceptLanguage(locale string) string {
+	language, _, found := strings.Cut(locale, "-")
+	if !found {
+		return locale
+	}
+
+	return locale + "," + language
+}
+
+// emulateTimezoneActionFunc sets the time zone of the page.
+func emulateTimezoneActionFunc(logger *slog.Logger, timezone string) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		if timezone == "" {
+			logger.DebugContext(ctx, "no emulated timezone")
+			return nil
+		}
+
+		logger.DebugContext(ctx, fmt.Sprintf("emulate timezone '%s'", timezone))
+
+		err := emulation.SetTimezoneOverride(timezone).Do(ctx)
+		if err != nil {
+			return fmt.Errorf("emulate timezone: %w", refusedOverride("timezone", timezone, err))
+		}
+
+		return nil
+	}
+}
+
+// emulateLocaleActionFunc sets the locale scripts write numbers and dates in.
+func emulateLocaleActionFunc(logger *slog.Logger, locale string) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		if locale == "" {
+			logger.DebugContext(ctx, "no emulated locale")
+			return nil
+		}
+
+		logger.DebugContext(ctx, fmt.Sprintf("emulate locale '%s'", locale))
+
+		err := emulation.SetLocaleOverride().WithLocale(locale).Do(ctx)
+		if err != nil {
+			return fmt.Errorf("emulate locale: %w", refusedOverride("locale", locale, err))
+		}
+
+		return nil
 	}
 }
 
@@ -1000,6 +1066,37 @@ func (e *cookieRefusedError) Unwrap() error {
 // message returns the client message of the refusal.
 func (e *cookieRefusedError) message() string {
 	return fmt.Sprintf("Invalid form data: form field 'cookies' is invalid: Chromium refused cookie %d ('%s'); check the characters of its name and value, that its path starts with '/', and the rules of a __Secure- or __Host- name", e.index, e.name)
+}
+
+// refusedOverride returns the error of a command that sets a form field
+// to value: one that names both when Chromium refuses the value.
+func refusedOverride(field, value string, err error) error {
+	var cdpErr *cdproto.Error
+	if errors.As(err, &cdpErr) && strings.HasPrefix(cdpErr.Message, "Invalid ") {
+		return &fieldRefusedError{field: field, value: value, err: err}
+	}
+
+	return err
+}
+
+// fieldRefusedError is a form field whose value Chromium refuses.
+type fieldRefusedError struct {
+	field string
+	value string
+	err   error
+}
+
+func (e *fieldRefusedError) Error() string {
+	return fmt.Sprintf("set %s '%s': %s", e.field, e.value, e.err)
+}
+
+func (e *fieldRefusedError) Unwrap() error {
+	return e.err
+}
+
+// message returns the client message of the refusal.
+func (e *fieldRefusedError) message() string {
+	return fmt.Sprintf("Invalid form data: form field '%s' is invalid (got '%s', which Chromium does not know)", e.field, e.value)
 }
 
 // headerRefusedError is an extra HTTP header Chromium refuses to send, either

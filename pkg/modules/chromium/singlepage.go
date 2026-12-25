@@ -299,7 +299,7 @@ func fitContent(ctx context.Context, logger *slog.Logger, box pageBox, options P
 		height = int64(max(math.Floor(box.contentHeight()*pixels), 1))
 	}
 
-	l := layout{logger: logger, settles: !disableJavaScript}
+	l := layout{logger: logger, deviceScaleFactor: options.DeviceScaleFactor, settles: !disableJavaScript}
 
 	size, err := l.in(ctx, int64(width), height)
 	if err != nil {
@@ -353,7 +353,8 @@ func measureContent(ctx context.Context) (contentSize, error) {
 
 // layout lays the document out in viewports of other sizes.
 type layout struct {
-	logger *slog.Logger
+	logger            *slog.Logger
+	deviceScaleFactor float64
 	// settles tells that scripts run: those that draw for the size of the
 	// viewport, such as charts, get the time to draw again.
 	settles bool
@@ -378,7 +379,7 @@ func (l layout) in(ctx context.Context, width, height int64) (contentSize, error
 }
 
 func (l layout) resize(ctx context.Context, width, height int64) error {
-	err := emulation.SetDeviceMetricsOverride(width, height, 0, false).Do(ctx)
+	err := emulation.SetDeviceMetricsOverride(width, height, l.deviceScaleFactor, false).Do(ctx)
 	if err != nil {
 		return fmt.Errorf("set device metrics override: %w", err)
 	}

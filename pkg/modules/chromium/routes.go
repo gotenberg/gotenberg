@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"text/template/parse"
 	"time"
+	_ "time/tzdata" // The time zones ICU knows, and the system may not, such as US/Eastern.
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/gomarkdown/markdown"
@@ -368,9 +370,72 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 			options.EmulatedMediaFeatures = emulatedMediaFeatures
 			return err
 		}).
+		Custom("timezone", func(value string) error {
+			return parseTimezone(value, &options.Timezone)
+		}).
+		Custom("locale", func(value string) error {
+			return parseLocale(value, &options.Locale)
+		}).
 		Bool("omitBackground", &options.OmitBackground)
 
 	return form, options
+}
+
+// parseTimezone sets target to value, an IANA time zone name.
+func parseTimezone(value string, target *string) error {
+	if value == "" {
+		return nil
+	}
+
+	// Local is the name Go gives to the time zone of the server.
+	_, err := time.LoadLocation(value)
+	if err != nil || value == "Local" {
+		return errors.New("want an IANA time zone name, such as Europe/Paris or UTC")
+	}
+
+	*target = value
+
+	return nil
+}
+
+// localePattern matches the BCP 47 language tags of a locale: a language, an
+// optional script and an optional region, such as fr, en-AU, es-419 or
+// zh-Hans-CN. The LibreOffice route takes the same.
+var localePattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z]{4})?(-(?:[A-Za-z]{2}|[0-9]{3}))?$`)
+
+// parseLocale sets target to value, a BCP 47 language tag.
+func parseLocale(value string, target *string) error {
+	if value == "" {
+		return nil
+	}
+
+	if !localePattern.MatchString(value) {
+		return errors.New("want a BCP 47 language tag, such as en-AU or de-DE")
+	}
+
+	*target = value
+
+	return nil
+}
+
+// maxPdfDeviceScaleFactor is the largest device scale factor of the PDF routes.
+// Chromium draws the page in memory at that scale before it prints.
+const maxPdfDeviceScaleFactor = 10
+
+// checkDeviceScaleFactor returns the check of a device scale factor up to
+// limit.
+func checkDeviceScaleFactor(limit float64) func(float64) error {
+	return func(value float64) error {
+		if value < 0 || value > limit {
+			if math.IsInf(limit, 1) {
+				return errors.New("want 0 or more")
+			}
+
+			return fmt.Errorf("want a number from 0 to %g", limit)
+		}
+
+		return nil
+	}
 }
 
 // FormDataChromiumPdfOptions creates [PdfOptions] from the form data. Fallback to
@@ -421,7 +486,8 @@ func FormDataChromiumPdfOptions(ctx *api.Context) (*api.FormData, PdfOptions) {
 		Content("footer.html", &pdfOptions.FooterTemplate).
 		Bool("preferCssPageSize", &pdfOptions.PreferCssPageSize).
 		Bool("nativeBookmarks", &pdfOptions.GenerateDocumentOutline).
-		Bool("nativeTaggedPdf", &pdfOptions.GenerateTaggedPdf)
+		Bool("nativeTaggedPdf", &pdfOptions.GenerateTaggedPdf).
+		Float64("deviceScaleFactor", &pdfOptions.DeviceScaleFactor, checkDeviceScaleFactor(maxPdfDeviceScaleFactor))
 
 	return form, pdfOptions
 }
@@ -485,13 +551,7 @@ func FormDataChromiumScreenshotOptions(ctx *api.Context) (*api.FormData, Screens
 		}).
 		Int("quality", &screenshotOptions.Quality, api.Min(1), api.Max(100)).
 		Bool("optimizeForSpeed", &screenshotOptions.OptimizeForSpeed).
-		Float64("deviceScaleFactor", &screenshotOptions.DeviceScaleFactor, func(value float64) error {
-			if value < 0 {
-				return errors.New("want 0 or more")
-			}
-
-			return nil
-		})
+		Float64("deviceScaleFactor", &screenshotOptions.DeviceScaleFactor, checkDeviceScaleFactor(math.Inf(1)))
 
 	return form, screenshotOptions
 }
@@ -1197,6 +1257,14 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(http.StatusBadRequest, cookieRefused.message()),
+		)
+	}
+
+	var fieldRefused *fieldRefusedError
+	if errors.As(err, &fieldRefused) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, fieldRefused.message()),
 		)
 	}
 
