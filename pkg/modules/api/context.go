@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"mime"
-	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -311,32 +311,23 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 		}
 	}()
 
-	form, err := parseMultipartForm(echoCtx, timeout, budget)
-	if err != nil {
-		return nil, cancel, err
-	}
-	defer func() {
-		err := form.RemoveAll()
-		if err != nil {
-			logger.ErrorContext(context.Background(), fmt.Sprintf("remove multipart temporary files: %s", err))
-		}
-
-		// The form holds up to 32 MB of the uploads in memory. They are on
-		// disk by now, and the request outlives the conversion.
-		echoCtx.Request().MultipartForm = nil
-	}()
-
 	dirPath, err := fs.MkdirAll()
 	if err != nil {
 		return nil, cancel, fmt.Errorf("create working directory: %w", err)
 	}
 
 	ctx.dirPath = dirPath
-	ctx.values = form.Value
+
+	form, err := ctx.parseMultipartForm(echoCtx, budget)
+	if err != nil {
+		return nil, cancel, err
+	}
+
+	ctx.values = form.values
 	ctx.files = make(map[string]string)
 	ctx.diskToOriginal = make(map[string]string)
 	ctx.fields = newFormFields()
-	ctx.fileFields = make(map[string]bool, len(form.File))
+	ctx.fileFields = make(map[string]bool, len(form.files))
 
 	// First, try to download files listed in the "downloadFrom" form field, if
 	// any.
@@ -348,13 +339,13 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 		}
 	}
 
-	// Then, copy the form files, if any, and unpack the archives.
-	for _, field := range fileFieldsInOrder(form.File) {
+	// Then, take the form files, if any, and unpack the archives.
+	for _, field := range fileFieldsInOrder(form.files) {
 		ctx.fileFields[field] = true
 
-		for _, fh := range form.File[field] {
+		for _, file := range form.files[field] {
 			if field == ArchivesFormField {
-				err = ctx.extractArchive(fh, archiveCfg, budget)
+				err = ctx.extractArchive(file, archiveCfg, budget)
 				if err != nil {
 					return ctx, cancel, err
 				}
@@ -362,10 +353,12 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 				continue
 			}
 
-			err = ctx.copyToDisk(fh, budget)
+			err = budget.add(file.size)
 			if err != nil {
-				return ctx, cancel, fmt.Errorf("copy to disk: %w", err)
+				return ctx, cancel, fmt.Errorf("add read bytes: %w", err)
 			}
+
+			ctx.addFile(file.filename, file.path)
 		}
 	}
 
@@ -385,7 +378,7 @@ func newContext(echoCtx *echo.Context, logger *slog.Logger, fs *gotenberg.FileSy
 // of the files of one field, but not the order of the fields, which follow
 // [gotenberg.AlphanumericSort] as filenames do. The archives come last, so
 // that a file sent as is keeps its name over an archive entry.
-func fileFieldsInOrder(files map[string][]*multipart.FileHeader) []string {
+func fileFieldsInOrder(files map[string][]uploadedFile) []string {
 	fields := make([]string, 0, len(files))
 	for field := range files {
 		if field != ArchivesFormField {
@@ -401,17 +394,17 @@ func fileFieldsInOrder(files map[string][]*multipart.FileHeader) []string {
 	return fields
 }
 
-// parseMultipartForm parses the request body, and counts the form values
-// against budget. timeout is the time limit of the request.
-func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bodyBudget) (*multipart.Form, error) {
+// parseMultipartForm parses the request body, writes its files into the working
+// directory, and counts the form values against budget.
+func (ctx *Context) parseMultipartForm(echoCtx *echo.Context, budget *bodyBudget) (*uploadForm, error) {
 	req := echoCtx.Request()
 	body := &uploadBody{ReadCloser: req.Body}
 	req.Body = body
 
-	// The multipart parser reads the whole request and spools file parts to
-	// disk before the budget sees a single byte, so the limit must also bound
-	// the raw body itself. Content-Length allows an early rejection, but it
-	// may be absent or lie, hence the reader.
+	// The whole request is read, and its files are on disk, before the budget
+	// sees a single byte, so the limit must also bound the raw body itself.
+	// Content-Length allows an early rejection, but it may be absent or lie,
+	// hence the reader.
 	if budget.limit.Value > 0 {
 		if req.ContentLength > budget.limit.Value {
 			return nil, fmt.Errorf("check content length: %w", budget.exceeded(req.ContentLength))
@@ -419,14 +412,14 @@ func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bo
 		req.Body = http.MaxBytesReader(echoCtx.Response(), req.Body, budget.limit.Value)
 	}
 
-	form, err := echoCtx.MultipartForm()
+	form, err := ctx.readUploadForm(req)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			return nil, fmt.Errorf("get multipart form: %w", budget.exceeded(0))
 		}
 
-		errBody := body.failure(req.Context(), timeout)
+		errBody := body.failure(req.Context(), ctx.timeout)
 		if errBody != nil {
 			return nil, fmt.Errorf("get multipart form: %w", errBody)
 		}
@@ -445,7 +438,9 @@ func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bo
 			)
 		}
 
-		if strings.Contains(err.Error(), io.EOF.Error()) {
+		// The error of a file holds its path, whose extension is the client's.
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) && strings.Contains(err.Error(), io.EOF.Error()) {
 			return nil, WrapError(
 				fmt.Errorf("get multipart form: %w", err),
 				NewSentinelHttpError(http.StatusBadRequest, "Malformed body: it does not match the 'Content-Type' header boundaries"),
@@ -456,7 +451,7 @@ func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bo
 	}
 
 	var formValuesSize int64
-	for key, valArray := range form.Value {
+	for key, valArray := range form.values {
 		formValuesSize += int64(len(key))
 		for _, val := range valArray {
 			formValuesSize += int64(len(val))
@@ -465,11 +460,6 @@ func parseMultipartForm(echoCtx *echo.Context, timeout time.Duration, budget *bo
 
 	err = budget.add(formValuesSize)
 	if err != nil {
-		removeErr := form.RemoveAll()
-		if removeErr != nil {
-			return nil, errors.Join(fmt.Errorf("add read bytes: %w", err), fmt.Errorf("remove multipart temporary files: %w", removeErr))
-		}
-
 		return nil, fmt.Errorf("add read bytes: %w", err)
 	}
 
@@ -769,43 +759,30 @@ func giveUpDownload(resp *http.Response, err error, attempts int) (*http.Respons
 	}
 }
 
-// copyToDisk copies an uploaded file into the working directory.
-func (ctx *Context) copyToDisk(fh *multipart.FileHeader, budget *bodyBudget) error {
-	in, err := fh.Open()
-	if err != nil {
-		return fmt.Errorf("open multipart file: %w", err)
-	}
-	defer func() {
-		err := in.Close()
-		if err != nil {
-			ctx.logger.ErrorContext(context.Background(), fmt.Sprintf("close file header: %s", err))
-		}
-	}()
-
-	filename := SanitizeFilename(fh.Filename)
-
-	path, err := ctx.writeToDisk(filename, in, budget)
-	if err != nil {
-		return fmt.Errorf("copy multipart file to local file: %w", err)
-	}
-
-	ctx.addFile(filename, path)
-
-	return nil
-}
-
 // writeToDisk writes the content of r into a new file of the working
 // directory, counting it against budget, and returns its path. filename must
 // be sanitized already.
 func (ctx *Context) writeToDisk(filename string, r io.Reader, budget *bodyBudget) (string, error) {
+	path, _, err := ctx.createFile(filename, &trackingReader{R: r, AddReadBytes: budget.add})
+
+	return path, err
+}
+
+// fileWriters holds the buffers that gather the content of a file. A part of a
+// multipart body arrives by 4 KB at most.
+var fileWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 64<<10) }}
+
+// createFile writes the content of r into a new file of the working directory,
+// and returns its path and its size. filename must be sanitized already.
+func (ctx *Context) createFile(filename string, r io.Reader) (string, int64, error) {
 	// Use a UUID-based name on disk to avoid filesystem NAME_MAX limits with
 	// long filenames.
 	// See: https://github.com/gotenberg/gotenberg/issues/1500.
 	path := fmt.Sprintf("%s/%s", ctx.dirPath, uuid.New().String()+safeExt(filename))
 
-	out, err := os.Create(path)
+	out, err := os.Create(path) //nolint:gosec // The extension comes from a name without separators.
 	if err != nil {
-		return "", fmt.Errorf("create local file: %w", err)
+		return "", 0, fmt.Errorf("create local file: %w", err)
 	}
 	defer func() {
 		err := out.Close()
@@ -814,12 +791,24 @@ func (ctx *Context) writeToDisk(filename string, r io.Reader, budget *bodyBudget
 		}
 	}()
 
-	_, err = io.Copy(out, &trackingReader{R: r, AddReadBytes: budget.add})
+	w := fileWriters.Get().(*bufio.Writer)
+	defer func() {
+		w.Reset(nil)
+		fileWriters.Put(w)
+	}()
+
+	// Hide the ReadFrom of the file, which the buffer would hand r to.
+	w.Reset(struct{ io.Writer }{out})
+
+	size, err := io.Copy(w, r)
+	if err == nil {
+		err = w.Flush()
+	}
 	if err != nil {
-		return "", fmt.Errorf("copy to local file: %w", err)
+		return "", 0, fmt.Errorf("copy to local file: %w", err)
 	}
 
-	return path, nil
+	return path, size, nil
 }
 
 // linkOriginalFilenames creates symlinks from the original filenames to the

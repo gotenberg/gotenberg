@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"mime/multipart"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -21,30 +21,31 @@ const ArchivesFormField = "archives"
 // errArchiveTooLarge reports an archive unpacking past its allowance.
 var errArchiveTooLarge = errors.New("archive unpacks past its allowance")
 
-// extractArchive unpacks the zip archive fh into the working directory. Its
-// entries count against budget, and together may unpack to cfg.maxRatio times
-// the archive's size. A directory, a symbolic link, and the metadata macOS
-// adds are skipped. A nested archive is a file: it is not unpacked.
-func (ctx *Context) extractArchive(fh *multipart.FileHeader, cfg archiveConfig, budget *bodyBudget) error {
+// extractArchive unpacks the zip archive file into the working directory, then
+// removes it. Its entries count against budget, and together may unpack to
+// cfg.maxRatio times the archive's size. A directory, a symbolic link, and the
+// metadata macOS adds are skipped. A nested archive is a file: it is not
+// unpacked.
+func (ctx *Context) extractArchive(file uploadedFile, cfg archiveConfig, budget *bodyBudget) error {
 	invalid := func(err error, reason string) error {
 		return WrapError(err, NewSentinelHttpError(
 			http.StatusBadRequest,
-			fmt.Sprintf("Invalid form data: form field '%s' is invalid: '%s' %s", ArchivesFormField, SanitizeFilename(fh.Filename), reason),
+			fmt.Sprintf("Invalid form data: form field '%s' is invalid: '%s' %s", ArchivesFormField, file.filename, reason),
 		))
 	}
 
-	in, err := fh.Open()
+	in, err := os.Open(file.path)
 	if err != nil {
-		return fmt.Errorf("open multipart file: %w", err)
+		return fmt.Errorf("open archive: %w", err)
 	}
 	defer func() {
-		err := in.Close()
+		err := errors.Join(in.Close(), os.Remove(file.path))
 		if err != nil {
-			ctx.logger.ErrorContext(context.Background(), fmt.Sprintf("close file header: %s", err))
+			ctx.logger.ErrorContext(context.Background(), fmt.Sprintf("remove archive: %s", err))
 		}
 	}()
 
-	r, err := zip.NewReader(in, fh.Size)
+	r, err := zip.NewReader(in, file.size)
 	if err != nil {
 		return invalid(err, "is not a zip archive")
 	}
@@ -53,7 +54,7 @@ func (ctx *Context) extractArchive(fh *multipart.FileHeader, cfg archiveConfig, 
 		return invalid(fmt.Errorf("%d entries", len(r.File)), fmt.Sprintf("holds %d entries, over the limit of %d; send fewer, or raise the limit with %s", len(r.File), cfg.maxEntries, gotenberg.FlagAndEnvVar("api-archive-max-entries")))
 	}
 
-	allowance := &unpackAllowance{remaining: cfg.maxRatio * max(fh.Size, 1)}
+	allowance := &unpackAllowance{remaining: cfg.maxRatio * max(file.size, 1)}
 
 	for _, f := range r.File {
 		// The request's deadline stops the unpacking between entries.
