@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -2401,5 +2402,37 @@ func TestValidateKeepsValuesOutOfTheLoggedError(t *testing.T) {
 	want := "Invalid form data: form field 'cookies' is invalid (got '[{\"name\":\"s\",\"value\":\"" + secret + "\"}]', cookie 0 must have its name, value and domain set)\nform field 'waitDelay' is invalid (got 'soon', "
 	if !strings.HasPrefix(message, want) {
 		t.Errorf("expected the message to start with %q, got %q", want, message)
+	}
+}
+
+// The message grows with the fields it names, and so must the work to build
+// it: each error counts once, whatever the errors before it.
+func TestFormData_Validate_ManyInvalidFields(t *testing.T) {
+	const fields, nameLength = 1000, 1 << 10
+
+	values := make(map[string][]string, fields)
+	for i := range fields {
+		values[fmt.Sprintf("%0*d", nameLength, i)] = []string{"foo"}
+	}
+	form := &FormData{values: values}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	err := form.RejectUnknown(nil).Validate()
+	_, message := ParseError(err)
+
+	runtime.ReadMemStats(&after)
+
+	if got := strings.Count(message, "is unknown to this route"); got != fields {
+		t.Fatalf("the message names %d fields, want %d", got, fields)
+	}
+	if got := strings.Count(message, "\n"); got != fields-1 {
+		t.Errorf("the message has %d line breaks, want %d", got, fields-1)
+	}
+
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if limit := uint64(20 * len(message)); allocated > limit {
+		t.Errorf("%d bytes allocated for a message of %d, want at most %d", allocated, len(message), limit)
 	}
 }

@@ -173,6 +173,20 @@ func (form *FormData) Validate() error {
 	)
 }
 
+// formErrors are the errors of a form, one per invalid field. It is flat where
+// [errors.Join], called once per error, nests one join per field: the message
+// of such a chain copies the messages before it at every level, a cost that
+// grows with the square of the fields the client sends.
+type formErrors []error
+
+func (e formErrors) Error() string {
+	return errors.Join(e...).Error()
+}
+
+func (e formErrors) Unwrap() []error {
+	return e
+}
+
 // invalidFieldError is a form field whose value does not bind: its key, the
 // value sent, and why it does not bind.
 //
@@ -807,7 +821,9 @@ func (form *FormData) receivedName(disk, fallback string) string {
 
 // append adds an error to the list of errors.
 func (form *FormData) append(err error) {
-	form.errors = errors.Join(form.errors, err)
+	list, _ := form.errors.(formErrors)
+	list = append(list, err)
+	form.errors = list
 }
 
 // value returns the first value of a form field, or "" if absent, and
