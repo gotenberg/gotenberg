@@ -908,11 +908,14 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	openCtx, openCancel := endWithRequest(b.ctx, ctx, deadline)
 	defer openCancel()
 
+	failures := new(conversionFailures)
+
 	var tabOpts []chromedp.ContextOption
 	if !b.arguments.sharedBrowserContext {
 		browserContextID, targetID, err := b.newIsolatedTarget(openCtx, logger)
 		if err != nil {
-			return fmt.Errorf("create isolated browser context: %w", requestError(ctx, err))
+			err = fmt.Errorf("create isolated browser context: %w", requestError(ctx, err))
+			return failures.err(err, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed)
 		}
 		// Deferred before closeTab, so it runs after the tab is closed.
 		defer b.disposeBrowserContext(logger, browserContextID)
@@ -931,7 +934,6 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	taskCtx, taskCancel := endWithRequest(tabCtx, ctx, deadline)
 	defer taskCancel()
 
-	failures := new(conversionFailures)
 	sessions := &tabSessions{page: tabCtx, sharedContext: b.arguments.sharedBrowserContext}
 	b.listen(ctx, tabCtx, taskCtx, taskCancel, logger, options, aggregate, failures, sessions)
 
