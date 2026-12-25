@@ -449,7 +449,7 @@ func TestPrintToPdfActionFunc(t *testing.T) {
 				outputPath = filepath.Join(outputPath, "missing", "out.pdf")
 			}
 
-			action := printToPdfActionFunc(context.Background(), slog.New(slog.DiscardHandler), outputPath, DefaultPdfOptions())
+			action := printToPdfActionFunc(context.Background(), slog.New(slog.DiscardHandler), outputPath, DefaultPdfOptions(), false)
 			err := action(cdp.WithExecutor(context.Background(), executor))
 
 			if (err != nil) != tc.wantFailed {

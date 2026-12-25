@@ -75,12 +75,171 @@ Feature: /forms/chromium/convert/html
       """
       Page 1
       """
-    Then the "foo.pdf" PDF should NOT have the following content at page 1:
-      # page-break-after: always; tells the browser's print engine to force a page break after each element,
-      # even when calculating a large enough paper height, Chromium's PDF rendering will still honor those page break
-      # directives.
+    # The page breaks of the document would start another page.
+    Then the "foo.pdf" PDF should have the following content at page 1:
       """
       Page 12
+      """
+
+  # The print has other styles, a narrower width and other margins than the
+  # screen: the page must be as tall as what is printed.
+  Scenario: POST /forms/chromium/convert/html (Single Page Keeps All the Content)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | paperWidth                | 4                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | marginLeft                | 3                                    | field  |
+      | marginRight               | 3                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | scale                     | 0.5                                  | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | scale                     | 2                                    | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-html/index.html | file   |
+      | singlePage                | true                                 | field  |
+      | landscape                 | true                                 | field  |
+      | Gotenberg-Output-Filename | foo                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Paragraph 59
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Printed line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
+      """
+
+  Scenario: POST /forms/chromium/convert/html (Single Page With a CSS Page Size)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-css-size-html/index.html | file   |
+      | singlePage                | true                                          | field  |
+      | preferCssPageSize         | true                                          | field  |
+      | Gotenberg-Output-Filename | foo                                           | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Last line
       """
 
   # A wide table on one landscape page: the page must expand its width to the

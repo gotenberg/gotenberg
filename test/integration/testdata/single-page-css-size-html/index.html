@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Single page of a CSS size</title>
+    <style>
+      @page {
+        size: A5;
+      }
+    </style>
+  </head>
+  <body>
+    <p>First line</p>
+    <script>
+      for (let i = 0; i < 80; i++) {
+        document.body.append(`Paragraph ${i}`, document.createElement("br"));
+      }
+    </script>
+    <p>Last line</p>
+  </body>
+</html>

@@ -50,7 +50,7 @@ func resolvePdfOptions(options PdfOptions) PdfOptions {
 // chunk costs a round trip, and crosses Gotenberg as one message.
 const pdfChunkSize = 256 << 10
 
-func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPath string, options PdfOptions) chromedp.ActionFunc {
+func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPath string, options PdfOptions, disableJavaScript bool) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		if options.GenerateDocumentOutline && !options.GenerateTaggedPdf {
 			logger.DebugContext(ctx, "document outline requested, enabling tagged PDF because Chromium derives the outline from the structure tree")
@@ -67,113 +67,14 @@ func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPat
 		)
 		defer span.End()
 
-		err := func() error {
-			paperWidth := options.PaperWidth
-			paperHeight := options.PaperHeight
-			pageRanges := options.PageRanges
+		var err error
+		if options.SinglePage {
+			logger.DebugContext(ctx, "single page PDF")
 
-			if options.SinglePage {
-				logger.DebugContext(ctx, "single page PDF")
-
-				_, _, _, _, _, cssContentSize, err := page.GetLayoutMetrics().Do(ctx)
-				if err != nil {
-					return fmt.Errorf("get layout metrics: %w", err)
-				}
-
-				// There are 96 CSS pixels per inch.
-				// See https://issues.chromium.org/issues/40267771#comment14.
-				if options.Landscape {
-					// Landscape swaps the paper dimensions, so the page is
-					// WithPaperHeight wide by WithPaperWidth tall. Size both to
-					// the content so the width expands to fit a wide document
-					// (e.g. a table) instead of the height-only expansion
-					// landing on the width axis and truncating it.
-					// See https://github.com/gotenberg/gotenberg/issues/1390.
-					paperWidth = (cssContentSize.Height / 96) + options.MarginTop + options.MarginBottom
-					paperHeight = (cssContentSize.Width / 96) + options.MarginLeft + options.MarginRight
-				} else {
-					// We add top and bottom margins so that the content area
-					// is large enough to fit the entire content.
-					paperHeight = (cssContentSize.Height / 96) + options.MarginTop + options.MarginBottom
-				}
-				pageRanges = "1" // little dirty hack to avoid leftovers.
-			}
-
-			printToPdf := page.PrintToPDF().
-				WithTransferMode(page.PrintToPDFTransferModeReturnAsStream).
-				WithLandscape(options.Landscape).
-				WithPrintBackground(options.PrintBackground).
-				WithScale(options.Scale).
-				WithPaperWidth(paperWidth).
-				WithPaperHeight(paperHeight).
-				WithMarginTop(options.MarginTop).
-				WithMarginBottom(options.MarginBottom).
-				WithMarginLeft(options.MarginLeft).
-				WithMarginRight(options.MarginRight).
-				WithPageRanges(pageRanges).
-				WithPreferCSSPageSize(options.PreferCssPageSize).
-				WithGenerateDocumentOutline(options.GenerateDocumentOutline).
-				// See https://github.com/gotenberg/gotenberg/issues/1210.
-				WithGenerateTaggedPDF(options.GenerateTaggedPdf)
-
-			hasCustomHeaderFooter := options.HeaderTemplate != DefaultPdfOptions().HeaderTemplate ||
-				options.FooterTemplate != DefaultPdfOptions().FooterTemplate
-
-			if !hasCustomHeaderFooter {
-				logger.DebugContext(ctx, "no custom header nor footer")
-
-				printToPdf = printToPdf.WithDisplayHeaderFooter(false)
-			} else {
-				logger.DebugContext(ctx, "with custom header and/or footer")
-
-				printToPdf = printToPdf.
-					WithDisplayHeaderFooter(true).
-					WithHeaderTemplate(options.HeaderTemplate).
-					WithFooterTemplate(options.FooterTemplate)
-			}
-
-			logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", printToPdf))
-
-			_, stream, err := printToPdf.Do(ctx)
-			if err != nil {
-				return fmt.Errorf("print to PDF: %w", err)
-			}
-
-			reader := &streamReader{
-				ctx:    ctx,
-				handle: stream,
-				r:      nil,
-				pos:    0,
-				eof:    false,
-			}
-
-			defer func() {
-				err = reader.Close()
-				if err != nil {
-					logger.ErrorContext(ctx, fmt.Sprintf("close reader: %s", err))
-				}
-			}()
-
-			file, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY, 0o600)
-			if err != nil {
-				return fmt.Errorf("open output path: %w", err)
-			}
-
-			defer func() {
-				err = file.Close()
-				if err != nil {
-					logger.ErrorContext(ctx, fmt.Sprintf("close output path: %s", err))
-				}
-			}()
-
-			// The file has a ReadFrom of its own, which would ignore the buffer.
-			_, err = io.CopyBuffer(struct{ io.Writer }{file}, reader, make([]byte, pdfChunkSize))
-			if err != nil {
-				return fmt.Errorf("write result to output path: %w", err)
-			}
-
-			return nil
-		}()
+			err = printSinglePage(ctx, logger, outputPath, options, disableJavaScript)
+		} else {
+			err = printTo(ctx, logger, outputPath, printParams(options))
+		}
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -181,6 +82,83 @@ func printToPdfActionFunc(reqCtx context.Context, logger *slog.Logger, outputPat
 
 		return err
 	}
+}
+
+// printParams returns the command that prints a page to PDF with options.
+func printParams(options PdfOptions) *page.PrintToPDFParams {
+	params := page.PrintToPDF().
+		WithTransferMode(page.PrintToPDFTransferModeReturnAsStream).
+		WithLandscape(options.Landscape).
+		WithPrintBackground(options.PrintBackground).
+		WithScale(options.Scale).
+		WithPaperWidth(options.PaperWidth).
+		WithPaperHeight(options.PaperHeight).
+		WithMarginTop(options.MarginTop).
+		WithMarginBottom(options.MarginBottom).
+		WithMarginLeft(options.MarginLeft).
+		WithMarginRight(options.MarginRight).
+		WithPageRanges(options.PageRanges).
+		WithPreferCSSPageSize(options.PreferCssPageSize).
+		WithGenerateDocumentOutline(options.GenerateDocumentOutline).
+		// See https://github.com/gotenberg/gotenberg/issues/1210.
+		WithGenerateTaggedPDF(options.GenerateTaggedPdf).
+		WithDisplayHeaderFooter(false)
+
+	hasCustomHeaderFooter := options.HeaderTemplate != DefaultPdfOptions().HeaderTemplate ||
+		options.FooterTemplate != DefaultPdfOptions().FooterTemplate
+	if hasCustomHeaderFooter {
+		params = params.
+			WithDisplayHeaderFooter(true).
+			WithHeaderTemplate(options.HeaderTemplate).
+			WithFooterTemplate(options.FooterTemplate)
+	}
+
+	return params
+}
+
+// printTo prints the page with params, and writes the PDF to outputPath.
+func printTo(ctx context.Context, logger *slog.Logger, outputPath string, params *page.PrintToPDFParams) error {
+	logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", params))
+
+	_, stream, err := params.Do(ctx)
+	if err != nil {
+		return fmt.Errorf("print to PDF: %w", err)
+	}
+
+	reader := &streamReader{
+		ctx:    ctx,
+		handle: stream,
+		r:      nil,
+		pos:    0,
+		eof:    false,
+	}
+
+	defer func() {
+		err := reader.Close()
+		if err != nil {
+			logger.ErrorContext(ctx, fmt.Sprintf("close reader: %s", err))
+		}
+	}()
+
+	file, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("open output path: %w", err)
+	}
+
+	defer func() {
+		err := file.Close()
+		if err != nil {
+			logger.ErrorContext(ctx, fmt.Sprintf("close output path: %s", err))
+		}
+	}()
+
+	// The file has a ReadFrom of its own, which would ignore the buffer.
+	_, err = io.CopyBuffer(struct{ io.Writer }{file}, reader, make([]byte, pdfChunkSize))
+	if err != nil {
+		return fmt.Errorf("write result to output path: %w", err)
+	}
+
+	return nil
 }
 
 // printToPdfAttrs derives bounded, low-cardinality attributes from the print

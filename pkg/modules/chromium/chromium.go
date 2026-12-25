@@ -327,7 +327,8 @@ type PdfOptions struct {
 	Scale float64
 
 	// SinglePage defines whether to print the entire content in one single
-	// page.
+	// page, as wide as the paper and as tall as the content. It leaves
+	// PageRanges and the page breaks of the content out.
 	SinglePage bool
 
 	// PaperWidth is the paper width, in inches.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Single page</title>
+    <style>
+      @page {
+        margin: 1in;
+      }
+      .cover {
+        height: 100vh;
+      }
+      .print {
+        display: none;
+      }
+      @media print {
+        p {
+          font-size: 24px;
+        }
+        .print {
+          display: block;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="cover">First line</div>
+    <script>
+      // The print needs more room than the screen: larger text, narrower lines.
+      for (let i = 0; i < 60; i++) {
+        const p = document.createElement("p");
+        p.textContent = `Paragraph ${i} takes several lines on a narrow page, one on a screen.`;
+        document.body.append(p);
+      }
+    </script>
+    <p class="print">Printed line</p>
+    <script>
+      document.body.append(document.querySelector(".print"), "Last line");
+    </script>
+  </body>
+</html>
