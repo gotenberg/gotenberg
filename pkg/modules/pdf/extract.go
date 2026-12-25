@@ -46,7 +46,7 @@ func (p *Processor) extractAttachments(ctx *api.Context, s *extractAttachmentsSt
 	// Named here rather than per document: the names must be unique across
 	// documents, and numbered in document order whichever finishes first.
 	var paths []string
-	taken := make(map[string]bool)
+	taken := make(map[string]int)
 
 	for _, files := range extracted {
 		for _, f := range files {
@@ -139,18 +139,32 @@ func attachmentFilename(base, name string) string {
 
 // uniqueName returns name, or a numbered variant of it, invoice_factur-x_2.xml
 // for instance, when taken already holds it, and records the result in taken.
-func uniqueName(name string, taken map[string]bool) string {
-	candidate := name
+// taken maps each name to the number its next variant tries first: a PDF may
+// hold thousands of attachments of one name, and trying every number again for
+// each would cost the square of their count.
+func uniqueName(name string, taken map[string]int) string {
+	next, exists := taken[name]
+	if !exists {
+		taken[name] = 2
+
+		return name
+	}
+
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 
-	for i := 2; taken[candidate]; i++ {
-		candidate = fmt.Sprintf("%s_%d%s", stem, i, ext)
+	for {
+		candidate := fmt.Sprintf("%s_%d%s", stem, next, ext)
+		next++
+
+		_, exists = taken[candidate]
+		if !exists {
+			taken[name] = next
+			taken[candidate] = 2
+
+			return candidate
+		}
 	}
-
-	taken[candidate] = true
-
-	return candidate
 }
 
 // writeAttachment streams the decoded content of f into a new file at path.

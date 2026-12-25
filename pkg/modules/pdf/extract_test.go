@@ -157,18 +157,40 @@ func TestAttachmentFilename(t *testing.T) {
 }
 
 func TestUniqueName(t *testing.T) {
-	taken := make(map[string]bool)
+	taken := make(map[string]int)
 
 	var got []string
-	for _, name := range []string{"a_2.xml", "a.xml", "a.xml", "a.xml", "b"} {
+	for _, name := range []string{"a_2.xml", "a.xml", "a.xml", "a.xml", "b", "a_3.xml", "a.xml"} {
 		got = append(got, uniqueName(name, taken))
 	}
 
-	want := []string{"a_2.xml", "a.xml", "a_3.xml", "a_4.xml", "b"}
+	want := []string{"a_2.xml", "a.xml", "a_3.xml", "a_4.xml", "b", "a_3_2.xml", "a_5.xml"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("uniqueName = %q, want %q", got, want)
 		}
+	}
+}
+
+// The cost of a name must not grow with the files that share it.
+func TestUniqueName_ManyOfOneName(t *testing.T) {
+	const files = 5000
+
+	taken := make(map[string]int)
+	last := ""
+
+	allocs := testing.AllocsPerRun(1, func() {
+		clear(taken)
+		for range files {
+			last = uniqueName("a.xml", taken)
+		}
+	})
+
+	if want := fmt.Sprintf("a_%d.xml", files); last != want {
+		t.Errorf("the last name is %q, want %q", last, want)
+	}
+	if allocs > 10*files {
+		t.Errorf("%.0f allocations for %d files", allocs, files)
 	}
 }
 

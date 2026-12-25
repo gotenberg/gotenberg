@@ -40,7 +40,7 @@ func (p *Processor) extractText(ctx *api.Context, s *extractTextStage, docs []do
 	// Named here rather than per document: invoice.pdf and invoice.PDF would
 	// both give invoice.txt, and the numbering follows the document order.
 	paths := make([]string, len(extracted))
-	taken := make(map[string]bool)
+	taken := make(map[string]int)
 
 	for i, f := range extracted {
 		ctx.RegisterDiskPath(f.path, uniqueName(f.name, taken))
