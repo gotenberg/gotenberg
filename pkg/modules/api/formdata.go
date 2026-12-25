@@ -209,9 +209,19 @@ func (e *invalidFieldError) Unwrap() error {
 	return e.err
 }
 
+// maxQuotedValue is how many bytes of an invalid value the answer quotes. A
+// value may hold megabytes, such as a JSON array.
+const maxQuotedValue = 512
+
 // clientMessage returns the error with the value, for the caller who sent it.
 func (e *invalidFieldError) clientMessage() string {
-	return fmt.Sprintf("form field '%s' is invalid (got '%s', %s)", e.key, e.value, e.err)
+	value := e.value
+	if len(value) > maxQuotedValue {
+		// Cut on a rune boundary so that the answer stays valid UTF-8.
+		value = strings.ToValidUTF8(value[:maxQuotedValue], "") + "..."
+	}
+
+	return fmt.Sprintf("form field '%s' is invalid (got '%s', %s)", e.key, value, e.err)
 }
 
 // clientMessage returns the message of err for the caller: as its error, but

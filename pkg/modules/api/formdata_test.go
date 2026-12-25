@@ -2436,3 +2436,18 @@ func TestFormData_Validate_ManyInvalidFields(t *testing.T) {
 		t.Errorf("%d bytes allocated for a message of %d, want at most %d", allocated, len(message), limit)
 	}
 }
+
+func TestFormData_Validate_LongValue(t *testing.T) {
+	form := &FormData{values: map[string][]string{"foo": {strings.Repeat("é", 1_000_000)}}}
+
+	var foo int
+	_, message := ParseError(form.Int("foo", &foo).Validate())
+
+	want := "form field 'foo' is invalid (got '" + strings.Repeat("é", maxQuotedValue/2) + "...', "
+	if !strings.Contains(message, want) {
+		t.Errorf("message of %d bytes does not quote the start of the value alone", len(message))
+	}
+	if len(message) > 2*maxQuotedValue {
+		t.Errorf("message has %d bytes, want at most %d", len(message), 2*maxQuotedValue)
+	}
+}
