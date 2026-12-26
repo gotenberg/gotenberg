@@ -18,6 +18,8 @@ var removedVariables = map[string]string{
 	"API_DISABLE_HEALTH_CHECK_LOGGING":   "health checks leave no access log unless you set API_ENABLE_SYSTEM_ROUTES_TELEMETRY=true",
 	"API_TRACE_HEADER":                   "use API_CORRELATION_ID_HEADER",
 	"CHROMIUM_INCOGNITO":                 "every conversion already has its own browser context",
+	"LOG_ENABLE_GCP_FIELDS":              "use LOG_STD_FORMAT=gcp for the field names of Google Cloud",
+	"LOG_FORMAT":                         "use LOG_STD_FORMAT",
 	"PDFENGINES_DISABLE_ROUTES":          "use API_DISABLE=pdf",
 	"PDFENGINES_MAX_CONCURRENCY":         "use PDF_MAX_CONCURRENCY",
 	"PROMETHEUS_COLLECT_INTERVAL":        "use the OpenTelemetry metrics, with OTEL_METRICS_EXPORTER",

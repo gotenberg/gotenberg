@@ -31,9 +31,11 @@ func TestParsedFlags_ignoredVariables(t *testing.T) {
 		},
 		{
 			name:        "variables Gotenberg 9 removed",
-			environ:     []string{"PDFENGINES_DISABLE_ROUTES=true", "PDFENGINES_MERGE_ENGINES=qpdf"},
+			environ:     []string{"PDFENGINES_DISABLE_ROUTES=true", "PDFENGINES_MERGE_ENGINES=qpdf", "LOG_FORMAT=json", "LOG_ENABLE_GCP_FIELDS=true"},
 			descriptors: engines,
 			want: []string{
+				"LOG_ENABLE_GCP_FIELDS has no effect since Gotenberg 9: use LOG_STD_FORMAT=gcp for the field names of Google Cloud",
+				"LOG_FORMAT has no effect since Gotenberg 9: use LOG_STD_FORMAT",
 				"PDFENGINES_DISABLE_ROUTES has no effect since Gotenberg 9: use API_DISABLE=pdf",
 				"PDFENGINES_MERGE_ENGINES has no effect since Gotenberg 9: there are no PDF engines to choose from",
 			},
