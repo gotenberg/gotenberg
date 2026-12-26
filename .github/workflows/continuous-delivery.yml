@@ -15,12 +15,15 @@ jobs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
       tags_libreoffice: ${{ steps.build_push.outputs.tags_libreoffice }}
+      tags_slim: ${{ steps.build_push.outputs.tags_slim }}
       tags_cloud_run: ${{ steps.build_push.outputs.tags_cloud_run }}
       tags_cloud_run_chromium: ${{ steps.build_push.outputs.tags_cloud_run_chromium }}
       tags_cloud_run_libreoffice: ${{ steps.build_push.outputs.tags_cloud_run_libreoffice }}
+      tags_cloud_run_slim: ${{ steps.build_push.outputs.tags_cloud_run_slim }}
       tags_aws_lambda: ${{ steps.build_push.outputs.tags_aws_lambda }}
       tags_aws_lambda_chromium: ${{ steps.build_push.outputs.tags_aws_lambda_chromium }}
       tags_aws_lambda_libreoffice: ${{ steps.build_push.outputs.tags_aws_lambda_libreoffice }}
+      tags_aws_lambda_slim: ${{ steps.build_push.outputs.tags_aws_lambda_slim }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -42,12 +45,15 @@ jobs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
       tags_libreoffice: ${{ steps.build_push.outputs.tags_libreoffice }}
+      tags_slim: ${{ steps.build_push.outputs.tags_slim }}
       tags_cloud_run: ${{ steps.build_push.outputs.tags_cloud_run }}
       tags_cloud_run_chromium: ${{ steps.build_push.outputs.tags_cloud_run_chromium }}
       tags_cloud_run_libreoffice: ${{ steps.build_push.outputs.tags_cloud_run_libreoffice }}
+      tags_cloud_run_slim: ${{ steps.build_push.outputs.tags_cloud_run_slim }}
       tags_aws_lambda: ${{ steps.build_push.outputs.tags_aws_lambda }}
       tags_aws_lambda_chromium: ${{ steps.build_push.outputs.tags_aws_lambda_chromium }}
       tags_aws_lambda_libreoffice: ${{ steps.build_push.outputs.tags_aws_lambda_libreoffice }}
+      tags_aws_lambda_slim: ${{ steps.build_push.outputs.tags_aws_lambda_slim }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -69,12 +75,15 @@ jobs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
       tags_libreoffice: ${{ steps.build_push.outputs.tags_libreoffice }}
+      tags_slim: ${{ steps.build_push.outputs.tags_slim }}
       tags_cloud_run: ${{ steps.build_push.outputs.tags_cloud_run }}
       tags_cloud_run_chromium: ${{ steps.build_push.outputs.tags_cloud_run_chromium }}
       tags_cloud_run_libreoffice: ${{ steps.build_push.outputs.tags_cloud_run_libreoffice }}
+      tags_cloud_run_slim: ${{ steps.build_push.outputs.tags_cloud_run_slim }}
       tags_aws_lambda: ${{ steps.build_push.outputs.tags_aws_lambda }}
       tags_aws_lambda_chromium: ${{ steps.build_push.outputs.tags_aws_lambda_chromium }}
       tags_aws_lambda_libreoffice: ${{ steps.build_push.outputs.tags_aws_lambda_libreoffice }}
+      tags_aws_lambda_slim: ${{ steps.build_push.outputs.tags_aws_lambda_slim }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -96,12 +105,15 @@ jobs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
       tags_libreoffice: ${{ steps.build_push.outputs.tags_libreoffice }}
+      tags_slim: ${{ steps.build_push.outputs.tags_slim }}
       tags_cloud_run: ${{ steps.build_push.outputs.tags_cloud_run }}
       tags_cloud_run_chromium: ${{ steps.build_push.outputs.tags_cloud_run_chromium }}
       tags_cloud_run_libreoffice: ${{ steps.build_push.outputs.tags_cloud_run_libreoffice }}
+      tags_cloud_run_slim: ${{ steps.build_push.outputs.tags_cloud_run_slim }}
       tags_aws_lambda: ${{ steps.build_push.outputs.tags_aws_lambda }}
       tags_aws_lambda_chromium: ${{ steps.build_push.outputs.tags_aws_lambda_chromium }}
       tags_aws_lambda_libreoffice: ${{ steps.build_push.outputs.tags_aws_lambda_libreoffice }}
+      tags_aws_lambda_slim: ${{ steps.build_push.outputs.tags_aws_lambda_slim }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -123,12 +135,15 @@ jobs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
       tags_libreoffice: ${{ steps.build_push.outputs.tags_libreoffice }}
+      tags_slim: ${{ steps.build_push.outputs.tags_slim }}
       tags_cloud_run: ${{ steps.build_push.outputs.tags_cloud_run }}
       tags_cloud_run_chromium: ${{ steps.build_push.outputs.tags_cloud_run_chromium }}
       tags_cloud_run_libreoffice: ${{ steps.build_push.outputs.tags_cloud_run_libreoffice }}
+      tags_cloud_run_slim: ${{ steps.build_push.outputs.tags_cloud_run_slim }}
       tags_aws_lambda: ${{ steps.build_push.outputs.tags_aws_lambda }}
       tags_aws_lambda_chromium: ${{ steps.build_push.outputs.tags_aws_lambda_chromium }}
       tags_aws_lambda_libreoffice: ${{ steps.build_push.outputs.tags_aws_lambda_libreoffice }}
+      tags_aws_lambda_slim: ${{ steps.build_push.outputs.tags_aws_lambda_slim }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v7
@@ -177,6 +192,13 @@ jobs:
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
           tags: "${{ needs.release_amd64.outputs.tags_libreoffice }},${{ needs.release_386.outputs.tags_libreoffice }},${{ needs.release_ppc64le.outputs.tags_libreoffice }},${{ needs.release_arm64.outputs.tags_libreoffice }},${{ needs.release_arm_v7.outputs.tags_libreoffice }}"
 
+      - name: Merge Slim
+        uses: ./.github/actions/merge
+        with:
+          docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
+          docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
+          tags: "${{ needs.release_amd64.outputs.tags_slim }},${{ needs.release_386.outputs.tags_slim }},${{ needs.release_ppc64le.outputs.tags_slim }},${{ needs.release_arm64.outputs.tags_slim }},${{ needs.release_arm_v7.outputs.tags_slim }}"
+
       - name: Merge AWS Lambda
         uses: ./.github/actions/merge
         with:
@@ -198,9 +220,16 @@ jobs:
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
           tags: "${{ needs.release_amd64.outputs.tags_aws_lambda_libreoffice }},${{ needs.release_arm64.outputs.tags_aws_lambda_libreoffice }}"
 
+      - name: Merge AWS Lambda Slim
+        uses: ./.github/actions/merge
+        with:
+          docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
+          docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
+          tags: "${{ needs.release_amd64.outputs.tags_aws_lambda_slim }},${{ needs.release_arm64.outputs.tags_aws_lambda_slim }}"
+
       - name: Clean
         uses: ./.github/actions/clean
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          tags: "${{ needs.release_amd64.outputs.tags }},${{ needs.release_386.outputs.tags }},${{ needs.release_ppc64le.outputs.tags }},${{ needs.release_arm64.outputs.tags }},${{ needs.release_arm_v7.outputs.tags }},${{ needs.release_amd64.outputs.tags_chromium }},${{ needs.release_386.outputs.tags_chromium }},${{ needs.release_ppc64le.outputs.tags_chromium }},${{ needs.release_arm64.outputs.tags_chromium }},${{ needs.release_arm_v7.outputs.tags_chromium }},${{ needs.release_amd64.outputs.tags_libreoffice }},${{ needs.release_386.outputs.tags_libreoffice }},${{ needs.release_ppc64le.outputs.tags_libreoffice }},${{ needs.release_arm64.outputs.tags_libreoffice }},${{ needs.release_arm_v7.outputs.tags_libreoffice }},${{ needs.release_amd64.outputs.tags_aws_lambda }},${{ needs.release_arm64.outputs.tags_aws_lambda }},${{ needs.release_amd64.outputs.tags_aws_lambda_chromium }},${{ needs.release_arm64.outputs.tags_aws_lambda_chromium }},${{ needs.release_amd64.outputs.tags_aws_lambda_libreoffice }},${{ needs.release_arm64.outputs.tags_aws_lambda_libreoffice }}"
+          tags: "${{ needs.release_amd64.outputs.tags }},${{ needs.release_386.outputs.tags }},${{ needs.release_ppc64le.outputs.tags }},${{ needs.release_arm64.outputs.tags }},${{ needs.release_arm_v7.outputs.tags }},${{ needs.release_amd64.outputs.tags_chromium }},${{ needs.release_386.outputs.tags_chromium }},${{ needs.release_ppc64le.outputs.tags_chromium }},${{ needs.release_arm64.outputs.tags_chromium }},${{ needs.release_arm_v7.outputs.tags_chromium }},${{ needs.release_amd64.outputs.tags_libreoffice }},${{ needs.release_386.outputs.tags_libreoffice }},${{ needs.release_ppc64le.outputs.tags_libreoffice }},${{ needs.release_arm64.outputs.tags_libreoffice }},${{ needs.release_arm_v7.outputs.tags_libreoffice }},${{ needs.release_amd64.outputs.tags_slim }},${{ needs.release_386.outputs.tags_slim }},${{ needs.release_ppc64le.outputs.tags_slim }},${{ needs.release_arm64.outputs.tags_slim }},${{ needs.release_arm_v7.outputs.tags_slim }},${{ needs.release_amd64.outputs.tags_aws_lambda }},${{ needs.release_arm64.outputs.tags_aws_lambda }},${{ needs.release_amd64.outputs.tags_aws_lambda_chromium }},${{ needs.release_arm64.outputs.tags_aws_lambda_chromium }},${{ needs.release_amd64.outputs.tags_aws_lambda_libreoffice }},${{ needs.release_arm64.outputs.tags_aws_lambda_libreoffice }},${{ needs.release_amd64.outputs.tags_aws_lambda_slim }},${{ needs.release_arm64.outputs.tags_aws_lambda_slim }}"

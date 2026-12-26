@@ -19,7 +19,8 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/* \
     # The script verifies the checksum, then runs lok --version.
     && curl -fsSL "https://github.com/gotenberg/lok/releases/download/$LOK_VERSION/install.sh" \
-    | LOK_VERSION="$LOK_VERSION" LOK_INSTALL_DIR=/home sh
+    | LOK_VERSION="$LOK_VERSION" LOK_INSTALL_DIR=/home sh \
+    && curl -fsSL -o /home/LICENSE "https://raw.githubusercontent.com/gotenberg/lok/$LOK_VERSION/LICENSE"
 
 # ----------------------------------------------
 # Gotenberg binary build stage
@@ -44,7 +45,15 @@ COPY pkg ./pkg
 
 RUN go build -o gotenberg -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg/main.go \
     && go build -o gotenberg-chromium -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg-chromium/main.go \
-    && go build -o gotenberg-libreoffice -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg-libreoffice/main.go
+    && go build -o gotenberg-libreoffice -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg-libreoffice/main.go \
+    && go build -o gotenberg-slim -ldflags "-s -w -X 'github.com/gotenberg/gotenberg/v9/cmd.Version=$GOTENBERG_VERSION'" cmd/gotenberg-slim/main.go
+
+# The licenses travel with the binary. The full variant embeds the modules of
+# every other.
+COPY LICENSE /home/licenses/LICENSE
+COPY build/collect-licenses.sh ./
+
+RUN ./collect-licenses.sh ./gotenberg /home/licenses
 
 # ----------------------------------------------
 # Base image stage
@@ -68,7 +77,7 @@ ARG GOTENBERG_USER_UID=1001
 # a cache hit and the published image keeps shipping the package versions that
 # were current when the cache was first populated. Declaring it here covers
 # every "apt-get upgrade" in the gotenberg, gotenberg-chromium and
-# gotenberg-libreoffice targets too, since all three branch from this stage.
+# gotenberg-libreoffice targets too, since they branch from this stage.
 ARG APT_SNAPSHOT=""
 
 # Create a non-root user.
@@ -220,13 +229,16 @@ RUN echo "deb http://deb.debian.org/debian trixie-backports main" >> /etc/apt/so
 
 # Copy the Gotenberg binary (full variant with all modules).
 COPY --link --from=gotenberg-binary-stage /home/gotenberg /usr/bin/
+COPY --link --from=gotenberg-binary-stage /home/licenses /usr/share/doc/gotenberg
 
 # Copy lok.
 COPY --link --from=lok-binary-stage /home/lok /usr/bin/lok
+COPY --link --from=lok-binary-stage /home/LICENSE /usr/share/doc/lok/LICENSE
 
 # Copy dictionnaries so that hyphens work on Chromium.
 # See https://github.com/gotenberg/gotenberg/issues/1293.
 COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyphen-data /opt/gotenberg/chromium-hyphen-data
+COPY --link build/licenses/chromium-hyphen-data /usr/share/doc/chromium-hyphen-data
 
 # Distrust the roots behind the compromised eMudhra intermediates from the
 # first request. Chromium's root store still trusts emSign ECC Root CA - G3,
@@ -284,10 +296,12 @@ RUN apt-get update -qq \
 
 # Copy the Gotenberg binary (Chromium variant, no LibreOffice modules).
 COPY --link --from=gotenberg-binary-stage /home/gotenberg-chromium /usr/bin/gotenberg
+COPY --link --from=gotenberg-binary-stage /home/licenses /usr/share/doc/gotenberg
 
 # Copy dictionnaries so that hyphens work on Chromium.
 # See https://github.com/gotenberg/gotenberg/issues/1293.
 COPY --link --chown="$GOTENBERG_USER_UID:$GOTENBERG_USER_GID" build/chromium-hyphen-data /opt/gotenberg/chromium-hyphen-data
+COPY --link build/licenses/chromium-hyphen-data /usr/share/doc/chromium-hyphen-data
 
 # Distrust the roots behind the compromised eMudhra intermediates from the
 # first request. Chromium's root store still trusts emSign ECC Root CA - G3,
@@ -353,9 +367,11 @@ RUN echo "deb http://deb.debian.org/debian trixie-backports main" >> /etc/apt/so
 
 # Copy the Gotenberg binary (LibreOffice variant, no Chromium modules).
 COPY --link --from=gotenberg-binary-stage /home/gotenberg-libreoffice /usr/bin/gotenberg
+COPY --link --from=gotenberg-binary-stage /home/licenses /usr/share/doc/gotenberg
 
 # Copy lok.
 COPY --link --from=lok-binary-stage /home/lok /usr/bin/lok
+COPY --link --from=lok-binary-stage /home/LICENSE /usr/share/doc/lok/LICENSE
 
 ENV LIBREOFFICE_BIN_PATH=/usr/lib/libreoffice/program/soffice.bin
 ENV LOK_BIN_PATH=/usr/bin/lok
@@ -363,6 +379,33 @@ ENV LOK_BIN_PATH=/usr/bin/lok
 # Capture the LibreOffice and lok versions now that they are installed.
 RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" libreoffice-api "$LIBREOFFICE_BIN_PATH" --version \
     && bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" lok "$LOK_BIN_PATH" --version
+
+USER gotenberg
+WORKDIR /home/gotenberg
+
+# Default API port.
+EXPOSE 3000
+
+ENTRYPOINT [ "/usr/bin/tini", "--" ]
+CMD [ "gotenberg" ]
+
+# ----------------------------------------------
+# Final stage: slim (neither Chromium nor LibreOffice)
+# ----------------------------------------------
+FROM common-stage AS gotenberg-slim
+
+ARG GOTENBERG_VERSION=snapshot
+
+LABEL org.opencontainers.image.title="Gotenberg (slim)" \
+    org.opencontainers.image.description="A Docker-based API for converting documents to PDF — slim variant, without Chromium nor LibreOffice." \
+    org.opencontainers.image.version="$GOTENBERG_VERSION" \
+    org.opencontainers.image.authors="Julien Neuhart <neuhart.julien@gmail.com>" \
+    org.opencontainers.image.documentation="https://gotenberg.dev" \
+    org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
+
+# Copy the Gotenberg binary (slim variant, no engine modules).
+COPY --link --from=gotenberg-binary-stage /home/gotenberg-slim /usr/bin/gotenberg
+COPY --link --from=gotenberg-binary-stage /home/licenses /usr/share/doc/gotenberg
 
 USER gotenberg
 WORKDIR /home/gotenberg
@@ -435,6 +478,23 @@ ENV LOG_STD_ENABLE_GCP_FIELDS=true
 
 USER gotenberg
 
+# ----------------------------------------------
+# Cloud Run: slim
+# ----------------------------------------------
+FROM gotenberg-slim AS gotenberg-cloudrun-slim
+
+USER root
+
+RUN chown gotenberg: /usr/bin/tini
+
+ENV API_PORT_FROM_ENV=PORT
+ENV WEBHOOK_ENABLE_SYNC_MODE=true
+# The second keeps the Google Cloud field names when LOG_STD_FORMAT is changed.
+ENV LOG_STD_FORMAT=gcp
+ENV LOG_STD_ENABLE_GCP_FIELDS=true
+
+USER gotenberg
+
 # ==============================================================
 # AWS Lambda variants
 # ==============================================================
@@ -447,6 +507,7 @@ FROM gotenberg AS gotenberg-aws-lambda
 USER root
 
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --link build/licenses/aws-lambda-adapter /usr/share/doc/aws-lambda-adapter
 
 ENV AWS_LWA_PORT=3000
 ENV AWS_LWA_READINESS_CHECK_PATH=/health
@@ -464,6 +525,7 @@ FROM gotenberg-chromium AS gotenberg-aws-lambda-chromium
 USER root
 
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --link build/licenses/aws-lambda-adapter /usr/share/doc/aws-lambda-adapter
 
 ENV AWS_LWA_PORT=3000
 ENV AWS_LWA_READINESS_CHECK_PATH=/health
@@ -481,6 +543,25 @@ FROM gotenberg-libreoffice AS gotenberg-aws-lambda-libreoffice
 USER root
 
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --link build/licenses/aws-lambda-adapter /usr/share/doc/aws-lambda-adapter
+
+ENV AWS_LWA_PORT=3000
+ENV AWS_LWA_READINESS_CHECK_PATH=/health
+ENV AWS_LWA_INVOKE_MODE=buffered
+ENV API_PORT_FROM_ENV=AWS_LWA_PORT
+ENV WEBHOOK_ENABLE_SYNC_MODE=true
+
+USER gotenberg
+
+# ----------------------------------------------
+# AWS Lambda: slim
+# ----------------------------------------------
+FROM gotenberg-slim AS gotenberg-aws-lambda-slim
+
+USER root
+
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --link build/licenses/aws-lambda-adapter /usr/share/doc/aws-lambda-adapter
 
 ENV AWS_LWA_PORT=3000
 ENV AWS_LWA_READINESS_CHECK_PATH=/health

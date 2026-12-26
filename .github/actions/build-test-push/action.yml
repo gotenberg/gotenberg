@@ -37,6 +37,9 @@ outputs:
   tags_libreoffice:
     description: Comma separated list of LibreOffice variant tags
     value: ${{ steps.build.outputs.tags_libreoffice }}
+  tags_slim:
+    description: Comma separated list of slim variant tags
+    value: ${{ steps.build.outputs.tags_slim }}
   tags_cloud_run:
     description: Comma separated list of Cloud Run full variant tags (linux/amd64 only)
     value: ${{ steps.build.outputs.tags_cloud_run }}
@@ -46,6 +49,9 @@ outputs:
   tags_cloud_run_libreoffice:
     description: Comma separated list of Cloud Run LibreOffice variant tags (linux/amd64 only)
     value: ${{ steps.build.outputs.tags_cloud_run_libreoffice }}
+  tags_cloud_run_slim:
+    description: Comma separated list of Cloud Run slim variant tags (linux/amd64 only)
+    value: ${{ steps.build.outputs.tags_cloud_run_slim }}
   tags_aws_lambda:
     description: Comma separated list of AWS Lambda full variant tags (linux/amd64 and linux/arm64 only)
     value: ${{ steps.build.outputs.tags_aws_lambda }}
@@ -55,6 +61,9 @@ outputs:
   tags_aws_lambda_libreoffice:
     description: Comma separated list of AWS Lambda LibreOffice variant tags (linux/amd64 and linux/arm64 only)
     value: ${{ steps.build.outputs.tags_aws_lambda_libreoffice }}
+  tags_aws_lambda_slim:
+    description: Comma separated list of AWS Lambda slim variant tags (linux/amd64 and linux/arm64 only)
+    value: ${{ steps.build.outputs.tags_aws_lambda_slim }}
 
 runs:
   using: composite
@@ -125,7 +134,7 @@ runs:
       if: inputs.docker_hub_username != ''
       shell: bash
       env:
-        INPUT_TAGS: ${{ steps.build.outputs.tags }},${{ steps.build.outputs.tags_chromium }},${{ steps.build.outputs.tags_libreoffice }},${{ steps.build.outputs.tags_cloud_run }},${{ steps.build.outputs.tags_cloud_run_chromium }},${{ steps.build.outputs.tags_cloud_run_libreoffice }},${{ steps.build.outputs.tags_aws_lambda }},${{ steps.build.outputs.tags_aws_lambda_chromium }},${{ steps.build.outputs.tags_aws_lambda_libreoffice }}
+        INPUT_TAGS: ${{ steps.build.outputs.tags }},${{ steps.build.outputs.tags_chromium }},${{ steps.build.outputs.tags_libreoffice }},${{ steps.build.outputs.tags_slim }},${{ steps.build.outputs.tags_cloud_run }},${{ steps.build.outputs.tags_cloud_run_chromium }},${{ steps.build.outputs.tags_cloud_run_libreoffice }},${{ steps.build.outputs.tags_cloud_run_slim }},${{ steps.build.outputs.tags_aws_lambda }},${{ steps.build.outputs.tags_aws_lambda_chromium }},${{ steps.build.outputs.tags_aws_lambda_libreoffice }},${{ steps.build.outputs.tags_aws_lambda_slim }}
         INPUT_DRY_RUN: ${{ inputs.dry_run }}
       run: |
         .github/actions/build-test-push/push.sh \
@@ -138,9 +147,12 @@ runs:
         echo "tags=${{ steps.build.outputs.tags }}"
         echo "tags_chromium=${{ steps.build.outputs.tags_chromium }}"
         echo "tags_libreoffice=${{ steps.build.outputs.tags_libreoffice }}"
+        echo "tags_slim=${{ steps.build.outputs.tags_slim }}"
         echo "tags_cloud_run=${{ steps.build.outputs.tags_cloud_run }}"
         echo "tags_cloud_run_chromium=${{ steps.build.outputs.tags_cloud_run_chromium }}"
         echo "tags_cloud_run_libreoffice=${{ steps.build.outputs.tags_cloud_run_libreoffice }}"
+        echo "tags_cloud_run_slim=${{ steps.build.outputs.tags_cloud_run_slim }}"
         echo "tags_aws_lambda=${{ steps.build.outputs.tags_aws_lambda }}"
         echo "tags_aws_lambda_chromium=${{ steps.build.outputs.tags_aws_lambda_chromium }}"
         echo "tags_aws_lambda_libreoffice=${{ steps.build.outputs.tags_aws_lambda_libreoffice }}"
+        echo "tags_aws_lambda_slim=${{ steps.build.outputs.tags_aws_lambda_slim }}"

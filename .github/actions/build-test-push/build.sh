@@ -92,12 +92,15 @@ fi
 tags=()
 tags_chromium=()
 tags_libreoffice=()
+tags_slim=()
 tags_cloud_run=()
 tags_cloud_run_chromium=()
 tags_cloud_run_libreoffice=()
+tags_cloud_run_slim=()
 tags_aws_lambda=()
 tags_aws_lambda_chromium=()
 tags_aws_lambda_libreoffice=()
+tags_aws_lambda_slim=()
 
 IFS='/' read -ra arch <<< "$platform"
 IFS='.' read -ra semver <<< "$version"
@@ -114,6 +117,7 @@ if [ "${#semver[@]}" -eq 3 ]; then
     tags+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-${arch[1]}")
     tags_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-chromium-${arch[1]}")
     tags_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-libreoffice-${arch[1]}")
+    tags_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-slim-${arch[1]}")
   done
 
   if [ "$platform" = "linux/amd64" ]; then
@@ -121,6 +125,7 @@ if [ "${#semver[@]}" -eq 3 ]; then
       tags_cloud_run+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-cloudrun")
       tags_cloud_run_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-chromium-cloudrun")
       tags_cloud_run_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-libreoffice-cloudrun")
+      tags_cloud_run_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-slim-cloudrun")
     done
   fi
 
@@ -129,6 +134,7 @@ if [ "${#semver[@]}" -eq 3 ]; then
       tags_aws_lambda+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-aws-lambda-${arch[1]}")
       tags_aws_lambda_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-chromium-aws-lambda-${arch[1]}")
       tags_aws_lambda_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-libreoffice-aws-lambda-${arch[1]}")
+      tags_aws_lambda_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$suffix-slim-aws-lambda-${arch[1]}")
     done
   fi
 else
@@ -138,29 +144,35 @@ else
   tags+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-${arch[1]}")
   tags_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-chromium-${arch[1]}")
   tags_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-libreoffice-${arch[1]}")
+  tags_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-slim-${arch[1]}")
 
   if [ "$platform" = "linux/amd64" ]; then
     tags_cloud_run+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-cloudrun")
     tags_cloud_run_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-chromium-cloudrun")
     tags_cloud_run_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-libreoffice-cloudrun")
+    tags_cloud_run_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-slim-cloudrun")
   fi
 
   if [ "$platform" = "linux/amd64" ] || [ "$platform" = "linux/arm64" ]; then
     tags_aws_lambda+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-aws-lambda-${arch[1]}")
     tags_aws_lambda_chromium+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-chromium-aws-lambda-${arch[1]}")
     tags_aws_lambda_libreoffice+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-libreoffice-aws-lambda-${arch[1]}")
+    tags_aws_lambda_slim+=("$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-slim-aws-lambda-${arch[1]}")
   fi
 fi
 
 tags_flags=()
 tags_chromium_flags=()
 tags_libreoffice_flags=()
+tags_slim_flags=()
 tags_cloud_run_flags=()
 tags_cloud_run_chromium_flags=()
 tags_cloud_run_libreoffice_flags=()
+tags_cloud_run_slim_flags=()
 tags_aws_lambda_flags=()
 tags_aws_lambda_chromium_flags=()
 tags_aws_lambda_libreoffice_flags=()
+tags_aws_lambda_slim_flags=()
 
 echo "Will use the following tags:"
 for tag in "${tags[@]}"; do
@@ -175,6 +187,10 @@ for tag in "${tags_libreoffice[@]}"; do
   tags_libreoffice_flags+=("-t" "$tag")
   echo "- $tag"
 done
+for tag in "${tags_slim[@]}"; do
+  tags_slim_flags+=("-t" "$tag")
+  echo "- $tag"
+done
 for tag in "${tags_cloud_run[@]}"; do
   tags_cloud_run_flags+=("-t" "$tag")
   echo "- $tag"
@@ -187,6 +203,10 @@ for tag in "${tags_cloud_run_libreoffice[@]}"; do
   tags_cloud_run_libreoffice_flags+=("-t" "$tag")
   echo "- $tag"
 done
+for tag in "${tags_cloud_run_slim[@]}"; do
+  tags_cloud_run_slim_flags+=("-t" "$tag")
+  echo "- $tag"
+done
 for tag in "${tags_aws_lambda[@]}"; do
   tags_aws_lambda_flags+=("-t" "$tag")
   echo "- $tag"
@@ -197,6 +217,10 @@ for tag in "${tags_aws_lambda_chromium[@]}"; do
 done
 for tag in "${tags_aws_lambda_libreoffice[@]}"; do
   tags_aws_lambda_libreoffice_flags+=("-t" "$tag")
+  echo "- $tag"
+done
+for tag in "${tags_aws_lambda_slim[@]}"; do
+  tags_aws_lambda_slim_flags+=("-t" "$tag")
   echo "- $tag"
 done
 echo
@@ -251,6 +275,7 @@ cache_flags() {
 no_arch_tag="$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version"
 no_arch_tag_chromium="$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-chromium"
 no_arch_tag_libreoffice="$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-libreoffice"
+no_arch_tag_slim="$DOCKER_REGISTRY/$DOCKER_REPOSITORY:$version-slim"
 
 # Full variant.
 cmd="docker buildx build \
@@ -294,6 +319,20 @@ cmd="docker buildx build \
 "
 run_cmd "$cmd"
 
+# Slim variant.
+cmd="docker buildx build \
+    --target gotenberg-slim \
+    --build-arg GOTENBERG_VERSION=$version \
+    --build-arg APT_SNAPSHOT=$apt_snapshot \
+    $(cache_flags gotenberg-slim) \
+    --platform $platform \
+    --load \
+    ${tags_slim_flags[*]} \
+    -t $no_arch_tag_slim \
+    -f $DOCKERFILE $DOCKER_BUILD_CONTEXT
+"
+run_cmd "$cmd"
+
 # Cloud Run variants (amd64 only).
 if [ "$platform" = "linux/amd64" ]; then
   cmd="docker buildx build \
@@ -328,6 +367,18 @@ if [ "$platform" = "linux/amd64" ]; then
       --platform $platform \
       --load \
       ${tags_cloud_run_libreoffice_flags[*]} \
+      -f $DOCKERFILE $DOCKER_BUILD_CONTEXT
+  "
+  run_cmd "$cmd"
+
+  cmd="docker buildx build \
+      --target gotenberg-cloudrun-slim \
+      --build-arg GOTENBERG_VERSION=$version \
+      --build-arg APT_SNAPSHOT=$apt_snapshot \
+      $(cache_flags gotenberg-cloudrun-slim) \
+      --platform $platform \
+      --load \
+      ${tags_cloud_run_slim_flags[*]} \
       -f $DOCKERFILE $DOCKER_BUILD_CONTEXT
   "
   run_cmd "$cmd"
@@ -370,16 +421,31 @@ if [ "$platform" = "linux/amd64" ] || [ "$platform" = "linux/arm64" ]; then
       -f $DOCKERFILE $DOCKER_BUILD_CONTEXT
   "
   run_cmd "$cmd"
+
+  cmd="docker buildx build \
+      --target gotenberg-aws-lambda-slim \
+      --build-arg GOTENBERG_VERSION=$version \
+      --build-arg APT_SNAPSHOT=$apt_snapshot \
+      $(cache_flags gotenberg-aws-lambda-slim) \
+      --platform $platform \
+      --load \
+      ${tags_aws_lambda_slim_flags[*]} \
+      -f $DOCKERFILE $DOCKER_BUILD_CONTEXT
+  "
+  run_cmd "$cmd"
 fi
 
 echo "✅ Done!"
 echo "tags=$(join "," "${tags[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_chromium=$(join "," "${tags_chromium[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_libreoffice=$(join "," "${tags_libreoffice[@]}")" >> "$GITHUB_OUTPUT"
+echo "tags_slim=$(join "," "${tags_slim[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_cloud_run=$(join "," "${tags_cloud_run[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_cloud_run_chromium=$(join "," "${tags_cloud_run_chromium[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_cloud_run_libreoffice=$(join "," "${tags_cloud_run_libreoffice[@]}")" >> "$GITHUB_OUTPUT"
+echo "tags_cloud_run_slim=$(join "," "${tags_cloud_run_slim[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_aws_lambda=$(join "," "${tags_aws_lambda[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_aws_lambda_chromium=$(join "," "${tags_aws_lambda_chromium[@]}")" >> "$GITHUB_OUTPUT"
 echo "tags_aws_lambda_libreoffice=$(join "," "${tags_aws_lambda_libreoffice[@]}")" >> "$GITHUB_OUTPUT"
+echo "tags_aws_lambda_slim=$(join "," "${tags_aws_lambda_slim[@]}")" >> "$GITHUB_OUTPUT"
 exit 0
