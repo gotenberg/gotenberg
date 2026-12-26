@@ -125,7 +125,7 @@ func localePaper(locale string) models.Paper {
 // which each source takes in its own way.
 func (o *commonOptions) options() []litho.ConvertOption {
 	opts := []litho.ConvertOption{
-		litho.WithPageRanges(o.pages),
+		litho.WithPageRanges(pageRanges(o.pages)),
 		litho.WithOutline(o.bookmarks),
 		litho.WithDefaultLanguage(o.language),
 		// The fields that show today's date show it, as when the document is
@@ -831,12 +831,24 @@ func (o *pageOptions) page() []litho.HTMLOption {
 	return opts
 }
 
+// pageRanges returns the page ranges litho reads for spec, the value of a form
+// field. "all" on its own means every page, as in the stages, which litho
+// writes as no range.
+func pageRanges(spec string) string {
+	if strings.EqualFold(strings.TrimSpace(spec), "all") {
+		return ""
+	}
+
+	return spec
+}
+
 // bandPages returns the binder of a form field that takes the pages of a
 // header or a footer, as the select stage takes its pages. The page count is
 // not known yet: a page past the last one is no error, and shows nothing.
 func bandPages(target *string) func(value string) error {
 	return func(value string) error {
-		if value != "" && litho.ValidatePageRanges(value, math.MaxInt32) != nil {
+		ranges := pageRanges(value)
+		if ranges != "" && litho.ValidatePageRanges(ranges, math.MaxInt32) != nil {
 			return errors.New(`want pages, such as "1", "2-", "1-3,5", "odd", "last" or "!1"`)
 		}
 		*target = value

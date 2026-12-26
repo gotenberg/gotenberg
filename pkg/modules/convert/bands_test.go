@@ -86,6 +86,7 @@ func TestHTMLRoute_FooterPages(t *testing.T) {
 		want   string
 	}{
 		{"every page", map[string]string{}, "p1/3 p2/3 p3/3"},
+		{"all", map[string]string{"pages": "all", "footerPages": "All"}, "p1/3 p2/3 p3/3"},
 		{"all but the first", map[string]string{"footerPages": "!1"}, "- p2/3 p3/3"},
 		{"last", map[string]string{"footerPages": "last"}, "- - p3/3"},
 		{"past the last one", map[string]string{"footerPages": "7-"}, "- - -"},
@@ -192,6 +193,7 @@ func TestHTMLRoute_BadBandPages(t *testing.T) {
 		{"not pages", "headerPages", "first", "header.html", `form field 'headerPages' is invalid (got 'first', want pages, such as "1", "2-", "1-3,5", "odd", "last" or "!1")`},
 		{"page 0", "footerPages", "0", "footer.html", `form field 'footerPages' is invalid (got '0', want pages`},
 		{"no header", "headerPages", "1", "", `form field 'headerPages' has no effect without a 'header.html' file`},
+		{"all without a header", "headerPages", "all", "", `form field 'headerPages' has no effect without a 'header.html' file`},
 		{"no footer", "footerPages", "1", "header.html", `form field 'footerPages' has no effect without a 'footer.html' file`},
 		{"negative number", "firstPageNumber", "-1", "", `form field 'firstPageNumber' is invalid (got '-1', want 0 or more)`},
 		{"huge number", "firstPageNumber", "1073741825", "", `form field 'firstPageNumber' is invalid (got '1073741825', want 1073741824 or less)`},

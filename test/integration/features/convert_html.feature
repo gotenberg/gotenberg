@@ -192,6 +192,19 @@ Feature: /forms/convert/html
     Then the "foo.pdf" PDF should NOT have content matching "1 of 2" at page 1, artifacts included
     Then the "foo.pdf" PDF should have content matching "2 of 2" at page 2, artifacts included
 
+  Scenario: POST /forms/convert/html (All Pages)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/pages-3-html/index.html        | file   |
+      | files                     | testdata/header-footer-html/footer.html | file   |
+      | pages                     | all                                     | field  |
+      | footerPages               | all                                     | field  |
+      | Gotenberg-Output-Filename | foo                                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 3 page(s)
+    Then the "foo.pdf" PDF should have content matching "1 of 3" at page 1, artifacts included
+    Then the "foo.pdf" PDF should have content matching "3 of 3" at page 3, artifacts included
+
   @convert-ssrf
   Scenario: POST /forms/convert/html (Outbound Rules)
     Given I have a default Gotenberg container

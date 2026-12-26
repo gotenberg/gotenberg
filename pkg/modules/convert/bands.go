@@ -41,7 +41,7 @@ func (o *pageOptions) pageBand(id string, now time.Time) models.PageBand {
 			"<style>%s\n.date::after { content: \"%s\"; }</style><div id=\"%s\">%s</div>",
 			style, now.Format("1/2/06, 3:04 PM"), id, template,
 		),
-		PageRanges:           pages,
+		PageRanges:           pageRanges(pages),
 		GrowMargin:           true,
 		FillMargin:           true,
 		IgnoreDocumentStyles: true,

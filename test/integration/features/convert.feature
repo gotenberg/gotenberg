@@ -98,6 +98,20 @@ Feature: /forms/convert
     Then the response status code should be 200
     Then the "foo.pdf" PDF first page should be 419.53x595.28 points
 
+  Scenario Outline: POST /forms/convert (All Pages)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/<file> | file   |
+      | pages                     | all             | field  |
+      | Gotenberg-Output-Filename | foo             | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have <pages> page(s)
+
+    Examples:
+      | file         | pages |
+      | pages_3.docx | 3     |
+      | sheet.csv    | 1     |
+
   Scenario: POST /forms/convert (Paper Size, Landscape & Pages)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
