@@ -3,6 +3,14 @@ name: Continuous Delivery
 on:
   release:
     types: [published]
+  # A re-run keeps the workflow of the release's tag. Starting it by hand uses
+  # the current one, and still builds the code of the tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the latest release, such as v9.17.0. The latest and major tags move to it."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -34,7 +42,8 @@ jobs:
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          version: ${{ github.event.release.tag_name }}
+          version: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
           platform: linux/amd64
           skip_integrations_tests: true
 
@@ -64,13 +73,14 @@ jobs:
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          version: ${{ github.event.release.tag_name }}
+          version: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
           platform: linux/386
           skip_integrations_tests: true
 
   release_ppc64le:
     name: Release linux/ppc64le
-    runs-on: ubuntu-24.04-ppc64le
+    runs-on: ubuntu-24.04-ppc64le-p10
     outputs:
       tags: ${{ steps.build_push.outputs.tags }}
       tags_chromium: ${{ steps.build_push.outputs.tags_chromium }}
@@ -94,7 +104,8 @@ jobs:
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          version: ${{ github.event.release.tag_name }}
+          version: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
           platform: linux/ppc64le
           skip_integrations_tests: true
 
@@ -124,7 +135,8 @@ jobs:
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          version: ${{ github.event.release.tag_name }}
+          version: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
           platform: linux/arm64
           skip_integrations_tests: true
 
@@ -154,7 +166,8 @@ jobs:
         with:
           docker_hub_username: ${{ secrets.DOCKERHUB_USERNAME }}
           docker_hub_password: ${{ secrets.DOCKERHUB_TOKEN }}
-          version: ${{ github.event.release.tag_name }}
+          version: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
           platform: linux/arm/v7
           skip_integrations_tests: true
 

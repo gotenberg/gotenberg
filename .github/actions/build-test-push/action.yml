@@ -19,6 +19,8 @@ inputs:
   version:
     description: Gotenberg version
     required: true
+  ref:
+    description: Git ref to build (the commit that triggered the workflow by default)
   skip_integrations_tests:
     description: Define whether to skip integration testing
     default: false
@@ -88,6 +90,8 @@ runs:
 
     - name: Check out code
       uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.ref }}
 
     - name: Log in to Docker Hub
       if: inputs.docker_hub_username != ''
