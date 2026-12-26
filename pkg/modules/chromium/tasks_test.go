@@ -271,7 +271,7 @@ func (e cookieExecutor) Execute(context.Context, string, any, any) error { retur
 // error level. See GHSA-g85v-3gpx-4gw5.
 func TestSetCookiesActionFuncKeepsValuesOutOfLogsAndErrors(t *testing.T) {
 	const secret = "COOKIE_SECRET_SENTINEL"
-	cookies := []Cookie{{Name: "session", Value: secret, Domain: "example.invalid"}}
+	cookies := []api.Cookie{{Name: "session", Value: secret, Domain: "example.invalid"}}
 
 	for _, tc := range []struct {
 		scenario    string
@@ -345,7 +345,7 @@ func TestHandleChromiumErrorAnswersARefusedCookieWith400(t *testing.T) {
 // TestRefusedHeader pins the answers of Chromium that blame an extra HTTP
 // header, and that the client's message names it.
 func TestRefusedHeader(t *testing.T) {
-	headers := []ExtraHttpHeader{{Name: "X-Ok", Value: "v"}, {Name: "Host", Value: "v"}, {Name: "a b", Value: "v"}}
+	headers := []api.ExtraHttpHeader{{Name: "X-Ok", Value: "v"}, {Name: "Host", Value: "v"}, {Name: "a b", Value: "v"}}
 
 	for _, tc := range []struct {
 		scenario string

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	litho "github.com/gotenberg/litho/pkg/pdf"
@@ -21,7 +22,7 @@ func TestHandleError_Status(t *testing.T) {
 		{err: litho.ErrInvalidPassword, expect: http.StatusBadRequest},
 		// Answered 500 while the list lived in Gotenberg.
 		{err: litho.ErrInvalidRenderOptions, expect: http.StatusBadRequest},
-		{err: litho.ErrNoInvoiceAttachment, expect: http.StatusBadRequest},
+		{err: litho.ErrInvalidPageSize, expect: http.StatusBadRequest},
 		{err: litho.ErrInternalPanic, expect: http.StatusInternalServerError},
 		{err: litho.ErrOCRFailed, expect: http.StatusInternalServerError},
 	} {
@@ -167,5 +168,22 @@ func TestHandleError_LithoFixes(t *testing.T) {
 				t.Fatalf("got %d %q, want 400 %q", status, message, tc.want)
 			}
 		})
+	}
+}
+
+// TestHandleError_Fixes pins the messages that tell a client what to do.
+func TestHandleError_Fixes(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{err: litho.ErrNoInvoiceAttachment, want: `Stage 'remediate' failed on 'doc.pdf': no hybrid invoice attachment found; upload the XML of the invoice, and set "xml" and "level"`},
+		{err: litho.ErrPDFA1ForbidsObjectStreams, want: `Stage 'remediate' failed on 'doc.pdf': PDF/A-1 does not allow object streams; set "objectStreams" to false in the "optimize" stage`},
+		{err: &sourceError{name: "cover.pdf", err: litho.ErrNotAPDF}, want: "Stage 'remediate' failed on 'cover.pdf': "},
+	} {
+		status, message := api.ParseError(handleError(&stageError{op: "remediate", filename: "doc.pdf", err: tc.err}, "/tmp/work", configuredLimits{}))
+		if status != http.StatusBadRequest || !strings.HasPrefix(message, tc.want) {
+			t.Errorf("got %d %q, want 400 %q", status, message, tc.want)
+		}
 	}
 }

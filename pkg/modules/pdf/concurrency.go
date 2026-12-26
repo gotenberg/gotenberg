@@ -1,22 +1,27 @@
 package pdf
 
 import (
+	"runtime"
 	"sync"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
-// defaultMaxConcurrency is the number of PDF documents a request processes at
-// once when --pdf-max-concurrency (env PDF_MAX_CONCURRENCY) is not set. Each
-// unit of work runs a litho pipeline in process, so the ceiling trades wall
-// clock against CPU and memory.
+// autoMaxConcurrency returns the number of PDF documents a request processes
+// at once when --pdf-max-concurrency (env PDF_MAX_CONCURRENCY) is auto: one per
+// CPU when they wait for memory in a pool, and otherwise one after the other,
+// since each may decode a picture of hundreds of megabytes.
 //
-// It defaults to one, which processes documents one after the other. Raising
-// it only ever affects a request that carries several documents, or one that
+// It only ever affects a request that carries several documents, or one that
 // splits into several outputs: a single-document request never reaches the
-// concurrent path at all. Operators who send multi-document batches and have
-// the headroom opt in.
-const defaultMaxConcurrency = 1
+// concurrent path at all.
+func autoMaxConcurrency(pooled bool) int {
+	if !pooled {
+		return 1
+	}
+
+	return runtime.GOMAXPROCS(0)
+}
 
 // fileConcurrency bounds how many files a [Processor] runs at once.
 //
@@ -44,12 +49,10 @@ type fileConcurrency struct {
 	extraSlots chan struct{}
 }
 
-// newFileConcurrency returns the [fileConcurrency] of a ceiling of maxFiles,
-// or of [defaultMaxConcurrency] when maxFiles is not positive.
+// newFileConcurrency returns the [fileConcurrency] of a ceiling of maxFiles, at
+// least one.
 func newFileConcurrency(maxFiles int) fileConcurrency {
-	if maxFiles < 1 {
-		maxFiles = defaultMaxConcurrency
-	}
+	maxFiles = max(maxFiles, 1)
 
 	return fileConcurrency{
 		max:        maxFiles,
@@ -123,12 +126,12 @@ func (p *Processor) forEachInputPathIndexed(ctx *api.Context, inputPaths []strin
 		return fn(0, inputPaths[0])
 	}
 
-	// At the default ceiling of one, run the plain sequential loop this helper
+	// At a ceiling of one, run the plain sequential loop this helper
 	// replaced. Racing goroutines for a single slot would serialize the work
 	// just the same, but the order files are picked up in would be down to the
 	// scheduler, and every file would be attempted even once one has failed.
-	// Taking the old path keeps the default a genuine no-op: same order, same
-	// early return, no goroutines.
+	// Taking the old path keeps one a genuine no-op: same order, same early
+	// return, no goroutines.
 	if p.files.max < 2 {
 		for i, inputPath := range inputPaths {
 			err := fn(i, inputPath)

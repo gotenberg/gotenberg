@@ -147,14 +147,6 @@ Feature: /forms/pdf/pipe
       Invalid form data: form field 'stages' is invalid: stage 1: only one "timestamp" stage is allowed
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
-      | files  | testdata/page_1.pdf                                                                         | file  |
-      | stages | [{"op":"decrypt","password":"foo"},{"op":"timestamp","timestampUrl":"https://tsa.example"}] | field |
-    Then the response status code should be 400
-    Then the response body should match string:
-      """
-      Invalid form data: form field 'stages' is invalid: "decrypt" cannot be combined with "sign" or "timestamp": a PDF that was encrypted cannot be signed in the request that decrypts it; decrypt it in a request of its own, then sign the result
-      """
-    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
       | files  | testdata/page_1.pdf                                                                             | file  |
       | stages | [{"op":"encrypt","userPassword":"foo"},{"op":"timestamp","timestampUrl":"https://tsa.example"}] | field |
     Then the response status code should be 400
@@ -176,14 +168,14 @@ Feature: /forms/pdf/pipe
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form file 'watermark.png' is required
+      Invalid form data: form file 'watermark.png' is required; the request has 'page_1.pdf'
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
       | stages | [{"op":"merge"}] | field |
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.pdf]
+      Invalid form data: no file with the extension .pdf; the request has no file
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
       | files  | testdata/page_1.pdf                      | file  |
@@ -191,7 +183,7 @@ Feature: /forms/pdf/pipe
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'rotate' failed on 'page_1.pdf': invalid page range: page 3 out of range [1, 1]
+      Stage 'rotate' failed on 'page_1.pdf': "pages" is invalid (got "3"): page 3 out of range [1, 1]
       """
 
   # litho applies a stamp when a later stage or the write runs: the failure

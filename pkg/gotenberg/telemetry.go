@@ -266,9 +266,11 @@ func (leveled LeveledLogger) WithContext(ctx context.Context) *LeveledLogger {
 	}
 }
 
-// Error logs a message at the error level using the wrapped slog.Logger.
+// Error logs a message at the warning level using the wrapped slog.Logger: the
+// client logs an attempt that failed, and may try again. Its caller reports
+// the failure of the last one.
 func (leveled LeveledLogger) Error(msg string, keysAndValues ...any) {
-	leveled.logger.ErrorContext(leveled.ctx, fmt.Sprintf("%s: %+v", msg, redactRetryLog(keysAndValues)))
+	leveled.logger.WarnContext(leveled.ctx, fmt.Sprintf("%s: %+v", msg, redactRetryLog(keysAndValues)))
 }
 
 // Warn logs a message at the warning level using the wrapped slog.Logger.

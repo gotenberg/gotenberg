@@ -243,12 +243,8 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 						status, message := api.ParseRequestError(ctx, err)
 
 						// The access record of the request holds the 204 alone.
-						// A mistake of the client is no error of the server.
-						level := slog.LevelError
-						if status < http.StatusInternalServerError {
-							level = slog.LevelWarn
-						}
-						ctx.Log().LogAttrs(ctx, level, err.Error(), slog.Int("status", status))
+						level, msg, attrs := api.FailureRecord(status, message, err)
+						ctx.Log().LogAttrs(ctx, level, msg, append(attrs, slog.Int("status", status))...)
 
 						client.sendEvent(ctx, correlationIdHeader, correlationId, map[string]any{
 							"event":         "webhook.error",

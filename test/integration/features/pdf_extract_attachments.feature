@@ -111,6 +111,7 @@ Feature: /forms/pdf/extract-attachments
   Scenario: POST /forms/pdf/extract-attachments (More Than the Size of the PDFs Allows)
     Given I have a Gotenberg container with the following environment variable(s):
       | PDF_MAX_STREAM_BYTES | 1MiB |
+      | PDF_MAX_CONCURRENCY  | 1    |
     When I make a "POST" request to Gotenberg at the "/forms/pdf/extract-attachments" endpoint with the following form data and header(s):
       | files | testdata/repeated_attachment.pdf | file |
     Then the response status code should be 200

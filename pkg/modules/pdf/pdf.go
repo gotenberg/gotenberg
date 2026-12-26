@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 	flag "github.com/spf13/pflag"
 
@@ -39,7 +40,7 @@ type Provider interface {
 	Processor() *Processor
 }
 
-// The largest limits litho accepts, see [litho.Limits].
+// The largest limits litho accepts, see [models.Limits].
 const (
 	maxBytes  = min(4<<30, math.MaxInt)
 	maxPixels = min(1<<30, math.MaxInt/16)
@@ -57,7 +58,8 @@ func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 		ID: "pdf",
 		FlagSet: func() *flag.FlagSet {
 			fs := flag.NewFlagSet("pdf", flag.ExitOnError)
-			fs.Int("pdf-max-concurrency", defaultMaxConcurrency, "Set the maximum number of PDF documents a request processes concurrently, across all requests - raising it trades memory and CPU for speed on multi-document requests")
+			gotenberg.AddLimitFlag(fs, "shared-max-memory", gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "auto", AllowAuto: true, AllowNone: true, Min: 1 << 20, Max: math.MaxInt64 / 4}, "Memory the conversions and the PDF work done inside Gotenberg share, all requests together: past it, work waits for its turn. Chromium and LibreOffice are not part of it. auto takes seven eighths of the Go memory limit, GOMEMLIMIT, which follows the container; none lets everything run at once. Give a size such as 768MiB or 2GiB")
+			gotenberg.AddLimitFlag(fs, "pdf-max-concurrency", gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "auto", AllowAuto: true, Min: 1}, "Most PDF documents one request of several works on at once; the extra ones are counted across all requests. auto takes one per CPU, or 1 when "+gotenberg.FlagAndEnvVar("shared-max-memory")+" is none")
 			addLimit(fs, "pdf-max-stream-bytes", gotenberg.SizeLimit, "256MiB", maxBytes, "Largest size a stream of a PDF, such as a page's content or a lossless image, may decode to. The content of a page may take a quarter of it. The attachments a request extracts may take as much together, or 100 times the size of its PDFs when that is more. Give a size such as 256MiB or 1GB")
 			addLimit(fs, "pdf-max-embedded-file-bytes", gotenberg.SizeLimit, "50MiB", maxBytes, "Largest size a PDF embedded in a PDF may decode to for the PDF/A validation to check that it conforms too. Past it, the validation passes over the embedded PDF. It limits no other attachment. Give a size such as 50MiB or 1GB")
 			addLimit(fs, "pdf-max-image-pixels", gotenberg.PixelLimit, "100MP", maxPixels, "Largest image Gotenberg decodes from a PDF. An A4 scan is 9MP at 300 dpi, 35MP at 600 dpi. Give a number of pixels such as 100MP (100 million)")
@@ -68,7 +70,7 @@ func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 			fs.Bool("pdf-deny-public-ips", false, "Reject timestamp authority URLs whose host resolves to a public IP address. Enable on air-gapped or data-governed deployments")
 			fs.Bool("pdf-enable-environment-proxy", false, "Route timestamp authority requests through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials")
 			fs.Bool("pdf-disable-routes", false, "Disable the routes")
-			fs.Bool("pdf-disable-stages", false, "Refuse the stages field of the Chromium and LibreOffice conversion routes, so that they only convert")
+			fs.Bool("pdf-disable-stages", false, "Refuse the stages field of the conversion routes, so that they only convert")
 
 			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeaturePdf)
 			gotenberg.DeprecateDisableFlag(fs, gotenberg.FeatureStages)
@@ -84,7 +86,22 @@ func (mod *PDF) Descriptor() gotenberg.ModuleDescriptor {
 func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	flags := ctx.ParsedFlags()
 	mod.logger = gotenberg.Logger(mod)
-	mod.maxConcurrency = flags.MustInt("pdf-max-concurrency")
+
+	sharedMemory := flags.MustLimit("shared-max-memory")
+	pool := newMemoryPool(sharedMemory)
+	if pool != nil {
+		err := observeSharedMemory(pool.Stats, sharedMemorySize(sharedMemory))
+		if err != nil {
+			return fmt.Errorf("create shared memory metrics: %w", err)
+		}
+	}
+
+	concurrency := flags.MustLimit("pdf-max-concurrency")
+	mod.maxConcurrency = int(concurrency.Value)
+	if concurrency.Auto {
+		mod.maxConcurrency = autoMaxConcurrency(pool != nil)
+	}
+
 	mod.disableRoutes = flags.Disabled(gotenberg.FeaturePdf)
 
 	outbound, err := gotenberg.NewOutboundPolicy(&flags, "pdf")
@@ -100,7 +117,7 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	}
 
 	mod.processor = &Processor{
-		limits: litho.Limits{
+		limits: models.Limits{
 			MaxStreamBytes:       configured.stream.Value,
 			MaxEmbeddedFileBytes: flags.MustLimit("pdf-max-embedded-file-bytes").Value,
 			MaxImagePixels:       configured.imagePixels.Value,
@@ -115,6 +132,8 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 		renderFonts:   litho.WithRenderSystemFonts(),
 		textFonts:     litho.NewSystemFontSource(),
 		httpClient:    mod.httpClient,
+		pool:          pool,
+		sharedMemory:  sharedMemorySize(sharedMemory),
 		files:         newFileConcurrency(mod.maxConcurrency),
 		disableStages: flags.Disabled(gotenberg.FeatureStages),
 	}
@@ -122,13 +141,29 @@ func (mod *PDF) Provision(ctx *gotenberg.Context) error {
 	return nil
 }
 
-// Validate validates the module properties.
-func (mod *PDF) Validate() error {
-	if mod.maxConcurrency < 1 {
-		return fmt.Errorf("PDF max concurrency must be at least 1, got %d; set --pdf-max-concurrency (env PDF_MAX_CONCURRENCY) to a positive value", mod.maxConcurrency)
+// newMemoryPool returns the memory all requests share, nil when limit is none.
+// It leaves how many conversions run at once to their queue.
+func newMemoryPool(limit gotenberg.Limit) *litho.MemoryPool {
+	if !limit.Auto && limit.Value == 0 {
+		return nil
 	}
 
-	err := mod.processor.limits.Validate()
+	return litho.NewMemoryPool(sharedMemorySize(limit), litho.WithMaxConversions(math.MaxInt))
+}
+
+// sharedMemorySize returns the size of the memory all requests share, 0
+// without a bound.
+func sharedMemorySize(limit gotenberg.Limit) int64 {
+	if limit.Auto {
+		return gotenberg.AutoSharedMemory()
+	}
+
+	return limit.Value
+}
+
+// Validate validates the module properties.
+func (mod *PDF) Validate() error {
+	err := litho.ValidateLimits(mod.processor.limits)
 	if err != nil {
 		return fmt.Errorf("invalid PDF limits; check --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), --pdf-max-embedded-file-bytes (env PDF_MAX_EMBEDDED_FILE_BYTES), --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS) and --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS): %w", err)
 	}

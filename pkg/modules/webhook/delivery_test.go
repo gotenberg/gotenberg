@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
@@ -463,9 +465,15 @@ func TestWebhookMiddleware_LogsFailures(t *testing.T) {
 		err        error
 		wantLevel  string
 		wantStatus float64
+		// wantRecord holds what the record says beyond the error: its
+		// message, and attributes by name.
+		wantRecord map[string]string
 	}{
-		{"client mistake", api.WrapError(errors.New("no file"), api.NewSentinelHttpError(http.StatusBadRequest, "Invalid form data")), "WARN", http.StatusBadRequest},
-		{"server failure", errors.New("boom"), "ERROR", http.StatusInternalServerError},
+		{"client mistake", api.WrapError(errors.New("no file"), api.NewSentinelHttpError(http.StatusBadRequest, "Invalid form data")), "WARN", http.StatusBadRequest, nil},
+		{"server failure", errors.New("boom"), "ERROR", http.StatusInternalServerError, nil},
+		{"limit reached", &gotenberg.QueueFullError{Engine: "chromium", Held: 1, Limit: 1}, "WARN", http.StatusTooManyRequests, map[string]string{"response": "--chromium-max-queue-size (CHROMIUM_MAX_QUEUE_SIZE)"}},
+		{"refused URL", gotenberg.RefuseOutbound("private-ip", "'http://10.0.0.5/' targets a non-public address"), "WARN", http.StatusForbidden, map[string]string{"rule": "private-ip"}},
+		{"full disk", fmt.Errorf("write file: %w", syscall.ENOSPC), "ERROR", http.StatusInternalServerError, map[string]string{"msg": "is full: free space"}},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			c, ctx, cancel := newWebhookContext(t, map[string]string{
@@ -495,6 +503,11 @@ func TestWebhookMiddleware_LogsFailures(t *testing.T) {
 			if !strings.Contains(record["msg"].(string), tc.err.Error()) {
 				t.Errorf("msg = %v, want %q", record["msg"], tc.err)
 			}
+			for name, want := range tc.wantRecord {
+				if got, _ := record[name].(string); !strings.Contains(got, want) {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
 			if !handler.traced {
 				t.Error("the record carries no trace")
 			}
@@ -512,11 +525,14 @@ func TestWebhookMiddleware_SyncModeClientLeaves(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var logs bytes.Buffer
+
 	c, ctx, leave := newWebhookContext(t, map[string]string{
 		"Gotenberg-Webhook-Url":        srv.URL + "/webhook",
 		"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
 	})
 	defer leave()
+	ctx.SetLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	next := func(*echo.Context) error {
 		leave()
@@ -528,6 +544,9 @@ func TestWebhookMiddleware_SyncModeClientLeaves(t *testing.T) {
 
 	if !strings.HasPrefix(event, "/events ") || !strings.Contains(event, `"error":{"message":"The client closed the request before its end","status":499}`) {
 		t.Errorf("got %q, want an event with the status 499", event)
+	}
+	if !strings.Contains(logs.String(), `"level":"INFO","msg":"convert to PDF: context canceled","status":499`) {
+		t.Errorf("logs = %s, want the failure as information", logs.String())
 	}
 }
 

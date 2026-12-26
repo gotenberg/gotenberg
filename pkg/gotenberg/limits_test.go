@@ -11,14 +11,15 @@ import (
 
 // The limits of the modules, by what they accept.
 var (
-	sizeOrNone = LimitFlag{Unit: SizeLimit, Default: "none", AllowNone: true}
-	memoryNone = LimitFlag{Unit: SizeLimit, Default: "none", AllowNone: true, AllowNegative: true}
-	memoryAuto = LimitFlag{Unit: SizeLimit, Default: "auto", AllowAuto: true, AllowNegative: true}
-	sizeAlways = LimitFlag{Unit: SizeLimit, Default: "256MiB", Max: 4 << 30}
-	pixels     = LimitFlag{Unit: PixelLimit, Default: "100MP", Max: 1 << 30}
-	count      = LimitFlag{Unit: CountLimit, Default: "10", AllowNone: true}
-	queue      = LimitFlag{Unit: CountLimit, Default: "none", AllowNone: true, AllowNegative: true}
-	countRange = LimitFlag{Unit: CountLimit, Default: "auto", AllowAuto: true, Min: 1, Max: 6}
+	sizeOrNone  = LimitFlag{Unit: SizeLimit, Default: "none", AllowNone: true}
+	memoryNone  = LimitFlag{Unit: SizeLimit, Default: "none", AllowNone: true, AllowNegative: true}
+	memoryAuto  = LimitFlag{Unit: SizeLimit, Default: "auto", AllowAuto: true, AllowNegative: true}
+	sizeAlways  = LimitFlag{Unit: SizeLimit, Default: "256MiB", Max: 4 << 30}
+	sizeAtLeast = LimitFlag{Unit: SizeLimit, Default: "1GiB", Min: 1 << 20}
+	pixels      = LimitFlag{Unit: PixelLimit, Default: "100MP", Max: 1 << 30}
+	count       = LimitFlag{Unit: CountLimit, Default: "10", AllowNone: true}
+	queue       = LimitFlag{Unit: CountLimit, Default: "none", AllowNone: true, AllowNegative: true}
+	countRange  = LimitFlag{Unit: CountLimit, Default: "auto", AllowAuto: true, Min: 1, Max: 6}
 )
 
 func TestLimitFlag(t *testing.T) {
@@ -66,6 +67,9 @@ func TestLimitFlag(t *testing.T) {
 		{name: "stream size of 0", spec: sizeAlways, text: "0", want: 256 << 20, wantShown: "256MiB", wantNotice: "0 means the default, 256MiB: remove it, or write 256MiB"},
 		{name: "negative stream size", spec: sizeAlways, text: "-1", wantErr: "cannot be negative"},
 
+		{name: "size under the smallest", spec: sizeAtLeast, text: "5kb", wantErr: "5kb is under the smallest value, 1 MiB; give a size such as 50MB or 1GiB"},
+		{name: "size of 0 under the smallest", spec: sizeAtLeast, text: "0", wantErr: "0 is under the smallest value, 1 MiB"},
+		{name: "empty size with a smallest", spec: sizeAtLeast, text: "", want: 1 << 30, wantShown: "1GiB"},
 		{name: "megapixels", spec: pixels, text: "200MP", want: 200_000_000},
 		{name: "megapixels in lower case", spec: pixels, text: "200mp", want: 200_000_000},
 		{name: "megapixels with a decimal", spec: pixels, text: "12.5MP", want: 12_500_000},

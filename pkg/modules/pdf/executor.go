@@ -29,7 +29,7 @@ import (
 // concurrent use. The zero value uses litho's default limits and HTTP client,
 // and remediates, renders and redacts without the system's fonts.
 type Processor struct {
-	limits litho.Limits
+	limits models.Limits
 	fonts  litho.RemediateOption
 	// renderFonts draws the fonts a document does not embed, and bounds their
 	// glyphs for a redaction. litho bundles no font program: without it, such
@@ -40,6 +40,10 @@ type Processor struct {
 	textFonts  litho.FontSource
 	httpClient func(ctx context.Context) *http.Client
 	files      fileConcurrency
+	// pool is the memory all requests share, nil when they share none.
+	pool *litho.MemoryPool
+	// sharedMemory is the size of the pool, 0 without a bound.
+	sharedMemory int64
 	// configured holds the limits as the operator wrote them, for the
 	// messages.
 	configured configuredLimits
@@ -68,6 +72,19 @@ type document struct {
 	filename string
 }
 
+// FailOnLimitReachedFormField is the form field of [FailOnLimitReached].
+const FailOnLimitReachedFormField = "failOnLimitReached"
+
+// RunOption changes how [Processor.Run] runs its stages.
+type RunOption func(*runOutcome)
+
+// FailOnLimitReached, when fail is true, answers a 400 error where a stage
+// would draw a picture past a limit at a lower resolution, or leave it out,
+// and warn.
+func FailOnLimitReached(fail bool) RunOption {
+	return func(o *runOutcome) { o.failOnLimitReached = fail }
+}
+
 // Run runs stages on the PDFs at inputPaths, in order, and returns the paths
 // of the resulting PDFs. files maps the uploaded filenames the stages read to
 // their paths on disk.
@@ -85,9 +102,16 @@ type document struct {
 // wrong password, returns a 400 error naming the stage and the document.
 //
 // A "remediate" stage sets the [ResidualHeader] and [RolledBackHeader] output
-// headers, summed over the documents, and logs the details of each.
-func (p *Processor) Run(ctx *api.Context, stages Stages, inputPaths []string, files map[string]string) ([]string, error) {
-	outcome := new(remediationOutcome)
+// headers, summed over the documents, and logs the details of each. What a
+// stage leaves out of a page, or draws other than the PDF asks, goes to the
+// warnings of the output and to the logs.
+func (p *Processor) Run(ctx *api.Context, stages Stages, inputPaths []string, files map[string]string, opts ...RunOption) ([]string, error) {
+	p.shareRequestMemory(ctx)
+
+	outcome := new(runOutcome)
+	for _, opt := range opts {
+		opt(outcome)
+	}
 
 	paths, err := p.run(ctx, stages, inputPaths, files, outcome)
 	if err != nil {
@@ -98,11 +122,46 @@ func (p *Processor) Run(ctx *api.Context, stages Stages, inputPaths []string, fi
 		ctx.SetOutputHeader(ResidualHeader, strconv.Itoa(outcome.residual))
 		ctx.SetOutputHeader(RolledBackHeader, strconv.Itoa(outcome.rolledBack))
 	}
+	ctx.AddWarnings(outcome.warnings...)
 
 	return paths, nil
 }
 
-func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, files map[string]string, outcome *remediationOutcome) ([]string, error) {
+// ShareMemory returns a copy of ctx whose litho work takes its memory from
+// what all requests share, --shared-max-memory (env SHARED_MAX_MEMORY). The
+// work waits when there is not enough, and what it opens counts until it is
+// closed. The work under one copy takes its turn as one request.
+func (p *Processor) ShareMemory(ctx context.Context) context.Context {
+	return litho.ContextWithMemoryPool(ctx, p.pool)
+}
+
+// shareRequestMemory has the work under ctx share memory, see
+// [Processor.ShareMemory].
+func (p *Processor) shareRequestMemory(ctx *api.Context) {
+	// A context built as a literal embeds none.
+	if ctx.Context != nil {
+		ctx.Context = p.ShareMemory(ctx.Context)
+	}
+}
+
+// SharedMemory returns the bytes of memory all requests share, or 0 when
+// nothing bounds them. See [Processor.ShareMemory].
+func (p *Processor) SharedMemory() int64 {
+	return p.sharedMemory
+}
+
+// Limits returns the budgets litho reads a PDF under, the --pdf-max-* flags.
+func (p *Processor) Limits() models.Limits {
+	return p.limits
+}
+
+// ImagePixelLimit returns the largest picture Gotenberg decodes,
+// --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS).
+func (p *Processor) ImagePixelLimit() gotenberg.Limit {
+	return p.configured.imagePixels
+}
+
+func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, files map[string]string, outcome *runOutcome) ([]string, error) {
 	docs := make([]document, len(inputPaths))
 	for i, path := range inputPaths {
 		docs[i] = document{path: path, filename: ctx.OriginalFilename(path)}
@@ -178,7 +237,7 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 	var read []string
 	switch s := final.(type) {
 	case *renderStage:
-		read, err = p.render(ctx, s, docs, finalPassword(stages, password))
+		read, err = p.render(ctx, s, docs, finalPassword(stages, password), outcome)
 	case *extractAttachmentsStage:
 		read, err = p.extractAttachments(ctx, s, docs, finalPassword(stages, password), room)
 	case *extractTextStage:
@@ -222,12 +281,23 @@ func finalPassword(stages Stages, inputPassword string) string {
 // compose, which reshape the list of documents, and after a stage that
 // changes the page
 // count, so that every page range in a run counts the same pages.
+//
+// A run that decrypts also stops before a signature or a timestamp. litho
+// signs an encrypted PDF under its own encryption, and refuses to sign one it
+// decrypts in the same pipeline ([litho.ErrSignFullRewriteIncompatible]). The
+// next run reads the decrypted file the stages wrote, and signs that.
 func runEnd(stages Stages, start int) int {
+	_, decrypts := stages[start].(*decryptStage)
+
 	end := start
 	for end < len(stages) {
 		switch stages[end].(type) {
 		case *mergeStage, *splitStage, *composeStage:
 			return end
+		case *signStage, *timestampStage:
+			if decrypts {
+				return end
+			}
 		case *selectStage, *deleteStage, *insertStage:
 			return end + 1
 		}
@@ -306,7 +376,7 @@ func (p *Processor) write(ctx *api.Context, pipeline *litho.Pipeline, ops []stri
 	}
 
 	writeCtx := litho.ContextWithHTTPClient(spanCtx, client)
-	var dropped []litho.DroppedSignature
+	var dropped []models.DroppedSignature
 	_, err = pipeline.WriteTo(writeCtx, out, append(opts, litho.WithPipelineTempDir(ctx.DirPath()), litho.WithDroppedSignatures(&dropped))...)
 
 	closeErr := out.Close()
@@ -397,7 +467,7 @@ func (p *Processor) merge(ctx *api.Context, s *mergeStage, docs []document, pass
 		})
 	default:
 		pipeline = litho.NewPipeline().Open(readers[0]).Merge(readers[1:], litho.WithBookmarks(litho.BookmarkOptions{
-			Handling:       litho.BookmarkUpdate,
+			Handling:       models.BookmarkUpdate,
 			WrapEachSource: true,
 			SourceLabels:   fileBookmarkLabels(ctx, s.FileBookmarks, readers, docs),
 		}))
@@ -405,7 +475,7 @@ func (p *Processor) merge(ctx *api.Context, s *mergeStage, docs []document, pass
 
 	merged, err := p.write(ctx, pipeline, []string{"merge"}, docs[0].filename, signatureRemoval(s)...)
 	if err != nil {
-		return nil, &stageError{op: "merge", filename: docs[0].filename, err: err}
+		return nil, &stageError{op: "merge", filename: failedSource(err, readers, docs), err: err}
 	}
 
 	return []document{merged}, nil
@@ -526,10 +596,24 @@ func (p *Processor) compose(ctx *api.Context, s *composeStage, docs []document, 
 
 	composed, err := p.write(ctx, pipeline, []string{"compose"}, docs[0].filename, signatureRemoval(s)...)
 	if err != nil {
-		return nil, failed(err)
+		return nil, &stageError{op: "compose", filename: failedSource(err, readers, docs), err: err}
 	}
 
 	return []document{composed}, nil
+}
+
+// failedSource names the document of docs, each read by the reader of the same
+// index, that made writing them as one fail: the encrypted one when err tells
+// the output cannot keep its encryption, else the first.
+func failedSource(err error, readers []*litho.Reader, docs []document) string {
+	if errors.Is(err, litho.ErrEncryptionDropped) {
+		i := slices.IndexFunc(readers, (*litho.Reader).IsEncrypted)
+		if i >= 0 {
+			return docs[i].filename
+		}
+	}
+
+	return docs[0].filename
 }
 
 // pointsPerInch converts the inches of a compose stage's page size to the
@@ -609,7 +693,7 @@ func (p *Processor) splitOne(ctx *api.Context, s *splitStage, d document, passwo
 	for _, spec := range s.Ranges {
 		err = validatePages(spec, pageCount)
 		if err != nil {
-			return nil, err
+			return nil, pageOptionError("ranges", spec, err)
 		}
 	}
 
@@ -667,7 +751,7 @@ func splitGroups(s *splitStage, pageCount int) iter.Seq2[[]int, error] {
 		}
 
 		for _, part := range s.Ranges {
-			pages, err := parsePages(part, pageCount)
+			pages, err := optionPages("ranges", part, pageCount)
 			if !yield(pages, err) || err != nil {
 				return
 			}
@@ -676,7 +760,7 @@ func splitGroups(s *splitStage, pageCount int) iter.Seq2[[]int, error] {
 }
 
 // runEach runs a run of stages on every document.
-func (p *Processor) runEach(ctx *api.Context, run Stages, docs []document, password string, encryptionHandled bool, files map[string]string, outcome *remediationOutcome) ([]document, error) {
+func (p *Processor) runEach(ctx *api.Context, run Stages, docs []document, password string, encryptionHandled bool, files map[string]string, outcome *runOutcome) ([]document, error) {
 	out := make([]document, len(docs))
 
 	err := p.forEachInputPathIndexed(ctx, documentPaths(docs), func(i int, _ string) error {
@@ -715,7 +799,7 @@ func removeConsumed(ctx *api.Context, d document, files map[string]string) {
 
 // runOne runs a run of stages on one document through a single litho
 // pipeline. encryptionHandled tells that the stages decrypt or encrypt.
-func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password string, encryptionHandled bool, files map[string]string, outcome *remediationOutcome) (document, error) {
+func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password string, encryptionHandled bool, files map[string]string, outcome *runOutcome) (document, error) {
 	r, err := p.open(ctx, ctx.Log(), d.path, password)
 	if err != nil {
 		return document{}, &stageError{op: run[0].op(), filename: d.filename, err: err}
@@ -737,7 +821,7 @@ func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password st
 		}
 	}
 
-	env := &runEnv{processor: p, logger: ctx.Log(), pageCount: pageCount, files: files, source: r}
+	env := &runEnv{processor: p, logger: ctx.Log(), filename: d.filename, outcome: outcome, pageCount: pageCount, files: files, source: r}
 	defer env.close()
 
 	pipeline := litho.NewPipeline().Open(r)
@@ -753,7 +837,7 @@ func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password st
 	for i, s := range run {
 		switch s := s.(type) {
 		case *selectStage:
-			pages, err := parsePages(s.Pages, pageCount)
+			pages, err := optionPages("pages", s.Pages, pageCount)
 			if err != nil {
 				return document{}, &stageError{op: s.op(), filename: d.filename, err: err}
 			}
@@ -825,6 +909,18 @@ func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password st
 			return document{}, &stageError{op: run[len(run)-1].op(), filename: d.filename, err: &stageInputError{message: "the PDF is signed and damaged, and any edit rewrites it while repairing it, which would remove its signatures"}}
 		}
 
+		// The encrypted PDF is the one a stage takes pages from, not the
+		// document it writes.
+		if errors.Is(err, litho.ErrEncryptionDropped) {
+			for _, s := range run {
+				for _, name := range s.files() {
+					if slices.Contains(env.encryptedFiles, name) {
+						return document{}, &stageError{op: s.op(), filename: name, err: err}
+					}
+				}
+			}
+		}
+
 		// The stage that applied a failed edit, whose error wraps it, is not
 		// the one that queued it.
 		if e := editError(err); e != nil {
@@ -857,6 +953,11 @@ func (p *Processor) runOne(ctx *api.Context, run Stages, d document, password st
 
 	if env.report != nil {
 		outcome.add(ctx, d.filename, env.report, env.reportProfiles)
+	}
+
+	// A document tagged already has what the stage is for.
+	if env.tagging != nil && env.tagging.Skipped != nil && !errors.Is(env.tagging.Skipped, litho.ErrAutoTagAlreadyTagged) {
+		outcome.warn(ctx, ctx.Log(), "autotag", d.filename, warningNotTagged, 1, fmt.Sprintf("document left without tags: %s", env.tagging.Skipped))
 	}
 
 	return out, nil
@@ -958,11 +1059,52 @@ const ResidualHeader = "Gotenberg-Remediation-Residual"
 // discarded because they changed the content beyond its tolerance.
 const RolledBackHeader = "Gotenberg-Remediation-Rolled-Back"
 
-// remediationOutcome sums the remediation reports of the documents of a run.
-type remediationOutcome struct {
+// The codes of the warnings of the stages, in [api.WarningsHeader]. litho's are
+// the ones a conversion gives for the same loss.
+const (
+	warningImageReduced      = "image-reduced"
+	warningMissingGlyph      = string(models.WarningMissingGlyph)
+	warningNotTagged         = "not-tagged"
+	warningPictureUnreadable = string(models.WarningPictureUnreadable)
+)
+
+// runOutcome sums what the stages of a run say of its documents.
+type runOutcome struct {
 	mu         sync.Mutex
 	residual   int
 	rolledBack int
+	warnings   []string
+
+	failOnLimitReached bool
+}
+
+// refusePictures returns the error of count pictures that a stage changed
+// because of limit, when the request asks to fail rather than to warn.
+func (o *runOutcome) refusePictures(count int, limit string) error {
+	if !o.failOnLimitReached || count == 0 {
+		return nil
+	}
+
+	return &stageInputError{message: fmt.Sprintf("%d image(s) cannot be drawn at their full resolution, damaged or past %s; send smaller images, raise the limit, or remove the '%s' form field to accept them reduced", count, limit, FailOnLimitReachedFormField)}
+}
+
+// warn adds a warning when count is not 0, and logs it with message: what the
+// op stage did count times on the document named filename.
+func (o *runOutcome) warn(ctx context.Context, logger *slog.Logger, op, filename, code string, count int, message string) {
+	if count == 0 {
+		return
+	}
+
+	o.mu.Lock()
+	o.warnings = append(o.warnings, code)
+	o.mu.Unlock()
+
+	logger.WarnContext(ctx, message,
+		slog.String("stage", op),
+		slog.String("filename", filename),
+		slog.String("code", code),
+		slog.Int("count", count),
+	)
 }
 
 // remediatedProfiles names the profiles a remediation targets: target, the
@@ -973,7 +1115,7 @@ type remediatedProfiles struct {
 }
 
 // of returns the profile a residual violation of the standard spec, a
-// [litho.Violation] Specification, belongs to. ISO 14289 states the PDF/UA
+// [models.Violation] Specification, belongs to. ISO 14289 states the PDF/UA
 // requirements, and ISO 32005 the structure rules PDF/UA-2 applies; every
 // other standard belongs to the PDF/A side, the Factur-X rules included.
 func (p remediatedProfiles) of(spec string) string {
@@ -987,7 +1129,7 @@ func (p remediatedProfiles) of(spec string) string {
 // add sums report, and logs what it says of the document named filename,
 // remediated to profiles: a warning when the output falls short of a profile,
 // its residual grouped by profile.
-func (o *remediationOutcome) add(ctx *api.Context, filename string, report *litho.RemediationReport, profiles remediatedProfiles) {
+func (o *runOutcome) add(ctx *api.Context, filename string, report *models.RemediationReport, profiles remediatedProfiles) {
 	o.mu.Lock()
 	o.residual += len(report.Residual)
 	o.rolledBack += len(report.RolledBack)
@@ -1035,18 +1177,48 @@ func documentPaths(docs []document) []string {
 type runEnv struct {
 	processor *Processor
 	// logger is the request's, which the documents the run opens log to.
-	logger    *slog.Logger
+	logger *slog.Logger
+	// filename names the document the run edits, and outcome takes the
+	// warnings about it.
+	filename  string
+	outcome   *runOutcome
 	pageCount int
 	files     map[string]string
 	readers   []*litho.Reader
+	// encryptedFiles names the files opened so far that are encrypted.
+	encryptedFiles []string
 	// report is what the remediation of the document said, if any, and
 	// reportProfiles the profiles it remediated to.
-	report         *litho.RemediationReport
+	report         *models.RemediationReport
 	reportProfiles remediatedProfiles
+	// tagging is what autotag did, if the run has it, once the document is
+	// written.
+	tagging *models.AutoTagReport
 	// source is the document the run edits, and attachments the attach and
 	// detach stages the run applied to it so far, in order.
 	source      *litho.Reader
 	attachments []attachmentChange
+	// title is the title the run gave the document so far, empty once it
+	// cleared the metadata, or nil when it left the source's.
+	title *string
+}
+
+// hasTitle reports whether the document states a title, as the run has staged
+// it. A blank one counts as none.
+func (env *runEnv) hasTitle(ctx context.Context) (bool, error) {
+	if env.title != nil {
+		return strings.TrimSpace(*env.title) != "", nil
+	}
+
+	metadata, err := env.source.Metadata(ctx)
+	if errors.Is(err, litho.ErrNoMetadata) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the metadata: %w", err)
+	}
+
+	return strings.TrimSpace(metadata["Title"]) != "", nil
 }
 
 // attachmentChange is a file an attach stage embeds, or a detach stage
@@ -1089,7 +1261,7 @@ func (env *runEnv) pages(spec string) ([]int, error) {
 		return nil, nil
 	}
 
-	return parsePages(spec, env.pageCount)
+	return optionPages("pages", spec, env.pageCount)
 }
 
 // read returns the content of an uploaded file.
@@ -1115,11 +1287,19 @@ func (env *runEnv) openFile(ctx context.Context, name string) (*litho.Reader, er
 	}
 
 	r, err := env.processor.open(ctx, env.logger, path, "")
+	if errors.Is(err, litho.ErrInvalidPassword) {
+		// The password of a decrypt stage opens the document the run edits,
+		// not the files its stages name.
+		return nil, &stageInputError{message: fmt.Sprintf("the PDF 'source' names, %q, needs a password to open; decrypt it first, in a request to /forms/pdf/decrypt", name)}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("file %q: %w", name, err)
+		return nil, &sourceError{name: name, err: err}
 	}
 
 	env.readers = append(env.readers, r)
+	if r.IsEncrypted() {
+		env.encryptedFiles = append(env.encryptedFiles, name)
+	}
 
 	return r, nil
 }

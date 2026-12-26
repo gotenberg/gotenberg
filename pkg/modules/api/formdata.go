@@ -72,6 +72,18 @@ func (f *formFields) wasRead(key string) bool {
 	return f.read[key]
 }
 
+// names returns the fields a route read, sorted.
+func (f *formFields) names() []string {
+	if f == nil {
+		return nil
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(f.read))
+}
+
 // RejectUnknown populates an error for every value form field no binding of
 // the request read so far, so that a misspelled or removed field answers 400
 // rather than being ignored. Call it last, once the route has bound every
@@ -79,7 +91,8 @@ func (f *formFields) wasRead(key string) bool {
 // reads before the route runs, is never unknown.
 //
 // hint returns how to fix a field, such as the field or the stage that
-// replaced one of an earlier major version, or "" for none. value is the
+// replaced one of an earlier major version, or "" for none: the message then
+// names the field a typo, or another route, suggests. value is the
 // field's first value, which the fix may name, and "" for a file field. file
 // tells a file field, the multipart field files arrived under, from a value
 // field. Routes
@@ -111,7 +124,11 @@ func (form *FormData) RejectUnknown(hint func(field, value string, file bool) st
 		}
 
 		message := fmt.Sprintf("form field '%s' is unknown to this route", key)
-		if h := fix(key, value, false); h != "" {
+		h := fix(key, value, false)
+		if h == "" {
+			h = form.unknownFieldHint(key)
+		}
+		if h != "" {
 			message += "; " + h
 		}
 
@@ -751,11 +768,19 @@ func (form *FormData) MandatoryPaths(extensions []string, target *[]string) *For
 		return form
 	}
 
-	form.append(
-		fmt.Errorf("no form file found for extensions: %v", extensions),
-	)
+	want := "that this route reads"
+	if len(extensions) <= maxFilesInMessage {
+		want = "with the extension " + OrList(extensions)
+	}
+
+	form.append(fmt.Errorf("no file %s%s", want, form.receivedFiles()))
 
 	return form
+}
+
+// Files returns the paths of the form data files by filename.
+func (form *FormData) Files() map[string]string {
+	return maps.Clone(form.files)
 }
 
 // Strings binds every value submitted for key, in submission order. A field
@@ -829,9 +854,20 @@ func (form *FormData) receivedName(disk, fallback string) string {
 	return fallback
 }
 
-// append adds an error to the list of errors.
+// append adds an error to the list of errors. A form field gives one error: a
+// value that does not parse would also fail the bounds that the caller checks
+// after it, and hide the reason.
 func (form *FormData) append(err error) {
 	list, _ := form.errors.(formErrors)
+
+	if invalid, ok := errors.AsType[*invalidFieldError](err); ok {
+		for _, earlier := range list {
+			if other, ok := errors.AsType[*invalidFieldError](earlier); ok && other.key == invalid.key {
+				return
+			}
+		}
+	}
+
 	list = append(list, err)
 	form.errors = list
 }
@@ -916,7 +952,7 @@ func (form *FormData) mandatoryPath(filename string, target *string) *FormData {
 	}
 
 	form.append(
-		fmt.Errorf("form file '%s' is required", filename),
+		fmt.Errorf("form file '%s' is required%s", filename, form.receivedFiles()),
 	)
 
 	return form

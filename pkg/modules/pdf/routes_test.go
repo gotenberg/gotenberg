@@ -760,7 +760,7 @@ func TestFormRoute(t *testing.T) {
 	// A selection past the last page is the client's mistake, as on rotate.
 	_, _, err := serve(t, formRoute(testProcessor()), map[string][]string{"pages": {"3"}}, "multi.pdf")
 	status, message := api.ParseError(err)
-	if status != http.StatusBadRequest || !strings.HasPrefix(message, "Stage 'form' failed on 'multi.pdf': form field 'pages': ") {
+	if status != http.StatusBadRequest || !strings.HasPrefix(message, "Stage 'form' failed on 'multi.pdf': \"pages\" is invalid (got \"3\"): page 3 out of range [1, 2]") {
 		t.Fatalf("bad selection: got %d %q", status, message)
 	}
 }

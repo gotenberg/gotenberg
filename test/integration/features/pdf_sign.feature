@@ -71,6 +71,51 @@ Feature: /forms/pdf/sign
     Then the response status code should be 200
     Then the response PDF(s) should NOT be signed
 
+  Scenario: POST /forms/pdf/pipe (Decrypt, Then Sign)
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/encrypt" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_3.pdf | file   |
+      | userPassword              | foo                  | field  |
+      | ownerPassword             | bar                  | field  |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    Then the response PDF(s) should be encrypted
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | teststore/foo.pdf                                                                           | file  |
+      | files  | testdata/pem/cert.pem                                                                       | file  |
+      | files  | testdata/pem/key.pem                                                                        | file  |
+      | stages | [{"op":"decrypt","password":"nope"},{"op":"sign","certificate":"cert.pem","key":"key.pem"}] | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'decrypt' failed on 'foo.pdf': the PDF is encrypted, and the 'password' is missing or wrong
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | teststore/foo.pdf                                                                                                                                                                 | file  |
+      | files  | testdata/pem/cert.pem                                                                                                                                                             | file  |
+      | files  | testdata/pem/key.pem                                                                                                                                                              | file  |
+      | stages | [{"op":"decrypt","password":"foo"},{"op":"stamp-text","text":"APPROVED"},{"op":"sign","certificate":"cert.pem","key":"key.pem"},{"op":"timestamp","timestampUrl":"{helper}/tsa"}] | field |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the response PDF(s) should NOT be encrypted
+    Then the response PDF(s) should be signed
+
+  Scenario: POST /forms/pdf/pipe (Decrypt, Then Timestamp)
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/encrypt" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf | file   |
+      | userPassword              | foo                 | field  |
+      | Gotenberg-Output-Filename | foo                 | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | teststore/foo.pdf                                                                    | file  |
+      | stages | [{"op":"decrypt","password":"foo"},{"op":"timestamp","timestampUrl":"{helper}/tsa"}] | field |
+    Then the response status code should be 200
+    Then the response PDF(s) should NOT be encrypted
+    Then the response PDF(s) should be signed
+
   Scenario: POST /forms/pdf/sign (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/sign" endpoint with the following form data and header(s):
@@ -88,7 +133,7 @@ Feature: /forms/pdf/sign
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form file 'key.pem' is required
+      Invalid form data: form file 'key.pem' is required; the request has 'cert.pem', 'page_1.pdf'
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/sign" endpoint with the following form data and header(s):
       | files        | testdata/page_1.pdf   | file  |
@@ -121,16 +166,6 @@ Feature: /forms/pdf/sign
     Then the response body should match string:
       """
       Invalid form data: form field 'stages' is invalid: stage 1: only one "sign" stage is allowed
-      """
-    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
-      | files  | testdata/page_1.pdf                                                                                                                                | file  |
-      | files  | testdata/pem/cert.pem                                                                                                                              | file  |
-      | files  | testdata/pem/key.pem                                                                                                                               | file  |
-      | stages | [{"op":"decrypt","password":"foo"},{"op":"sign","certificate":"cert.pem","key":"key.pem"},{"op":"timestamp","timestampUrl":"https://tsa.example"}] | field |
-    Then the response status code should be 400
-    Then the response body should match string:
-      """
-      Invalid form data: form field 'stages' is invalid: "decrypt" cannot be combined with "sign" or "timestamp": a PDF that was encrypted cannot be signed in the request that decrypts it; decrypt it in a request of its own, then sign the result
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/timestamp" endpoint with the following form data and header(s):
       | files        | testdata/page_1.pdf | file  |

@@ -1,9 +1,7 @@
 package gotenberg
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -23,8 +21,8 @@ const (
 	// FeatureLibreOffice is LibreOffice, its process and its routes.
 	FeatureLibreOffice Feature = "libreoffice"
 
-	// FeatureConvert is the conversion of documents without LibreOffice. No
-	// module provides it, so turning it off has no effect.
+	// FeatureConvert is the /forms/convert routes, which start neither
+	// Chromium nor LibreOffice.
 	FeatureConvert Feature = "convert"
 
 	// FeaturePdf is the /forms/pdf routes.
@@ -58,7 +56,7 @@ var features = []struct {
 // AddDisableFlag adds the flag that turns features off to fs. Every module
 // reads it with [ParsedFlags.Disabled].
 func AddDisableFlag(fs *flag.FlagSet) {
-	fs.StringSlice(disableFlag, []string{}, "Turn features off: chromium, libreoffice, convert (the conversion without LibreOffice, which this version does not have), pdf (the /forms/pdf routes), stages (the stages field of the Chromium and LibreOffice routes), webhook, download-from - supports multiple values. An engine turned off never starts, and its routes answer 404")
+	fs.StringSlice(disableFlag, []string{}, "Turn features off: chromium, libreoffice, convert (the /forms/convert routes), pdf (the /forms/pdf routes), stages (the stages field of the conversion routes), webhook, download-from - supports multiple values. An engine turned off never starts, and its routes answer 404")
 }
 
 // DeprecateDisableFlag deprecates the older flag of fs that turns feature off.
@@ -105,18 +103,6 @@ func (f *ParsedFlags) ValidateDisabled() error {
 	}
 
 	return nil
-}
-
-// LogDisabled tells the operator which of the features they turned off this
-// version of Gotenberg does not have.
-func (f *ParsedFlags) LogDisabled(ctx context.Context, logger *slog.Logger) {
-	if slices.Contains(f.disabledFeatures(), FeatureConvert) {
-		logger.InfoContext(ctx,
-			fmt.Sprintf("%s: this version of Gotenberg has no '%s' to turn off; the value has no effect", FlagAndEnvVar(disableFlag), FeatureConvert),
-			slog.String("flag", "--"+disableFlag),
-			slog.String("env", EnvVarName(disableFlag)),
-		)
-	}
 }
 
 // disabledFeatures returns the values of the flag that turns features off,

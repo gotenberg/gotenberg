@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	runtimedebug "runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,21 @@ func TestGoMemoryLimit(t *testing.T) {
 				t.Errorf("got %d %t, want %d %t", got, ok, tc.want, tc.wantOk)
 			}
 		})
+	}
+}
+
+func TestAutoSharedMemory(t *testing.T) {
+	previous := runtimedebug.SetMemoryLimit(-1)
+	t.Cleanup(func() { runtimedebug.SetMemoryLimit(previous) })
+
+	runtimedebug.SetMemoryLimit(math.MaxInt64)
+	if got := AutoSharedMemory(); got != 0 {
+		t.Errorf("without a limit: got %d, want 0", got)
+	}
+
+	runtimedebug.SetMemoryLimit(8 << 30)
+	if got := AutoSharedMemory(); got != 7<<30 {
+		t.Errorf("under 8 GiB: got %d, want %d", got, int64(7<<30))
 	}
 }
 
@@ -291,5 +307,21 @@ func TestParsedFlags_StdLogFormat(t *testing.T) {
 				t.Errorf("got %q %t, want %q %t", format, gcp, tc.wantFormat, tc.wantGcp)
 			}
 		})
+	}
+}
+
+func TestParsedFlags_unreachableLimits(t *testing.T) {
+	fs := flag.NewFlagSet("tests", flag.ContinueOnError)
+	for _, name := range []string{"chromium-max-memory", "libreoffice-max-memory", "shared-max-memory"} {
+		AddLimitFlag(fs, name, LimitFlag{Unit: SizeLimit, Default: "none", AllowNone: true}, "")
+	}
+	if err := fs.Parse([]string{"--libreoffice-max-memory=8GiB", "--shared-max-memory=512MiB"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := (&ParsedFlags{FlagSet: fs}).unreachableLimits(1 << 30)
+	want := []string{"--libreoffice-max-memory (LIBREOFFICE_MAX_MEMORY) is 8GiB, more than the 1024 MiB of memory of the container: the container runs out first, so lower it"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

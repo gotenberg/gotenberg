@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 // listenForNetworkActivity accumulates per-conversion network activity into
@@ -179,10 +180,10 @@ type eventRequestPausedOptions struct {
 	localPage           string
 	outbound            *gotenberg.OutboundPolicy
 	allowedFilePrefixes []string
-	extraHttpHeaders    []ExtraHttpHeader
-	// scopeBudget is shared by every scope match of the conversion, across all
-	// the paused requests of its page and iframes.
-	scopeBudget *scopeMatchBudget
+	extraHttpHeaders    []api.ExtraHttpHeader
+	// headerSelector is shared by every request of the conversion, those of its
+	// iframes too: they share the time the scopes may take.
+	headerSelector *api.ExtraHttpHeaderSelector
 	// sessions counts the paused requests that wait for their answer.
 	sessions *tabSessions
 	// failures records an extra HTTP header Chromium refuses, and an address
@@ -209,7 +210,7 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 	if len(options.extraHttpHeaders) == 0 {
 		logger.DebugContext(ctx, "no extra HTTP headers")
 	} else {
-		logger.DebugContext(ctx, fmt.Sprintf("extra HTTP headers: %s", extraHttpHeaderNames(options.extraHttpHeaders)))
+		logger.DebugContext(ctx, fmt.Sprintf("extra HTTP headers: %s", api.ExtraHttpHeaderNames(options.extraHttpHeaders)))
 	}
 
 	chromedp.ListenTarget(ctx, func(ev any) {
@@ -307,54 +308,9 @@ func listenForEventRequestPaused(ctx context.Context, logger *slog.Logger, optio
 
 				req := fetch.ContinueRequest(e.RequestID)
 
-				var extraHttpHeadersToSet []ExtraHttpHeader
-				if len(options.extraHttpHeaders) > 0 {
-					// The user wants to set extra HTTP headers.
-
-					// First, we have to check if at least one header has to be
-					// set for the current request.
-					for _, header := range options.extraHttpHeaders {
-						// This goroutine outlives the response: nothing cancels an
-						// in-flight match, so stop as soon as the conversion is over.
-						select {
-						case <-ctx.Done():
-							return
-						default:
-						}
-
-						if header.Scope == nil {
-							// Non-scoped header.
-							logger.DebugContext(ctx, fmt.Sprintf("extra HTTP header '%s' will be set for request URL '%s'", header.Name, requestURL))
-							extraHttpHeadersToSet = append(extraHttpHeadersToSet, header)
-							continue
-						}
-
-						if !options.scopeBudget.tryAcquire() {
-							// Treat the remaining scoped headers as non-matching rather
-							// than spending more CPU on a request the client may already
-							// have given up on.
-							logger.WarnContext(ctx, fmt.Sprintf("scope matching budget of %s exhausted, extra HTTP header '%s' and any subsequent scoped header will not be set; simplify the 'scope' patterns or reduce the number of scoped headers", scopeMatchBudgetPerConversion, header.Name))
-							break
-						}
-
-						matchStart := time.Now()
-						ok, err := gotenberg.MatchPattern(header.Scope, e.Request.URL)
-						options.scopeBudget.consume(time.Since(matchStart))
-
-						switch {
-						case err != nil:
-							logger.ErrorContext(ctx, fmt.Sprintf("fail to match extra HTTP header '%s' scope with URL '%s': %s", header.Name, requestURL, err))
-						case ok:
-							logger.DebugContext(ctx, fmt.Sprintf("extra HTTP header '%s' (scoped) will be set for request URL '%s'", header.Name, requestURL))
-							extraHttpHeadersToSet = append(extraHttpHeadersToSet, header)
-						default:
-							logger.DebugContext(ctx, fmt.Sprintf("scoped extra HTTP header '%s' (scoped) will not be set for request URL '%s'", header.Name, requestURL))
-						}
-					}
-				}
-
+				extraHttpHeadersToSet := options.headerSelector.Select(ctx, e.Request.URL)
 				if len(extraHttpHeadersToSet) > 0 {
-					logger.DebugContext(ctx, fmt.Sprintf("setting extra HTTP headers for request URL '%s': %s", requestURL, extraHttpHeaderNames(extraHttpHeadersToSet)))
+					logger.DebugContext(ctx, fmt.Sprintf("setting extra HTTP headers for request URL '%s': %s", requestURL, api.ExtraHttpHeaderNames(extraHttpHeadersToSet)))
 
 					originalHeaders := e.Request.Headers
 					headers := make(map[string]string)
@@ -478,18 +434,6 @@ func listenForEventResponseReceived(
 			}
 		}
 	})
-}
-
-// extraHttpHeaderNames returns the names of headers, for the logs, which
-// leave the values out: they may hold credentials, such as an Authorization
-// header's.
-func extraHttpHeaderNames(headers []ExtraHttpHeader) string {
-	names := make([]string, len(headers))
-	for i, header := range headers {
-		names[i] = header.Name
-	}
-
-	return strings.Join(names, ", ")
 }
 
 // statusLine returns an HTTP status code with its reason phrase: the standard

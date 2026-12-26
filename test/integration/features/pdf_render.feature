@@ -175,3 +175,14 @@ Feature: /forms/pdf/render
       """
       Invalid form data: render: "dpi" must be at least 1, got -72
       """
+
+  Scenario: POST /forms/pdf/render (Picture Over The Limit)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | PDF_MAX_IMAGE_PIXELS | 1000 |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/render" endpoint with the following form data and header(s):
+      | files | testdata/progressive_jpeg.pdf | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'render' failed on 'progressive_jpeg.pdf': page 1 has 1 image(s) too large to draw; send smaller images, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels, or --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 256MiB
+      """

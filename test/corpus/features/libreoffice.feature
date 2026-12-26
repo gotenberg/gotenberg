@@ -219,7 +219,7 @@ Feature: LibreOffice corpus
     Then the response status code should be 400
     Then the response body should contain string:
       """
-      Invalid form data: no form file found for extensions:
+      Invalid form data: no file that this route reads; the request has 'pic.webp'
       """
 
   Scenario Outline: Office formats convert with the documented pages and text

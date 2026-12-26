@@ -272,14 +272,14 @@ func TestForEachInputPathNeverThrottlesBelowOnePerRequest(t *testing.T) {
 	wg.Wait()
 }
 
-func TestForEachInputPathIsSequentialAtTheDefaultCeiling(t *testing.T) {
-	if defaultMaxConcurrency != 1 {
-		t.Fatalf("this test pins the default as a no-op, but defaultMaxConcurrency is %d", defaultMaxConcurrency)
+func TestForEachInputPathIsSequentialAtACeilingOfOne(t *testing.T) {
+	if got := autoMaxConcurrency(false); got != 1 {
+		t.Fatalf("autoMaxConcurrency(false) = %d, want 1: documents that share no memory run one after the other", got)
 	}
 
 	p := &Processor{files: newFileConcurrency(0)}
 
-	// At the default the helper must behave exactly like the sequential loops
+	// At one the helper must behave exactly like the sequential loops
 	// it replaced: files in input order, and no file attempted once one has
 	// failed.
 	var order []string

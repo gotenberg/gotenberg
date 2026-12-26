@@ -1,4 +1,4 @@
-package chromium
+package api
 
 import (
 	"strings"

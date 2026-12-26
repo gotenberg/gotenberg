@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 // resolvePdfOptions applies the cross-option constraints Chromium imposes
@@ -515,7 +516,7 @@ func disableJavaScriptActionFunc(logger *slog.Logger, disable bool) chromedp.Act
 	}
 }
 
-func setCookiesActionFunc(logger *slog.Logger, cookies []Cookie) chromedp.ActionFunc {
+func setCookiesActionFunc(logger *slog.Logger, cookies []api.Cookie) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		if len(cookies) == 0 {
 			logger.DebugContext(ctx, "no cookies to set")
@@ -551,7 +552,7 @@ func setCookiesActionFunc(logger *slog.Logger, cookies []Cookie) chromedp.Action
 				WithPath(cookie.Path).
 				WithSecure(cookie.Secure).
 				WithHTTPOnly(cookie.HttpOnly).
-				WithSameSite(cookie.SameSite).
+				WithSameSite(network.CookieSameSite(cookie.SameSite)).
 				WithExpires(&epochTime)
 
 			err := cookieParams.Do(ctx)
@@ -1168,7 +1169,7 @@ func (e *headerRefusedError) message() string {
 // refusedHeader returns the header of headers that err, the answer to
 // Fetch.continueRequest, refuses, or nil. The code alone does not tell: it is
 // also the one of a request that is already gone.
-func refusedHeader(err error, headers []ExtraHttpHeader) *headerRefusedError {
+func refusedHeader(err error, headers []api.ExtraHttpHeader) *headerRefusedError {
 	var cdpErr *cdproto.Error
 	if !errors.As(err, &cdpErr) || cdpErr.Code != cdpInvalidParams {
 		return nil

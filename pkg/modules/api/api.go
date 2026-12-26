@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/alexliesenfeld/health"
@@ -330,6 +331,11 @@ func (a *Api) Provision(ctx *gotenberg.Context) error {
 		maxRatio:   flags.MustInt64("api-archive-max-ratio"),
 	}
 
+	err := registerMediaTypes()
+	if err != nil {
+		return fmt.Errorf("register media types: %w", err)
+	}
+
 	outbound, err := gotenberg.NewOutboundPolicy(&flags, "api-download-from")
 	if err != nil {
 		return fmt.Errorf("create outbound policy: %w", err)
@@ -531,6 +537,10 @@ func (a *Api) Validate() error {
 
 	if a.bindIp != "" && net.ParseIP(a.bindIp) == nil {
 		err = errors.Join(err, fmt.Errorf("invalid value '%s' for %s: give an IP address such as 127.0.0.1 or ::1", a.bindIp, gotenberg.FlagAndEnvVar("api-bind-ip")))
+	}
+
+	if a.timeout <= 0 {
+		err = errors.Join(err, fmt.Errorf("invalid value '%s' for %s: give a duration above 0, such as 30s", a.timeout, gotenberg.FlagAndEnvVar("api-timeout")))
 	}
 
 	if a.archiveCfg.maxEntries <= 0 {
@@ -857,8 +867,14 @@ func (a *Api) Start() error {
 	// Start returns once the server accepts connections, or failed to.
 	ready := make(chan error, 1)
 	var listenOnce sync.Once
-	listening := func(err error) {
-		listenOnce.Do(func() { ready <- err })
+	// listening reports whether Start gets err, which it then returns.
+	listening := func(err error) (first bool) {
+		listenOnce.Do(func() {
+			ready <- err
+			first = true
+		})
+
+		return first
 	}
 
 	startConfig := echo.StartConfig{
@@ -949,13 +965,15 @@ func (a *Api) Start() error {
 			// Start an HTTP/2 Cleartext (non-HTTPS) server.
 			err = startConfig.Start(context.Background(), a.srv)
 		}
-		listening(err)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if !listening(err) && err != nil && !errors.Is(err, http.ErrServerClosed) {
 			a.logger.ErrorContext(context.Background(), err.Error())
 		}
 	}()
 
 	err = <-ready
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Errorf("listen on %s: %w; stop the program that uses this port, or set another one with %s", startConfig.Address, err, gotenberg.FlagAndEnvVar("api-port"))
+	}
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", startConfig.Address, err)
 	}

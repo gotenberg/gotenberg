@@ -194,6 +194,9 @@ func TestConvertRoute_Spreadsheets(t *testing.T) {
 			want := libreofficeapi.DefaultOptions()
 			tc.want(&want)
 
+			// A function has no value to compare.
+			got.OnWarning = nil
+
 			if got.String() != want.String() {
 				t.Errorf("LibreOffice got\n%s\nwant\n%s", got, want)
 			}

@@ -5,11 +5,12 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestApi_Validate_Auth(t *testing.T) {
 	base := func() *Api {
-		return &Api{port: 3000, rootPath: "/", correlationIdHeader: "Gotenberg-Trace", archiveCfg: archiveConfig{maxEntries: 10000, maxRatio: 100}}
+		return &Api{port: 3000, timeout: 30 * time.Second, rootPath: "/", correlationIdHeader: "Gotenberg-Trace", archiveCfg: archiveConfig{maxEntries: 10000, maxRatio: 100}}
 	}
 
 	for _, tc := range []struct {
@@ -18,6 +19,7 @@ func TestApi_Validate_Auth(t *testing.T) {
 		wantErr  string // substring expected in the error, "" means no error
 	}{
 		{"no auth", func(*Api) {}, ""},
+		{"no time limit", func(a *Api) { a.timeout = 0 }, "invalid value '0s' for --api-timeout (API_TIMEOUT): give a duration above 0"},
 		{"basic auth only", func(a *Api) { a.basicAuthUsername = "foo" }, ""},
 		{
 			"oidc auth valid",

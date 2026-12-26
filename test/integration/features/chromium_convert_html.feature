@@ -242,6 +242,24 @@ Feature: /forms/chromium/convert/html
       Last line
       """
 
+  Scenario: POST /forms/chromium/convert/html (Single Page Taller Than Any Page)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/single-page-tall-html/index.html | file   |
+      | singlePage                | true                                      | field  |
+      | Gotenberg-Output-Filename | foo                                       | header |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should be "single-page-split: the content does not fit on one page and the PDF has several; lower scale or split the document"
+    Then the "foo.pdf" PDF should have 2 page(s)
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      First line
+      """
+    Then the "foo.pdf" PDF should have the following content at page 2:
+      """
+      Last line
+      """
+
   # A wide table on one landscape page: the page must expand its width to the
   # content, so the rightmost column is not truncated and the page comes out
   # landscape instead of the narrow-tall strip the height-only expansion used
@@ -1486,7 +1504,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'landscpae' is unknown to this route
+      Invalid form data: form field 'landscpae' is unknown to this route; did you mean 'landscape'?
       form field 'pdfa' is unknown to this route; Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":"PDF/A-3b"} to 'stages'
       """
 
@@ -1647,11 +1665,19 @@ Feature: /forms/chromium/convert/html
       | files                     | testdata/missing-font-html/index.html | file   |
       | Gotenberg-Output-Filename | foo                                   | header |
     Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should be "missing-fonts: some fonts are not installed and others replace them; send failOnMissingFonts=true to get their names"
+    Then the Gotenberg container should log the following entries:
+      | Chromium drew these fonts with other fonts, as they are not installed: Another Missing Font, Missing Font |
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files                     | testdata/emulation-html/index.html | file   |
       | failOnMissingFonts        | true                               | field  |
       | Gotenberg-Output-Filename | foo                                | header |
     Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/emulation-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                | header |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should be ""
 
   Scenario: POST /forms/chromium/convert/html (Bad Request)
     Given I have a default Gotenberg container
@@ -1732,7 +1758,7 @@ Feature: /forms/chromium/convert/html
     #    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     #    Then the response body should match string:
     #      """
-    #      Chromium does not handle the provided settings; please check for aberrant form values
+    #      Chromium refused the page setup; check the paper size and 'scale', and that the margins leave room on the page
     #      """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files       | testdata/page-1-html/index.html | file  |
@@ -1768,7 +1794,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'cookies' is invalid (got 'foo', invalid character 'o' in literal false (expecting 'a'))
+      Invalid form data: form field 'cookies' is invalid (got 'foo', want a JSON array such as [{"name":"session","value":"abc","domain":"example.com"}]: invalid character 'o' in literal false (expecting 'a'))
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files   | testdata/page-1-html/index.html           | file  |
@@ -1796,7 +1822,7 @@ Feature: /forms/chromium/convert/html
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'extraHttpHeaders' is invalid (got 'foo', invalid character 'o' in literal false (expecting 'a'))
+      Invalid form data: form field 'extraHttpHeaders' is invalid (got 'foo', want a JSON object of strings such as {"X-Header":"value"}: invalid character 'o' in literal false (expecting 'a'))
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files            | testdata/page-1-html/index.html | file  |
@@ -2121,8 +2147,8 @@ Feature: /forms/chromium/convert/html
   Scenario: POST /forms/chromium/convert/html (PDF/A-2b & PDF/UA-1)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
-      | files  | testdata/page-1-html/index.html                        | file  |
-      | stages | [{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"]}] | field |
+      | files  | testdata/page-1-html/index.html                                                                               | file  |
+      | stages | [{"op":"set-metadata","title":"Page 1"},{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"],"language":"en"}] | field |
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
     Then the response header "Gotenberg-Remediation-Residual" should be "0"
@@ -2428,7 +2454,7 @@ Feature: /forms/chromium/convert/html
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form file '/etc/hostname' is required
+      Invalid form data: form file '/etc/hostname' is required; the request has 'index.html'
       """
 
   # See: https://github.com/gotenberg/gotenberg/issues/1722.
@@ -2484,3 +2510,20 @@ Feature: /forms/chromium/convert/html
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
       | files | testdata/page-1-html/index.html | file |
     Then the response status code should be 503
+
+  # An instance the deprecated Chromium flags protect stays protected on the
+  # routes that load what a page names without Chromium.
+  @chromium-ssrf
+  Scenario: POST /forms/convert/html (Outbound Rules, Deprecated Chromium Flags)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST       |      |
+      | LIBREOFFICE_ALLOW_LIST    |      |
+      | CHROMIUM_DENY_PRIVATE_IPS | true |
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/convert/html" endpoint with the following form data and header(s):
+      | downloadFrom                | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+      | failOnResourceLoadingFailed | true                                                                        | field |
+    Then the response status code should be 409
+    Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | outbound request blocked |

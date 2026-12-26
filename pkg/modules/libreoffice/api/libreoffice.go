@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 type libreOffice interface {
@@ -268,7 +269,7 @@ func newLokRequest(inputPath, outputPath string, options Options) (lokRequest, e
 		UpdateIndexes: options.UpdateIndexes,
 		// A CSV becomes a single Calc sheet named after the input file, and
 		// Calc's default page style prints that sheet name as a centered
-		// header. Uploads are stored under a UUID-based filename, so the UUID
+		// header. An upload may keep its UUID-based filename, so the UUID
 		// would otherwise leak into the rendered PDF. Spreadsheets that carry
 		// their own page styles (XLSX, ODS) are left untouched.
 		// See https://github.com/gotenberg/gotenberg/issues/1568.
@@ -458,8 +459,11 @@ func (p *libreOfficeProcess) Start(ctx context.Context, logger *slog.Logger) err
 		// The request gave up first: the start timeout is not to blame.
 		return fmt.Errorf("start LibreOffice: %w", err)
 	}
+	if err != nil && errors.Is(readyCtx.Err(), context.DeadlineExceeded) {
+		return &gotenberg.StartTimeoutError{Engine: "libreoffice", Limit: p.arguments.startTimeout, Err: err}
+	}
 	if err != nil {
-		return fmt.Errorf("LibreOffice did not load within the start timeout; increase --libreoffice-start-timeout (env LIBREOFFICE_START_TIMEOUT) or check system resources: %w", err)
+		return fmt.Errorf("LibreOffice stopped while starting; set %s to debug to see its output: %w", gotenberg.FlagAndEnvVar("log-level"), err)
 	}
 
 	if resp.Code != lokCodeInvalidRequest {
@@ -587,6 +591,9 @@ func (p *libreOfficeProcess) pdf(ctx context.Context, logger *slog.Logger, input
 	}
 
 	logger.WarnContext(ctx, fmt.Sprintf("LibreOffice drew these fonts with other fonts, as they are not installed: %s", strings.Join(resp.FontsMissing, ", ")))
+	if options.OnWarning != nil {
+		options.OnWarning(api.WarningMissingFonts)
+	}
 
 	return pages, nil
 }

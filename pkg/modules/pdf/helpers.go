@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 )
 
@@ -33,12 +34,12 @@ var stampFonts = map[string]litho.StampFont{
 
 // encryptAlgorithms maps the encrypt algorithms to litho's. AES-256 is the
 // default.
-var encryptAlgorithms = map[string]litho.EncryptAlgorithm{
-	"":        litho.EncryptAES256,
-	"aes256":  litho.EncryptAES256,
-	"aes128":  litho.EncryptAES128,
-	"rc4-128": litho.EncryptRC4_128,
-	"rc4-40":  litho.EncryptRC4_40,
+var encryptAlgorithms = map[string]models.EncryptAlgorithm{
+	"":        models.EncryptAES256,
+	"aes256":  models.EncryptAES256,
+	"aes128":  models.EncryptAES128,
+	"rc4-128": models.EncryptRC4_128,
+	"rc4-40":  models.EncryptRC4_40,
 }
 
 // requirePages checks a mandatory page range specification is present. Its
@@ -63,10 +64,10 @@ func validateOpacity(opacity float64) error {
 // parsePosition returns the stamp position a "position" option names: the
 // page's center, the middle of an edge, or a corner. Empty places the stamp
 // by "x" and "y" alone.
-func parsePosition(position string) (litho.StampPosition, error) {
+func parsePosition(position string) (models.StampPosition, error) {
 	p, err := litho.ParseStampPosition(position)
 	if err != nil {
-		return litho.PositionNone, fmt.Errorf(`"position" must be center, top-left, top, top-right, left, right, bottom-left, bottom or bottom-right, got %q`, position)
+		return models.PositionNone, fmt.Errorf(`"position" must be center, top-left, top, top-right, left, right, bottom-left, bottom or bottom-right, got %q`, position)
 	}
 
 	return p, nil
@@ -148,7 +149,7 @@ func derefOr[T any](v *T, fallback T) T {
 // is empty.
 func selectedPages(spec string, pageCount int) ([]int, error) {
 	if strings.TrimSpace(spec) != "" {
-		return parsePages(spec, pageCount)
+		return optionPages("pages", spec, pageCount)
 	}
 
 	pages := make([]int, pageCount)
@@ -172,6 +173,25 @@ func parsePages(spec string, pageCount int) ([]int, error) {
 	}
 
 	return pages, nil
+}
+
+// optionPages resolves the page range specification spec of the option named
+// option with [parsePages]. Its error names the option and its value.
+func optionPages(option, spec string, pageCount int) ([]int, error) {
+	pages, err := parsePages(spec, pageCount)
+	if err == nil {
+		return pages, nil
+	}
+
+	return nil, pageOptionError(option, spec, err)
+}
+
+// pageOptionError names the option whose page range specification spec made
+// err.
+func pageOptionError(option, spec string, err error) error {
+	reason := strings.TrimPrefix(err.Error(), litho.ErrInvalidPageRange.Error()+": ")
+
+	return &stageInputError{message: fmt.Sprintf("%q is invalid (got %q): %s", option, spec, reason), err: err}
 }
 
 // validatePages reports whether spec is a page range specification

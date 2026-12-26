@@ -118,7 +118,7 @@ Feature: /forms/pdf/{set-metadata|clear-metadata|metadata}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form field 'stages' is invalid: stage 0: clear-metadata: unknown option "author"
+      Invalid form data: form field 'stages' is invalid: stage 0: clear-metadata: unknown option "author"; the option is dropSignatures
       """
 
   Scenario: POST /forms/pdf/set-metadata (Bad Request)
@@ -129,7 +129,7 @@ Feature: /forms/pdf/{set-metadata|clear-metadata|metadata}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form field 'stages' is invalid: stage 0: set-metadata: unknown option "Copyright"
+      Invalid form data: form field 'stages' is invalid: stage 0: set-metadata: unknown option "Copyright"; the options are author, creationDate, creator, keywords, modDate, producer, subject and title
       """
 
   Scenario: POST /forms/pdf/metadata (Bad Request)
@@ -139,7 +139,7 @@ Feature: /forms/pdf/{set-metadata|clear-metadata|metadata}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.pdf]
+      Invalid form data: no file with the extension .pdf; the request has no file
       """
 
   Scenario: POST /forms/pdf/metadata (Routes Disabled)

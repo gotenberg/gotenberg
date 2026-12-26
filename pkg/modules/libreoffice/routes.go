@@ -90,6 +90,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				Bool("exportNotesInMargin", &options.ExportNotesInMargin).
 				Bool("showTrackedChanges", &options.ShowTrackedChanges).
 				Bool("failOnMissingFonts", &options.FailOnMissingFonts).
+				Bool(pdf.FailOnLimitReachedFormField, &options.FailOnLimitReached).
 				Bool("convertOooTargetToPdfTarget", &options.ConvertOooTargetToPdfTarget).
 				Bool("exportLinksRelativeFsys", &options.ExportLinksRelativeFsys).
 				Bool("exportHiddenSlides", &options.ExportHiddenSlides).
@@ -208,7 +209,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					fmt.Errorf("validate PDF formats: %w", err),
 					api.NewSentinelHttpError(
 						http.StatusBadRequest,
-						fmt.Sprintf("Invalid form data: form field 'nativePdfa' is invalid (got '%s', want PDF/A-1b, PDF/A-2b, PDF/A-3b or PDF/A-4).", options.PdfFormats.PdfA),
+						fmt.Sprintf(`Invalid form data: form field 'nativePdfa' is invalid (got '%s', want PDF/A-1b, PDF/A-2b, PDF/A-3b or PDF/A-4); for another profile, add {"op":"remediate","profile":"PDF/A-2u"} to 'stages'`, options.PdfFormats.PdfA),
 					),
 				)
 			}
@@ -231,6 +232,12 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				options.GenerateTaggedPdf = true
 			}
 
+			options.PdfLimits = processor.Limits()
+			options.OnWarning = func(code string) { ctx.AddWarnings(code) }
+
+			// What Gotenberg does to the exported PDFs shares memory.
+			convertCtx := processor.ShareMemory(ctx)
+
 			outputPaths := make([]string, len(inputPaths))
 			for i, inputPath := range inputPaths {
 				filename := ctx.OriginalFilename(inputPath)
@@ -247,7 +254,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 
 				// The filename tells which document a warning, such as one
 				// about missing fonts, is about.
-				err = libreOffice.Pdf(ctx, ctx.Log().With(slog.String("filename", filename)), inputPath, outputPaths[i], documentOptions)
+				err = libreOffice.Pdf(convertCtx, ctx.Log().With(slog.String("filename", filename)), namedInput(inputPath, filename), outputPaths[i], documentOptions)
 				if err != nil {
 					// Blame the client only when one of its inputs is actually
 					// implicated, since the server is the only remaining
@@ -256,6 +263,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 					// See https://github.com/gotenberg/gotenberg/issues/1588.
 					var sentinel api.SentinelHttpError
 					var missingFonts *libreofficeapi.MissingFontsError
+					var notDownscaled *libreofficeapi.PicturesNotDownscaledError
 					var memoryLimit *libreofficeapi.MemoryLimitError
 					var unknownSheet *libreofficeapi.UnknownSheetError
 					switch {
@@ -273,6 +281,8 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The rows to repeat leave no room for the others on a page of the document '%s'. Lower the 'repeatRows' form field.", filename))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed) && options.PageRanges != "":
 						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("LibreOffice could not apply the pages '%s' to the document '%s'. Check the 'nativePages' form field; valid values look like '1-4', '2' or '1,3,5-7'.", options.PageRanges, filename))
+					case errors.As(err, &notDownscaled):
+						sentinel = api.NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("The document '%s' holds %d picture(s) that cannot be reduced to %d pixels: neither PNG nor JPEG, in CMYK colors, or too large for the server's memory. Send smaller pictures, or remove the 'failOnLimitReached' form field to convert with them as they are.", filename, notDownscaled.Count, options.DownscaleImagesTo))
 					case errors.As(err, &missingFonts):
 						sentinel = api.NewSentinelHttpError(http.StatusConflict, fmt.Sprintf("The document '%s' uses fonts that are not installed: %s. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.", filename, strings.Join(missingFonts.Fonts, ", ")))
 					case errors.Is(err, libreofficeapi.ErrMemoryLimitExceeded):
@@ -283,7 +293,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 							found = ": " + memoryLimit.Detail
 						}
 
-						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice ran out of memory converting the document '%s'%s. Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).", filename, found))
+						sentinel = api.NewSentinelHttpError(http.StatusUnprocessableEntity, fmt.Sprintf("LibreOffice ran out of memory converting the document '%s'%s. Convert it in smaller parts with the 'pagesPerExport' form field, reduce its pictures with 'downscaleImagesTo', or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).", filename, found))
 					case errors.Is(err, libreofficeapi.ErrSaveFailed), errors.Is(err, libreofficeapi.ErrCrashed):
 						sentinel = api.NewSentinelHttpError(http.StatusInternalServerError, fmt.Sprintf(unattributableFailureMessage, filename))
 					default:
@@ -294,7 +304,7 @@ func convertRoute(libreOffice libreofficeapi.Converter, processor *pdf.Processor
 				}
 			}
 
-			outputPaths, err = processor.Run(ctx, stages, outputPaths, files)
+			outputPaths, err = processor.Run(ctx, stages, outputPaths, files, pdf.FailOnLimitReached(options.FailOnLimitReached))
 			if err != nil {
 				return fmt.Errorf("run stages: %w", err)
 			}

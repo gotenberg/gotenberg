@@ -21,12 +21,12 @@ import (
 // render draws the pages s selects of each document as images, and returns
 // their paths, document after document, page after page. A document named
 // invoice.pdf gives invoice_1.png, invoice_2.png, and so on, numbered by page.
-func (p *Processor) render(ctx *api.Context, s *renderStage, docs []document, password string) ([]string, error) {
+func (p *Processor) render(ctx *api.Context, s *renderStage, docs []document, password string, outcome *runOutcome) ([]string, error) {
 	images := make([][]string, len(docs))
 
 	err := p.forEachInputPathIndexed(ctx, documentPaths(docs), func(i int, _ string) error {
 		var err error
-		images[i], err = p.renderOne(ctx, s, docs[i], password)
+		images[i], err = p.renderOne(ctx, s, docs[i], password, outcome)
 		if err != nil {
 			return &stageError{op: s.op(), filename: docs[i].filename, err: err}
 		}
@@ -45,7 +45,7 @@ func (p *Processor) render(ctx *api.Context, s *renderStage, docs []document, pa
 	return out, nil
 }
 
-func (p *Processor) renderOne(ctx *api.Context, s *renderStage, d document, password string) (_ []string, err error) {
+func (p *Processor) renderOne(ctx *api.Context, s *renderStage, d document, password string, outcome *runOutcome) (_ []string, err error) {
 	spanCtx, span := gotenberg.Tracer().Start(ctx, "pdf.render",
 		trace.WithAttributes(attribute.String("gotenberg.pdf.render.format", s.format())),
 	)
@@ -79,23 +79,42 @@ func (p *Processor) renderOne(ctx *api.Context, s *renderStage, d document, pass
 	base := strings.TrimSuffix(d.filename, filepath.Ext(d.filename))
 	paths := make([]string, 0, len(pages))
 
+	var reduced, missing int
+
 	// One page at a time: a page's raster is the memory a render holds.
 	for _, page := range pages {
-		img, err := r.RenderPage(spanCtx, page, opts...)
+		path := ctx.GeneratePath("." + s.format())
+
+		var writeErr error
+		report, err := r.RenderPageReport(spanCtx, page, func(img image.Image) error {
+			writeErr = writeImage(path, img, s)
+			return writeErr
+		}, opts...)
+		if writeErr != nil {
+			return nil, fmt.Errorf("write page %d: %w", page, writeErr)
+		}
 		if err != nil {
 			return nil, inputError(fmt.Sprintf("render page %d", page), err)
 		}
-
-		path := ctx.GeneratePath("." + s.format())
-
-		err = writeImage(path, img, s)
-		if err != nil {
-			return nil, fmt.Errorf("write page %d: %w", page, err)
+		if report.ImagesOverBudget > 0 {
+			return nil, &stageInputError{message: fmt.Sprintf("page %d has %d image(s) too large to draw; send smaller images, or raise %s, or %s", page, report.ImagesOverBudget, raise("pdf-max-image-pixels", p.configured.imagePixels), raise("pdf-max-stream-bytes", p.configured.stream))}
 		}
+
+		reduced += report.ReducedImages
+		missing += report.PlaceholderGlyphs
 
 		ctx.RegisterDiskPath(path, fmt.Sprintf("%s_%d.%s", base, page, s.format()))
 		paths = append(paths, path)
 	}
+
+	limit := raise("pdf-max-image-pixels", p.configured.imagePixels)
+	err = outcome.refusePictures(reduced, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	outcome.warn(spanCtx, ctx.Log(), s.op(), d.filename, warningImageReduced, reduced, "images past "+limit+" drawn at the resolution of their page")
+	outcome.warn(spanCtx, ctx.Log(), s.op(), d.filename, warningMissingGlyph, missing, "glyphs drawn as boxes, as the PDF does not embed their font and none installed replaces it")
 
 	return paths, nil
 }

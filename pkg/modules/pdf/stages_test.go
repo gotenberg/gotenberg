@@ -83,8 +83,6 @@ func TestParseStages(t *testing.T) {
 		{name: "edit after sign", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"rotate","angle":90}]`, wantErr: `stage 1: "rotate" cannot follow "sign": only sign, timestamp, render, extract-attachments and extract-text may`},
 		{name: "edit after timestamp", raw: `[{"op":"timestamp","timestampUrl":"https://tsa.example.com"},{"op":"optimize"}]`, wantErr: `stage 1: "optimize" cannot follow "timestamp": only sign, timestamp, render, extract-attachments and extract-text may`},
 		{name: "encrypt after sign", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"encrypt","userPassword":"u"}]`, wantErr: `"encrypt" cannot be combined with "sign" or "timestamp"`},
-		{name: "decrypt then sign", raw: `[{"op":"decrypt","password":"x"},{"op":"sign","certificate":"c.p12"}]`, wantErr: `"decrypt" cannot be combined with "sign" or "timestamp": a PDF that was encrypted cannot be signed in the request that decrypts it; decrypt it in a request of its own, then sign the result`},
-		{name: "decrypt then timestamp", raw: `[{"op":"decrypt","password":"x"},{"op":"rotate","angle":90},{"op":"timestamp","timestampUrl":"https://tsa.example.com"}]`, wantErr: `"decrypt" cannot be combined with "sign" or "timestamp"`},
 		{name: "encrypt before timestamp", raw: `[{"op":"encrypt","userPassword":"u"},{"op":"timestamp","timestampUrl":"https://tsa.example.com"}]`, wantErr: `"encrypt" cannot be combined with "sign" or "timestamp"`},
 		{name: "encrypted pdf/a", raw: `[{"op":"remediate","profile":"PDF/A-2b"},{"op":"encrypt","userPassword":"u"}]`, wantErr: `"PDF/A-2b" cannot be encrypted: PDF/A forbids encryption`},
 		{name: "encrypted factur-x", raw: `[{"op":"remediate","profile":"Factur-X","xml":"i.xml","level":"BASIC"},{"op":"encrypt","userPassword":"u"}]`, wantErr: `"Factur-X" cannot be encrypted: Factur-X is PDF/A-3, which forbids encryption`},
@@ -100,6 +98,10 @@ func TestParseStages(t *testing.T) {
 		{name: "bad render format", raw: `[{"op":"render","format":"webp"}]`, wantErr: "png or jpeg"},
 		{name: "quality on png", raw: `[{"op":"render","quality":80}]`, wantErr: "only applies to the jpeg"},
 		{name: "bad render quality", raw: `[{"op":"render","format":"jpeg","quality":101}]`, wantErr: "between 1 and 100"},
+		{name: "zero image quality", raw: `[{"op":"optimize","imageQuality":0}]`, wantErr: `optimize: "imageQuality" must be between 1 and 100, got 0`},
+		{name: "image quality past 100", raw: `[{"op":"optimize","imageQuality":101}]`, wantErr: `optimize: "imageQuality" must be between 1 and 100, got 101`},
+		{name: "zero image dpi", raw: `[{"op":"optimize","maxImageDpi":0}]`, wantErr: `optimize: "maxImageDpi" must be at least 1, got 0`},
+		{name: "image quality and dpi", raw: `[{"op":"optimize","imageQuality":1,"maxImageDpi":1}]`, wantOps: []string{"optimize"}},
 		{name: "negative dpi", raw: `[{"op":"render","dpi":-1}]`, wantErr: `"dpi" must be at least 1, got -1`},
 		{name: "zero dpi", raw: `[{"op":"render","dpi":0}]`, wantErr: `"dpi" must be at least 1, got 0`},
 		{name: "zero jpeg quality", raw: `[{"op":"render","format":"jpeg","quality":0}]`, wantErr: `"quality" must be between 1 and 100, got 0`},
@@ -123,6 +125,8 @@ func TestParseStages(t *testing.T) {
 		{name: "render after sign", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"render"}]`, wantOps: []string{"sign", "render"}},
 		{name: "render after remediate and encrypt", raw: `[{"op":"remediate","profile":"PDF/UA-1"},{"op":"encrypt","userPassword":"u"},{"op":"render"}]`, wantOps: []string{"remediate", "encrypt", "render"}},
 		{name: "sign then timestamp", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"timestamp","timestampUrl":"https://tsa.example.com"}]`, wantOps: []string{"sign", "timestamp"}},
+		{name: "decrypt then sign", raw: `[{"op":"decrypt","password":"x"},{"op":"sign","certificate":"c.p12"}]`, wantOps: []string{"decrypt", "sign"}},
+		{name: "decrypt then timestamp", raw: `[{"op":"decrypt","password":"x"},{"op":"rotate","angle":90},{"op":"timestamp","timestampUrl":"https://tsa.example.com"}]`, wantOps: []string{"decrypt", "rotate", "timestamp"}},
 		{name: "optimize after encrypt", raw: `[{"op":"encrypt","userPassword":"u"},{"op":"optimize"}]`, wantOps: []string{"encrypt", "optimize"}},
 		{name: "encrypted pdf/ua", raw: `[{"op":"remediate","profile":"PDF/UA-1"},{"op":"encrypt","userPassword":"u"}]`, wantOps: []string{"remediate", "encrypt"}},
 		{name: "pdf/a and pdf/ua pair", raw: `[{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"]}]`, wantOps: []string{"remediate"}},
@@ -220,6 +224,42 @@ func TestRunEnd(t *testing.T) {
 		if got := runEnd(stages, tc.start); got != tc.want {
 			t.Errorf("runEnd(%d) = %d, want %d", tc.start, got, tc.want)
 		}
+	}
+}
+
+// TestRunEnd_DecryptThenSign pins that a signature starts a run of its own
+// when the stages before it decrypt the PDF, and only then.
+func TestRunEnd_DecryptThenSign(t *testing.T) {
+	const (
+		sign      = `{"op":"sign","certificate":"c.p12"}`
+		timestamp = `{"op":"timestamp","timestampUrl":"https://tsa.example.com"}`
+	)
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		// want holds the end of each run.
+		want []int
+	}{
+		{name: "sign", raw: `[{"op":"decrypt"},` + sign + `]`, want: []int{1, 2}},
+		{name: "timestamp", raw: `[{"op":"decrypt"},` + timestamp + `]`, want: []int{1, 2}},
+		{name: "edits, then both", raw: `[{"op":"decrypt"},{"op":"rotate","angle":90},{"op":"optimize"},` + sign + `,` + timestamp + `]`, want: []int{3, 5}},
+		{name: "a stage that ends the run before", raw: `[{"op":"decrypt"},{"op":"select","pages":"1"},{"op":"rotate","angle":90},` + sign + `]`, want: []int{2, 4}},
+		{name: "no decrypt", raw: `[{"op":"rotate","angle":90},` + sign + `]`, want: []int{2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stages := mustStages(t, tc.raw)
+
+			var got []int
+			for i := 0; i < len(stages); {
+				i = runEnd(stages, i)
+				got = append(got, i)
+			}
+
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("runs end at %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -370,7 +410,7 @@ func TestComposeStage(t *testing.T) {
 		{name: "negative page", raw: `[{"op":"compose","paperSize":"A4","placements":[{"page":-2}]}]`, wantErr: `compose: "placements" entry 0: "page" must be a page number, got -2`},
 		{name: "zero scale", raw: `[{"op":"compose","paperSize":"A4","placements":[{"scale":0}]}]`, wantErr: `compose: "placements" entry 0: "scale" must be greater than 0, got 0`},
 		{name: "negative scale", raw: `[{"op":"compose","paperSize":"A4","placements":[{"scale":-0.5}]}]`, wantErr: `compose: "placements" entry 0: "scale" must be greater than 0, got -0.5`},
-		{name: "unknown placement key", raw: `[{"op":"compose","paperSize":"A4","placements":[{"pages":"1"}]}]`, wantErr: `compose: json: unknown field "pages"`},
+		{name: "unknown placement key", raw: `[{"op":"compose","paperSize":"A4","placements":[{"pages":"1"}]}]`, wantErr: `compose: "placements" entry 0: unknown option "pages"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stages, err := ParseStages(tc.raw)

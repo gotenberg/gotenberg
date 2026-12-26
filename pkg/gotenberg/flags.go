@@ -327,7 +327,12 @@ func ApplyEnvOverrides(fs *flag.FlagSet) error {
 		}
 
 		if setErr != nil {
-			err = fmt.Errorf("invalid overriding value '%s' from %s: %w", val, envName, setErr)
+			// pflag names the flag and the value again.
+			var invalid *flag.InvalidValueError
+			if errors.As(setErr, &invalid) {
+				setErr = invalid.Unwrap()
+			}
+			err = fmt.Errorf("invalid value '%s' for %s: %w", val, FlagAndEnvVar(f.Name), setErr)
 		}
 	})
 

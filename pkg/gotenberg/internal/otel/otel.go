@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 
@@ -40,11 +41,10 @@ func buildResource(ctx context.Context, logger *slog.Logger, serviceName, servic
 	// Granular detectors only. The WithProcess() bundle is deliberately omitted
 	// because it adds process.command_args/process.command_line, which can carry
 	// proxy credentials and host-resolver rules passed on the command line.
-	detected, err := resource.New(ctx,
+	options := []resource.Option{
 		resource.WithFromEnv(),
 		resource.WithTelemetrySDK(),
 		resource.WithHost(),
-		resource.WithHostID(),
 		resource.WithOS(),
 		resource.WithContainer(),
 		resource.WithProcessPID(),
@@ -53,7 +53,12 @@ func buildResource(ctx context.Context, logger *slog.Logger, serviceName, servic
 		resource.WithProcessRuntimeName(),
 		resource.WithProcessRuntimeVersion(),
 		resource.WithProcessRuntimeDescription(),
-	)
+	}
+	if hasHostID() {
+		options = append(options, resource.WithHostID())
+	}
+
+	detected, err := resource.New(ctx, options...)
 	if err != nil {
 		logger.WarnContext(ctx, fmt.Sprintf("partially detect OpenTelemetry resource: %s", err))
 	}
@@ -103,6 +108,12 @@ func Exporters() (traces, metrics, logs string) {
 	return exporter(tracesExporterEnvKey), exporter(metricsExporterEnvKey), exporter(logsExporterEnvKey)
 }
 
+// exporterError names the variable of an exporter that cannot start, its value
+// and the values it takes: the error of autoexport names none.
+func exporterError(envKey, values string, err error) error {
+	return fmt.Errorf("start the exporter of %s=%q (it takes %s): %w", envKey, os.Getenv(envKey), values, err)
+}
+
 // InitTracerProvider initializes the OpenTelemetry tracer provider.
 func InitTracerProvider(logger *slog.Logger, serviceName, serviceVersion string) (shutdown func(context.Context) error, err error) {
 	initOtelLogger(logger)
@@ -118,7 +129,7 @@ func InitTracerProvider(logger *slog.Logger, serviceName, serviceVersion string)
 	if exporterConfigured(tracesExporterEnvKey) {
 		traceExporter, err := autoexport.NewSpanExporter(ctx)
 		if err != nil {
-			return nil, err
+			return nil, exporterError(tracesExporterEnvKey, "otlp, console or none", err)
 		}
 		if !autoexport.IsNoneSpanExporter(traceExporter) {
 			traceOpts = append(traceOpts, trace.WithBatcher(traceExporter))
@@ -180,7 +191,7 @@ func InitMeterProvider(logger *slog.Logger, serviceName, serviceVersion string) 
 	if exporterConfigured(metricsExporterEnvKey) {
 		metricReader, err := autoexport.NewMetricReader(ctx)
 		if err != nil {
-			return nil, err
+			return nil, exporterError(metricsExporterEnvKey, "otlp, prometheus, console or none", err)
 		}
 		if !autoexport.IsNoneMetricReader(metricReader) {
 			metricOpts = append(metricOpts, metric.WithReader(metricReader))
@@ -219,7 +230,7 @@ func InitLoggerProvider(logger *slog.Logger, serviceName, serviceVersion string)
 	if exporterConfigured(logsExporterEnvKey) {
 		logExporter, err := autoexport.NewLogExporter(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, exporterError(logsExporterEnvKey, "otlp, console or none", err)
 		}
 		if !autoexport.IsNoneLogExporter(logExporter) {
 			logOpts = append(logOpts, log.WithProcessor(log.NewBatchProcessor(logExporter)))
@@ -246,3 +257,20 @@ func initOtelLogger(logger *slog.Logger) {
 }
 
 var otlpLoggerInitialized atomic.Bool
+
+// hasHostID reports whether the host has an identifier. A minimal image has
+// none, which is no reason for a warning at each start.
+func hasHostID() bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+
+	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		_, err := os.Stat(path)
+		if err == nil {
+			return true
+		}
+	}
+
+	return false
+}

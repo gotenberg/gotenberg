@@ -65,9 +65,16 @@ var errPictureMetadata = errors.New("too much metadata to copy")
 // can spare.
 var errPictureMemory = errors.New("not enough memory left to decode it")
 
+// downscaledPictures counts the pictures [downscalePictures] reduced, and the
+// larger ones it left as they are.
+type downscaledPictures struct {
+	written int
+	kept    int
+}
+
 // downscalePictures writes to dst a copy of the zip package at src whose JPEG
-// and PNG pictures are at most edge pixels on their longest side, and reports
-// whether it wrote one. It writes none when src is not a zip package or none
+// and PNG pictures are at most edge pixels on their longest side, and counts
+// the pictures it reduced. It writes none when src is not a zip package or none
 // of its pictures is larger. A picture it cannot read, a CMYK JPEG, whose
 // colors Go converts without color management, or one of more than
 // [maxPicturePixels] stays as it is, and so does one that takes more than half
@@ -75,34 +82,41 @@ var errPictureMemory = errors.New("not enough memory left to decode it")
 // guard of the container kills LibreOffice only while it holds the larger
 // half. Every other entry is copied as it is, in its order, so that ODF's
 // mimetype stays first and uncompressed.
-func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string, edge int, room func() (uint64, bool)) (bool, error) {
+func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string, edge int, room func() (uint64, bool)) (downscaledPictures, error) {
 	if edge < 1 {
-		return false, nil
+		return downscaledPictures{}, nil
 	}
 
 	r, err := zip.OpenReader(src)
 	if err != nil {
 		// Not a zip package: a legacy binary document, an encrypted OOXML
 		// one, or any other format, which LibreOffice reads as it is.
-		return false, nil
+		return downscaledPictures{}, nil
 	}
 	defer func() {
 		_ = r.Close()
 	}()
 
 	larger := make(map[*zip.File]bool)
+	var kept int
 	for _, f := range r.File {
-		if isLargerPicture(f, edge) {
+		isLarger, reducible := largerPicture(f, edge)
+		switch {
+		case isLarger && reducible:
 			larger[f] = true
+		case isLarger:
+			kept++
 		}
 	}
 	if len(larger) == 0 {
-		return false, nil
+		return downscaledPictures{kept: kept}, nil
 	}
+	// Until the copy is written, every larger picture stays as it is.
+	unchanged := downscaledPictures{kept: kept + len(larger)}
 
 	out, err := os.Create(dst)
 	if err != nil {
-		return false, fmt.Errorf("create the downscaled document: %w", err)
+		return unchanged, fmt.Errorf("create the downscaled document: %w", err)
 	}
 
 	written, err := writePictures(ctx, logger, r.File, larger, out, func(f *zip.File) ([]byte, error) {
@@ -114,12 +128,12 @@ func downscalePictures(ctx context.Context, logger *slog.Logger, src, dst string
 	}
 	if err != nil || written == 0 {
 		_ = os.Remove(dst)
-		return false, err
+		return unchanged, err
 	}
 
 	logger.DebugContext(ctx, fmt.Sprintf("downscaled %d of %d pictures to %d pixels on their longest side", written, len(larger), edge))
 
-	return true, nil
+	return downscaledPictures{written: written, kept: unchanged.kept - written}, nil
 }
 
 // vectorPictures are the extensions of the vector pictures a zip package may
@@ -189,36 +203,40 @@ func isInPictureFolder(name string) bool {
 	return false
 }
 
-// isLargerPicture reports whether f is a JPEG or PNG picture of a picture
-// folder larger than edge pixels on its longest side, from its header alone.
-func isLargerPicture(f *zip.File, edge int) bool {
+// largerPicture reports whether f is a picture of a picture folder larger than
+// edge pixels on its longest side, from its header alone, and whether
+// [downscalePictures] can reduce it.
+func largerPicture(f *zip.File, edge int) (larger, reducible bool) {
 	if f.Flags&0x1 != 0 || !f.Mode().IsRegular() {
 		// Encrypted, as ODF's entries are under a password.
-		return false
+		return false, false
 	}
 
 	if !isInPictureFolder(f.Name) {
-		return false
+		return false, false
 	}
 
 	rc, err := f.Open()
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer func() {
 		_ = rc.Close()
 	}()
 
 	cfg, format, err := image.DecodeConfig(rc)
-	if err != nil || (format != "jpeg" && format != "png") {
-		return false
+	if err != nil || max(cfg.Width, cfg.Height) <= edge {
+		return false, false
 	}
 
-	if format == "jpeg" && cfg.ColorModel == color.CMYKModel {
-		return false
+	switch {
+	case format != "jpeg" && format != "png",
+		format == "jpeg" && cfg.ColorModel == color.CMYKModel,
+		int64(cfg.Width)*int64(cfg.Height) > maxPicturePixels:
+		return true, false
+	default:
+		return true, true
 	}
-
-	return max(cfg.Width, cfg.Height) > edge && int64(cfg.Width)*int64(cfg.Height) <= maxPicturePixels
 }
 
 // writePictures writes the zip package of files to out, each picture of

@@ -74,6 +74,28 @@ Feature: /forms/pdf/{encrypt|decrypt}
     Then the response status code should be 200
     Then the response PDF(s) should NOT be encrypted
 
+  Scenario: POST /forms/pdf/merge (Encrypted Input)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/encrypt" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf | file   |
+      | ownerPassword             | own                 | field  |
+      | Gotenberg-Output-Filename | foo                 | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/merge" endpoint with the following form data and header(s):
+      | files | teststore/foo.pdf    | file |
+      | files | testdata/pages_3.pdf | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'merge' failed on 'foo.pdf': the PDF is encrypted, and the result can't keep its encryption; to remove it, start the 'stages' form field with a "decrypt" stage, such as [{"op":"decrypt"},{"op":"merge"}] on /forms/pdf/pipe
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | teststore/foo.pdf                 | file  |
+      | files  | testdata/pages_3.pdf              | file  |
+      | stages | [{"op":"decrypt"},{"op":"merge"}] | field |
+    Then the response status code should be 200
+    Then the response PDF(s) should NOT be encrypted
+
   Scenario: POST /forms/pdf/rotate (Encrypted Input)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/encrypt" endpoint with the following form data and header(s):

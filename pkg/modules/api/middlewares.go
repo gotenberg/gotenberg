@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -45,6 +48,11 @@ func ParseError(err error) (int, string) {
 	// request fall through to a 500.
 	if code := echo.StatusCode(err); code != 0 {
 		return code, http.StatusText(code)
+	}
+
+	var startErr *gotenberg.StartTimeoutError
+	if errors.As(err, &startErr) {
+		return http.StatusServiceUnavailable, fmt.Sprintf("%s. Retry shortly; if it happens again, %s.", startErr.Reason(), startErr.Remedy())
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -141,6 +149,39 @@ func ParseRequestError(ctx context.Context, err error) (int, string) {
 	}
 
 	return ParseError(err)
+}
+
+// FailureRecord returns the level and the message of the log record of a
+// request that failed with err, and the attributes that say more of it. status
+// and answer are those of [ParseRequestError].
+func FailureRecord(status int, answer string, err error) (slog.Level, string, []slog.Attr) {
+	msg := err.Error()
+
+	if status == statusClientClosedRequest {
+		// A client abort is expected, not a server failure; keep it visible
+		// but out of the error stream.
+		return slog.LevelInfo, msg, nil
+	}
+
+	level := slog.LevelError
+	if status < http.StatusInternalServerError {
+		// The client's doing, which it alone may fix.
+		level = slog.LevelWarn
+	}
+
+	if errors.Is(err, syscall.ENOSPC) {
+		msg += "; the disk holding " + os.TempDir() + " is full: free space, or give it a larger volume"
+	}
+
+	// What the client was told names the limit it reached and how to raise it,
+	// which is the operator's to do. A 400 is about the form, and quotes its
+	// values.
+	var attrs []slog.Attr
+	if answer != "" && status != http.StatusBadRequest && answer != http.StatusText(status) {
+		attrs = append(attrs, slog.String("response", answer))
+	}
+
+	return level, msg, append(attrs, gotenberg.RefusalAttrs(err)...)
 }
 
 // httpErrorHandler is the centralized HTTP error handler. It parses the error,
@@ -416,15 +457,9 @@ func telemetryMiddleware(logger *slog.Logger, serverName, metricServerName, corr
 			}
 
 			status := response.Status
-			canceled := false
+			answer := ""
 			if err != nil {
-				canceled = requestCanceled(c.Request().Context(), err)
-				if canceled {
-					status = statusClientClosedRequest
-				} else {
-					parsedStatus, _ := ParseError(err)
-					status = parsedStatus
-				}
+				status, answer = ParseRequestError(c.Request().Context(), err)
 
 				c.Echo().HTTPErrorHandler(c, err)
 			}
@@ -446,21 +481,11 @@ func telemetryMiddleware(logger *slog.Logger, serverName, metricServerName, corr
 				WriteBytes: response.Size,
 			})...)
 
-			// Pick the level and message before building the record: err.Error
-			// walks a joined error chain, and the nil-error branch has no use
-			// for it.
 			level := slog.LevelInfo
 			msg := "request handled"
-
-			switch {
-			case err == nil:
-			case canceled:
-				// A client abort is expected, not a server failure; keep it
-				// visible but out of the error stream.
-				msg = err.Error()
-			default:
-				level = slog.LevelError
-				msg = err.Error()
+			var failureAttrs []slog.Attr
+			if err != nil {
+				level, msg, failureAttrs = FailureRecord(status, answer, err)
 			}
 
 			// One record rather than a chain of With calls. Each With clones
@@ -470,7 +495,7 @@ func telemetryMiddleware(logger *slog.Logger, serverName, metricServerName, corr
 			// 14 times to emit a single line.
 			latency := finishTime.Sub(startTime)
 
-			logger.LogAttrs(ctx, level, msg,
+			attrs := []slog.Attr{
 				slog.String("log_type", "access"),
 				slog.String("correlation_id", correlationId),
 				slog.String("remote_ip", c.RealIP()),
@@ -485,7 +510,9 @@ func telemetryMiddleware(logger *slog.Logger, serverName, metricServerName, corr
 				slog.String("latency_human", latency.String()),
 				slog.Int64("bytes_in", c.Request().ContentLength),
 				slog.Int64("bytes_out", response.Size),
-			)
+			}
+
+			logger.LogAttrs(ctx, level, msg, slices.Concat(attrs, failureAttrs)...)
 
 			semconvSrv.RecordMetrics(ctx, semconvutil.ServerMetricData{
 				ServerName:      metricServerName,
@@ -546,8 +573,8 @@ func (a *Api) buildOidcVerifier() (*oidc.IDTokenVerifier, error) {
 // oidcAuthMiddleware validates the Bearer token in the Authorization header with
 // the OIDC verifier, which checks the signature against the provider's rotating
 // JWKS and the issuer, audience and expiry claims. It answers 401 for a missing
-// or invalid token, logging the underlying reason at debug level without leaking
-// it to the client.
+// or invalid token; the access record holds the underlying reason, the answer
+// does not.
 func oidcAuthMiddleware(verifier *oidc.IDTokenVerifier) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -560,11 +587,8 @@ func oidcAuthMiddleware(verifier *oidc.IDTokenVerifier) echo.MiddlewareFunc {
 
 			_, err := verifier.Verify(c.Request().Context(), rawToken)
 			if err != nil {
-				if logger, ok := c.Get("logger").(*slog.Logger); ok && logger != nil {
-					logger.DebugContext(c.Request().Context(), "OIDC token verification failed", slog.Any("error", err))
-				}
-
-				return echo.NewHTTPError(http.StatusUnauthorized, "the Bearer token is invalid")
+				// The access record gets the reason, the client does not.
+				return echo.NewHTTPError(http.StatusUnauthorized, "the Bearer token is invalid").Wrap(err)
 			}
 
 			return next(c)

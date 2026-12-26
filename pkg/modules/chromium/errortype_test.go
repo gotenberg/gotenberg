@@ -27,6 +27,7 @@ func TestChromiumErrorType(t *testing.T) {
 		{"resource loading failed", ErrResourceLoadingFailed, "invalid_input"},
 		{"console messages", ErrConsoleMessages, "invalid_input"},
 		{"crashed", ErrChromiumCrashed, "chromium_unavailable"},
+		{"container out of memory", outOfMemoryError(ErrPrintingFailed), "chromium_memory_limit"},
 		{"invalid evaluation expression", ErrInvalidEvaluationExpression, "invalid_input"},
 		{"invalid selector query", ErrInvalidSelectorQuery, "invalid_input"},
 		{"console exceptions", ErrConsoleExceptions, "invalid_input"},

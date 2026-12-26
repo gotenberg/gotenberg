@@ -221,6 +221,20 @@ Feature: /forms/chromium/screenshot/html
       form field 'locale' is invalid (got 'de_DE', want a BCP 47 language tag, such as en-AU or de-DE)
       """
 
+  Scenario: POST /forms/chromium/screenshot/html (Missing Fonts)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/missing-font-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should contain "missing-fonts"
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):
+      | files                     | testdata/missing-font-html/index.html | file   |
+      | failOnMissingFonts        | true                                  | field  |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 409
+    Then the response header "Gotenberg-Warnings" should be ""
+
   Scenario: POST /forms/chromium/screenshot/html (Bad Request)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/html" endpoint with the following form data and header(s):

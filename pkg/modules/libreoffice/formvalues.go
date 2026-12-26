@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -327,8 +328,8 @@ var gotenberg8Fields = map[string]string{
 }
 
 // imageQualityHint is the fix of the Gotenberg 8 fields that lowered image
-// quality: LibreOffice does at export, while the optimize stage is lossless.
-const imageQualityHint = `Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution'; {"op":"optimize"} is lossless`
+// quality: LibreOffice does at export, and the optimize stage on the PDF.
+const imageQualityHint = `Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution', or add ` + pdf.ImageQualityStage + ` to 'stages'`
 
 // pdfaHint is the fix of the Gotenberg 8 'pdfa' field, given the profile it
 // sent: 'nativePdfa' writes four PDF/A profiles, a remediate stage the others.
@@ -386,4 +387,29 @@ func formFieldHint(form *api.FormData) func(field, value string, file bool) stri
 
 		return pdf.FormFieldHint(field, value, file)
 	}
+}
+
+// namedInput returns the path of the document at inputPath under filename, the
+// name the client gave it, or inputPath when there is no such path.
+// LibreOffice shows the name of the file it opens in the fields and formulas
+// that ask for it, and names the sheet of a .csv file after it, while the name
+// on disk is one Gotenberg made up.
+func namedInput(inputPath, filename string) string {
+	if !strings.EqualFold(filepath.Ext(filename), filepath.Ext(inputPath)) || filename != filepath.Base(filename) {
+		return inputPath
+	}
+
+	// The request links the filenames of its files to their names on disk
+	// where it can.
+	named := filepath.Join(filepath.Dir(inputPath), filename)
+	disk, err := os.Stat(inputPath)
+	if err != nil {
+		return inputPath
+	}
+	linked, err := os.Stat(named)
+	if err != nil || !os.SameFile(disk, linked) {
+		return inputPath
+	}
+
+	return named
 }

@@ -165,7 +165,7 @@ func TestRun_Refuses(t *testing.T) {
 		wantCode int
 		want     []string
 	}{
-		{name: "pixels by variable", env: []string{"PDF_MAX_IMAGE_PIXELS=100MB"}, wantCode: 1, want: []string{"[FATAL] invalid overriding value '100MB' from PDF_MAX_IMAGE_PIXELS", "--pdf-max-image-pixels", "this limit counts pixels, not bytes; give a number of pixels such as 100MP (100 million)"}},
+		{name: "pixels by variable", env: []string{"PDF_MAX_IMAGE_PIXELS=100MB"}, wantCode: 1, want: []string{"[FATAL] invalid value '100MB' for --pdf-max-image-pixels (PDF_MAX_IMAGE_PIXELS)", "this limit counts pixels, not bytes; give a number of pixels such as 100MP (100 million)"}},
 		{name: "pixels by flag", args: []string{"--pdf-max-image-pixels=none"}, wantCode: 2, want: []string{"[FATAL] invalid value 'none' for --pdf-max-image-pixels (PDF_MAX_IMAGE_PIXELS): this limit cannot be turned off", "at most 1073MP"}},
 		{name: "size by variable", env: []string{"API_BODY_LIMIT=50 megabytes"}, wantCode: 1, want: []string{"API_BODY_LIMIT", "--api-body-limit", "'50 megabytes'", "give a size such as 50MB or 1GiB, or none for no limit"}},
 		{name: "size by flag", args: []string{"--chromium-max-memory=lots"}, wantCode: 2, want: []string{"'lots' for --chromium-max-memory (CHROMIUM_MAX_MEMORY)"}},
@@ -386,7 +386,7 @@ func TestRun_Starts(t *testing.T) {
 		{
 			name: "conversion disabled",
 			env:  []string{"API_DISABLE=convert"},
-			want: []string{"has no 'convert' to turn off"},
+			want: []string{`"convert":{"routes":"disabled"}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

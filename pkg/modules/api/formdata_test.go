@@ -2451,3 +2451,25 @@ func TestFormData_Validate_LongValue(t *testing.T) {
 		t.Errorf("message has %d bytes, want at most %d", len(message), 2*maxQuotedValue)
 	}
 }
+
+// A value that does not parse gives the reason, not a second one about its
+// bounds, and another form field still gives its own.
+func TestFormData_OneErrorPerField(t *testing.T) {
+	form := &FormData{values: map[string][]string{"width": {"foo"}, "height": {"bar"}}}
+
+	var width, height float64
+	form.
+		Inches("width", &width).
+		Custom("width", func(string) error { return errors.New("want 1 or more") }).
+		Inches("height", &height)
+
+	err := form.Validate()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+
+	got := err.Error()
+	if strings.Contains(got, "want 1 or more") || !strings.Contains(got, "'width'") || !strings.Contains(got, "'height'") {
+		t.Errorf("error = %q, want one for 'width' and one for 'height'", got)
+	}
+}

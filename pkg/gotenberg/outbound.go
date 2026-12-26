@@ -156,17 +156,28 @@ func FilterRule(err error) string {
 // carries its trace. The refusal reaches the logs only: the client
 // never learns the policy.
 func LogOutboundRefusal(ctx context.Context, logger *slog.Logger, message, rawURL string, err error) {
-	attrs := []any{
-		slog.String("url", RedactURL(rawURL)),
-		slog.String("rule", FilterRule(err)),
+	attrs := append([]slog.Attr{slog.String("url", RedactURL(rawURL))}, RefusalAttrs(err)...)
+
+	logger.LogAttrs(ctx, slog.LevelWarn, message, attrs...)
+}
+
+// RefusalAttrs returns what a log record says of an outbound URL err tells the
+// filters refused: the rule ([FilterRule]), and the value that denies the URL
+// for [FilterRuleOutboundDeny]. It returns nil when err is no refusal.
+func RefusalAttrs(err error) []slog.Attr {
+	rule := FilterRule(err)
+	if rule == "" {
+		return nil
 	}
+
+	attrs := []slog.Attr{slog.String("rule", rule)}
 
 	var refusal *refusalError
 	if errors.As(err, &refusal) && refusal.value != "" {
 		attrs = append(attrs, slog.String("value", refusal.value))
 	}
 
-	logger.WarnContext(ctx, message, attrs...)
+	return attrs
 }
 
 // ErrPublicIP indicates that an outbound URL targets an IP address that is
@@ -182,9 +193,28 @@ type netipResolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
-// outboundResolver is the resolver used by [resolveHost]. It is a
+// outboundResolver is the resolver that [resolveHost] is given. It is a
 // package-level variable so that tests can substitute a stub resolver.
 var outboundResolver netipResolver = net.DefaultResolver
+
+// singleLookup is a resolver for one URL, which asks outboundResolver once and
+// gives the same answer again: the policies that judge the URL see the same
+// addresses, which are the ones the request connects to.
+type singleLookup struct {
+	host  string
+	addrs []netip.Addr
+	err   error
+}
+
+// LookupNetIP implements netipResolver.
+func (l *singleLookup) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if l.host != host {
+		l.host = host
+		l.addrs, l.err = outboundResolver.LookupNetIP(ctx, network, host)
+	}
+
+	return l.addrs, l.err
+}
 
 // outboundDialer is the underlying dialer used by [secureDialContext]. It is
 // a package-level variable so that tests can replace it.
@@ -324,16 +354,16 @@ func IsPublicIP(addr netip.Addr) bool {
 // for a bare host. Callers that need a different policy should use an
 // [OutboundPolicy].
 func ResolveAndCheckPublic(ctx context.Context, host string) ([]netip.Addr, error) {
-	return resolveHost(ctx, host, true, false)
+	return resolveHost(ctx, outboundResolver, host, true, false)
 }
 
-// resolveHost resolves host and returns the addresses. When denyPrivate
+// resolveHost resolves host with resolver and returns the addresses. When denyPrivate
 // is true, a non-public address is rejected with [ErrNonPublicIP]. When
 // denyPublic is true, a public address is rejected with [ErrPublicIP].
 // Both checks may be active at the same time, in which case any
 // resolved address fails and the caller must rely on an allow-list
 // bypass.
-func resolveHost(ctx context.Context, host string, denyPrivate, denyPublic bool) ([]netip.Addr, error) {
+func resolveHost(ctx context.Context, resolver netipResolver, host string, denyPrivate, denyPublic bool) ([]netip.Addr, error) {
 	if host == "" {
 		return nil, errors.New("empty host")
 	}
@@ -355,7 +385,7 @@ func resolveHost(ctx context.Context, host string, denyPrivate, denyPublic bool)
 		}
 		return []netip.Addr{addr}, nil
 	}
-	addrs, err := outboundResolver.LookupNetIP(ctx, "ip", host)
+	addrs, err := resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %q: %w", host, err)
 	}
@@ -479,10 +509,41 @@ func RequireWebURL(rawURL string) error {
 // true instead when the allow-list matched the URL, or DenyExcept the host,
 // and no other rule judges the addresses: the host is then not resolved at all.
 //
+// A policy that [NewOutboundPolicy] made with others lets a URL through when
+// each of them does too. The addresses are pinned as soon as one of them judged
+// them.
+//
 // Callers that dial the destination themselves must honor Bypass and
 // Pinned: bypassed URLs dial the hostname directly (operator opt-in);
 // pinned URLs must dial one of Pinned via [DialPinned].
 func (p *OutboundPolicy) Decide(ctx context.Context, rawURL string, deadline time.Time) (OutboundDecision, error) {
+	if len(p.others) == 0 {
+		return p.decide(ctx, outboundResolver, rawURL, deadline)
+	}
+
+	resolver := new(singleLookup)
+	decision, err := p.decide(ctx, resolver, rawURL, deadline)
+	if err != nil {
+		return OutboundDecision{}, err
+	}
+
+	for _, other := range p.others {
+		// Only the module of a policy maps hosts, so the target stays.
+		judged, err := other.decide(ctx, resolver, rawURL, deadline)
+		if err != nil {
+			return OutboundDecision{}, err
+		}
+		if !judged.Bypass {
+			decision.Bypass, decision.Pinned = false, judged.Pinned
+		}
+	}
+
+	return decision, nil
+}
+
+// decide is [OutboundPolicy.Decide] for the rules of p alone, which looks hosts
+// up with resolver.
+func (p *OutboundPolicy) decide(ctx context.Context, resolver netipResolver, rawURL string, deadline time.Time) (OutboundDecision, error) {
 	// Each match is bounded by [PatternMatchTimeout] rather than by the
 	// remaining budget, so an already-spent deadline no longer surfaces from
 	// the match itself. Schemes that resolve a host still learn about it from
@@ -583,7 +644,7 @@ func (p *OutboundPolicy) Decide(ctx context.Context, rawURL string, deadline tim
 		return OutboundDecision{}, refuse(FilterRuleInvalidURL, "URL %q has no host", RedactURL(rawURL))
 	}
 
-	addrs, err := resolveHost(ctx, host, p.DenyPrivateIPs && !allowMatched, p.DenyPublicIPs && !allowMatched)
+	addrs, err := resolveHost(ctx, resolver, host, p.DenyPrivateIPs && !allowMatched, p.DenyPublicIPs && !allowMatched)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNonPublicIP):
@@ -999,7 +1060,7 @@ func secureDialContext(ctx context.Context, network, addr string) (net.Conn, err
 		}
 	}
 
-	addrs, err := resolveHost(ctx, host, false, false)
+	addrs, err := resolveHost(ctx, outboundResolver, host, false, false)
 	if err != nil {
 		return nil, err
 	}

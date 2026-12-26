@@ -250,35 +250,24 @@ func TestRunErrorScreenshotFailed(t *testing.T) {
 	}
 }
 
-// TestOutOfMemoryError checks who a failed screenshot or PDF blames: the server once
-// the container ran out of memory, unless no server could capture it.
+// TestOutOfMemoryError checks who a failure blames once the container ran out
+// of memory: the server, unless no server could capture the screenshot or
+// memory has nothing to do with it.
 func TestOutOfMemoryError(t *testing.T) {
-	failed := fmt.Errorf("%w: Unable to capture screenshot (-32000)", ErrScreenshotFailed)
-
 	for _, tc := range []struct {
-		scenario      string
-		err           error
-		before, after uint64
-		uncounted     bool
-		wantStatus    int
-		wantType      string
+		scenario   string
+		err        error
+		wantStatus int
+		wantType   string
 	}{
-		{scenario: "ran out of memory", err: failed, before: 2, after: 3, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_unavailable"},
-		{scenario: "PDF, ran out of memory", err: ErrPrintingFailed, before: 2, after: 3, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_unavailable"},
-		{scenario: "ran out of memory before the conversion", err: failed, before: 2, after: 2, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
-		{scenario: "not counted", err: failed, after: 1, uncounted: true, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
-		{scenario: "too large for any server", err: fmt.Errorf("handle tasks: %w", errScreenshotTooLarge), after: 1, wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
-		{scenario: "another failure", err: ErrInvalidHttpStatusCode, after: 1, wantStatus: http.StatusConflict, wantType: gotenberg.ErrorTypeInvalidInput},
+		{scenario: "screenshot", err: fmt.Errorf("%w: Unable to capture screenshot (-32000)", ErrScreenshotFailed), wantStatus: http.StatusServiceUnavailable, wantType: "chromium_memory_limit"},
+		{scenario: "PDF", err: ErrPrintingFailed, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_memory_limit"},
+		{scenario: "crash", err: ErrChromiumCrashed, wantStatus: http.StatusServiceUnavailable, wantType: "chromium_memory_limit"},
+		{scenario: "too large for any server", err: fmt.Errorf("handle tasks: %w", errScreenshotTooLarge), wantStatus: http.StatusBadRequest, wantType: gotenberg.ErrorTypeInvalidInput},
+		{scenario: "another failure", err: ErrInvalidHttpStatusCode, wantStatus: http.StatusConflict, wantType: gotenberg.ErrorTypeInvalidInput},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
-			events := tc.before
-			previous := containerOOMEvents
-			containerOOMEvents = func() (uint64, bool) { return events, !tc.uncounted }
-			t.Cleanup(func() { containerOOMEvents = previous })
-
-			ranOut := watchOutOfMemory()
-			events = tc.after
-			err := outOfMemoryError(tc.err, ranOut)
+			err := outOfMemoryError(tc.err)
 
 			if got := chromiumErrorType(err); got != tc.wantType {
 				t.Errorf("error type = %q, want %q", got, tc.wantType)
@@ -294,7 +283,7 @@ func TestOutOfMemoryError(t *testing.T) {
 		})
 	}
 
-	if err := outOfMemoryError(nil, func() bool { return true }); err != nil {
+	if err := outOfMemoryError(nil); err != nil {
 		t.Errorf("a conversion that succeeds: got %v, want no error", err)
 	}
 }

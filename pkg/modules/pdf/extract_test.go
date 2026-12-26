@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
@@ -212,7 +213,7 @@ func TestExtractAttachmentsStreamBudget(t *testing.T) {
 	}
 
 	processor := testProcessor()
-	processor.limits = litho.Limits{MaxStreamBytes: budget}
+	processor.limits = models.Limits{MaxStreamBytes: budget}
 
 	_, err = processor.Run(ctx, mustStages(t, `[{"op":"extract-attachments"}]`), []string{path}, nil)
 
@@ -279,7 +280,7 @@ func TestExtractAttachmentsRoom(t *testing.T) {
 				}
 
 				processor := testProcessor()
-				processor.limits = litho.Limits{MaxStreamBytes: budget}
+				processor.limits = models.Limits{MaxStreamBytes: budget}
 				processor.configured.stream = gotenberg.NewLimit(gotenberg.SizeLimit, budget)
 				processor.files = newFileConcurrency(concurrency)
 
@@ -332,7 +333,7 @@ func TestNewExtractionRoom(t *testing.T) {
 	doc, attached := write("doc.pdf", 1000), write("a.xml", 500)
 
 	processor := testProcessor()
-	processor.limits = litho.Limits{MaxStreamBytes: 1}
+	processor.limits = models.Limits{MaxStreamBytes: 1}
 
 	room, err := processor.newExtractionRoom([]document{{path: doc}}, map[string]string{"a.xml": attached, "doc.pdf": doc})
 	if err != nil || room.size != extractionRatio*1500 {

@@ -125,7 +125,7 @@ func Run() {
 	}
 
 	parsedFlags.WarnDeprecated(bgCtx, logger)
-	parsedFlags.LogDisabled(bgCtx, logger)
+	parsedFlags.WarnIgnoredVariables(bgCtx, logger, descriptors)
 	parsedFlags.SetAutoValues(bgCtx, logger, descriptors)
 
 	ctx := gotenberg.NewContext(parsedFlags, descriptors)

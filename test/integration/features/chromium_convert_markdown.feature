@@ -58,7 +58,7 @@ Feature: /forms/chromium/convert/markdown
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'landscpae' is unknown to this route
+      Invalid form data: form field 'landscpae' is unknown to this route; did you mean 'landscape'?
       form field 'pdfa' is unknown to this route; Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":"PDF/A-2b"} to 'stages'
       """
 
@@ -172,7 +172,7 @@ Feature: /forms/chromium/convert/markdown
       form field 'nativeBookmarks' is invalid (got 'foo'
       form field 'nativeTaggedPdf' is invalid (got 'foo'
       form file 'index.html' is required
-      no form file found for extensions: [.md]
+      no file with the extension .md; the request has no file
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/markdown" endpoint with the following form data and header(s):
       | files          | testdata/page-1-markdown/index.html | file  |
@@ -199,7 +199,7 @@ Feature: /forms/chromium/convert/markdown
     #    Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     #    Then the response body should match string:
     #      """
-    #      Chromium does not handle the provided settings; please check for aberrant form values
+    #      Chromium refused the page setup; check the paper size and 'scale', and that the margins leave room on the page
     #      """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/markdown" endpoint with the following form data and header(s):
       | files       | testdata/page-1-markdown/index.html | file  |
@@ -239,7 +239,7 @@ Feature: /forms/chromium/convert/markdown
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'cookies' is invalid (got 'foo', invalid character 'o' in literal false (expecting 'a'))
+      Invalid form data: form field 'cookies' is invalid (got 'foo', want a JSON array such as [{"name":"session","value":"abc","domain":"example.com"}]: invalid character 'o' in literal false (expecting 'a'))
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/markdown" endpoint with the following form data and header(s):
       | files   | testdata/page-1-markdown/index.html       | file  |
@@ -259,7 +259,7 @@ Feature: /forms/chromium/convert/markdown
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'extraHttpHeaders' is invalid (got 'foo', invalid character 'o' in literal false (expecting 'a'))
+      Invalid form data: form field 'extraHttpHeaders' is invalid (got 'foo', want a JSON object of strings such as {"X-Header":"value"}: invalid character 'o' in literal false (expecting 'a'))
       """
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/markdown" endpoint with the following form data and header(s):
       | files            | testdata/page-1-markdown/index.html | file  |

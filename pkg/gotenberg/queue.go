@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -121,10 +122,11 @@ func (q *Queue) Run(ctx context.Context, task func() error) (err error) {
 	}
 	defer leave()
 
+	queued := time.Now()
 	select {
 	case q.semaphore <- struct{}{}:
 	case <-ctx.Done():
-		return fmt.Errorf("wait for a %s slot: %w", q.engine, ctx.Err())
+		return q.waitError(ctx, queued)
 	}
 
 	q.activeTasks.Add(1)
@@ -137,6 +139,18 @@ func (q *Queue) Run(ctx context.Context, task func() error) (err error) {
 	measure.taskStarted()
 
 	return task()
+}
+
+// waitError returns the error of a run whose ctx ended before its turn, with
+// how long it waited since queued and the limit it waited for.
+func (q *Queue) waitError(ctx context.Context, queued time.Time) error {
+	limit := fmt.Sprintf("%d at once", q.maxConcurrency)
+	// LibreOffice handles one document at a time, which no flag changes.
+	if q.engine != "libreoffice" {
+		limit += ", see " + FlagAndEnvVar(q.engine+"-max-concurrency")
+	}
+
+	return fmt.Errorf("waited %s for a free %s slot (%s): %w", time.Since(queued).Round(time.Millisecond), q.engine, limit, ctx.Err())
 }
 
 // enter counts one more run in the queue until leave is called, or fails when

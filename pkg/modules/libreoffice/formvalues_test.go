@@ -1,6 +1,10 @@
 package libreoffice
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestFormValues(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,6 +47,50 @@ func TestFormValues(t *testing.T) {
 			}
 			if err != nil || got != tc.want {
 				t.Fatalf("parse(%q) = %d, %v, want %d", tc.value, got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestNamedInput checks that LibreOffice opens a document under the name the
+// client gave it, and under the name on disk when that is not possible.
+func TestNamedInput(t *testing.T) {
+	dir := t.TempDir()
+	disk := writeTestFile(t, dir, "0b0e7bd6.docx", []byte("document"))
+	other := writeTestFile(t, dir, "other.docx", []byte("other"))
+
+	for _, tc := range []struct {
+		name     string
+		filename string
+		// target is what the filename links to, "" for no link.
+		target string
+		want   bool
+	}{
+		{"plain", "Q3 report_(final)-v2.docx", disk, true},
+		{"beyond ASCII", "Résumé 報告.docx", disk, true},
+		{"upper-case extension", "REPORT.DOCX", disk, true},
+		{"percent", "100%20.docx", disk, true},
+		{"hash", "report #1.docx", disk, true},
+		{"another extension", "report.odt", disk, false},
+		{"another file", "other.docx", "", false},
+		{"another document", "swapped.docx", other, false},
+		{"no link", "missing.docx", "", false},
+		{"folder", "../0b0e7bd6.docx", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.target != "" {
+				err := os.Symlink(filepath.Base(tc.target), filepath.Join(dir, tc.filename))
+				if err != nil {
+					t.Fatalf("link: %v", err)
+				}
+			}
+
+			want := disk
+			if tc.want {
+				want = filepath.Join(dir, tc.filename)
+			}
+			if got := namedInput(disk, tc.filename); got != want {
+				t.Errorf("path = %q, want %q", got, want)
 			}
 		})
 	}

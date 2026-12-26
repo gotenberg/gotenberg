@@ -408,7 +408,7 @@ func (s *processSupervisor) Run(ctx context.Context, logger *slog.Logger, task f
 			switch {
 			case s.maybeRestartAfterTask(logger):
 				semaphoreOwned = false
-			case err != nil && s.maybeRestartAfterFailure(logger):
+			case err != nil && s.maybeRestartAfterFailure(logger, err):
 				semaphoreOwned = false
 			}
 
@@ -528,6 +528,8 @@ func (s *processSupervisor) maybeIdleShutdown() {
 // acquireSlot attempts to acquire a semaphore slot, yielding it back if a
 // restart drain is in progress.
 func (s *processSupervisor) acquireSlot(ctx context.Context, logger *slog.Logger) error {
+	queued := time.Now()
+
 	select {
 	case s.semaphore <- struct{}{}:
 		// If a restart drain is in progress, release the slot
@@ -543,7 +545,7 @@ func (s *processSupervisor) acquireSlot(ctx context.Context, logger *slog.Logger
 	case <-ctx.Done():
 		logger.DebugContext(ctx, "failed to acquire process lock before deadline")
 
-		return fmt.Errorf("acquire process lock: %w", ctx.Err())
+		return s.waitError(ctx, queued)
 	}
 }
 
@@ -610,13 +612,19 @@ func (s *processSupervisor) ensureHealthy(ctx context.Context) error {
 		return nil
 	}
 
-	s.logger.DebugContext(context.Background(), "process is unhealthy, cannot handle task, restarting...")
+	s.warnUnhealthy(ctx)
 
 	if err := s.doRestart(ctx, restartReasonUnhealthy, generation); err != nil {
 		return fmt.Errorf("process restart before task: %w", err)
 	}
 
 	return nil
+}
+
+// warnUnhealthy records that the process stopped or no longer answers, and is
+// restarted: the requests may all succeed, and nothing else says so.
+func (s *processSupervisor) warnUnhealthy(ctx context.Context) {
+	s.logger.WarnContext(ctx, engineName(s.engine)+" stopped or no longer answered, restarting it; if this repeats, give the container more memory")
 }
 
 // maybeRestartAfterTask checks if the maximum request limit has been reached
@@ -684,7 +692,10 @@ func (s *processSupervisor) doRestart(ctx context.Context, reason string, genera
 // takes ownership of the caller's semaphore slot, so no task runs during the
 // check, and returns true; the caller must not release the slot. A healthy
 // process is left alone. See https://github.com/gotenberg/gotenberg/issues/1726.
-func (s *processSupervisor) maybeRestartAfterFailure(logger *slog.Logger) bool {
+//
+// taskErr is the failure. A process stopped along with a request that ran out
+// of time, or that its client gave up, is expected to need a restart.
+func (s *processSupervisor) maybeRestartAfterFailure(logger *slog.Logger, taskErr error) bool {
 	if s.isRestarting.Load() || s.shutdown.Load() {
 		return false
 	}
@@ -711,7 +722,11 @@ func (s *processSupervisor) maybeRestartAfterFailure(logger *slog.Logger) bool {
 			return
 		}
 
-		s.logger.DebugContext(context.Background(), "process is unhealthy after a failed task, restarting...")
+		if errors.Is(taskErr, context.Canceled) || errors.Is(taskErr, context.DeadlineExceeded) {
+			s.logger.DebugContext(context.Background(), "process is unhealthy after an interrupted task, restarting...")
+		} else {
+			s.warnUnhealthy(context.Background())
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), s.eagerRestartTimeout)
 		defer cancel()

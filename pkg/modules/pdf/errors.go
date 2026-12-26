@@ -33,6 +33,21 @@ func (e *stageInputError) Unwrap() error {
 	return e.err
 }
 
+// sourceError is the failure of a file a stage names, such as the source of an
+// insert stage, rather than of the document the stage edits.
+type sourceError struct {
+	name string
+	err  error
+}
+
+func (e *sourceError) Error() string {
+	return fmt.Sprintf("file %q: %s", e.name, e.err)
+}
+
+func (e *sourceError) Unwrap() error {
+	return e.err
+}
+
 // isInvalidInput reports whether the request caused err.
 func isInvalidInput(err error) bool {
 	var inputErr *stageInputError
@@ -129,6 +144,18 @@ var lithoFixes = []struct {
 		},
 	},
 	{
+		err: litho.ErrPDFA1ForbidsObjectStreams,
+		fix: func(string, configuredLimits) string {
+			return `PDF/A-1 does not allow object streams; set "objectStreams" to false in the "optimize" stage`
+		},
+	},
+	{
+		err: litho.ErrNoInvoiceAttachment,
+		fix: func(string, configuredLimits) string {
+			return `no hybrid invoice attachment found; upload the XML of the invoice, and set "xml" and "level"`
+		},
+	},
+	{
 		err: litho.ErrNoPageLeft,
 		fix: func(message string, _ configuredLimits) string {
 			return message + "; leave at least one page out of 'pages'"
@@ -165,6 +192,14 @@ var lithoFixes = []struct {
 		},
 	},
 	{
+		// Only PDF/A brings this one: the stages refuse to sign what they
+		// encrypt, and sign what they decrypt in a run of its own.
+		err: litho.ErrSignFullRewriteIncompatible,
+		fix: func(string, configuredLimits) string {
+			return `the PDF is encrypted, and PDF/A forbids encryption; to remove it, start the 'stages' form field with a "decrypt" stage`
+		},
+	},
+	{
 		err: litho.ErrIncompatibleProfiles,
 		fix: func(message string, _ configuredLimits) string {
 			return message + "; the pairs are " + validPairs()
@@ -193,13 +228,20 @@ func handleError(err error, dirPath string, limits configuredLimits) error {
 		return err
 	}
 
+	// The file at fault may be one the stage names, not the document it edits.
+	filename := se.filename
+	var source *sourceError
+	if errors.As(err, &source) {
+		filename = source.name
+	}
+
 	// The timestamp authority URL comes from the client, and the outbound
 	// guard may refuse it. Keep the reason, which can reveal the policy, in
 	// the logs only.
 	if errors.Is(err, litho.ErrTimestampAuthority) || errors.Is(err, litho.ErrValidationData) {
 		return api.WrapError(err, api.NewSentinelHttpError(
 			http.StatusBadRequest,
-			fmt.Sprintf("Stage '%s' failed on '%s': the timestamp authority could not be reached or refused the request", se.op, se.filename),
+			fmt.Sprintf("Stage '%s' failed on '%s': the timestamp authority could not be reached or refused the request", se.op, filename),
 		))
 	}
 
@@ -207,12 +249,21 @@ func handleError(err error, dirPath string, limits configuredLimits) error {
 	// the other stages take no password. The read routes take a "password"
 	// form field.
 	if errors.Is(err, litho.ErrInvalidPassword) && se.op != "decrypt" {
-		message := fmt.Sprintf(`Stage '%s' failed on '%s': the PDF is encrypted; open it with a "decrypt" stage first, such as [{"op":"decrypt","password":"..."},{"op":"%s"}] on /forms/pdf/pipe`, se.op, se.filename, se.op)
+		message := fmt.Sprintf(`Stage '%s' failed on '%s': the PDF is encrypted; open it with a "decrypt" stage first, such as [{"op":"decrypt","password":"..."},{"op":"%s"}] on /forms/pdf/pipe`, se.op, filename, se.op)
 		if _, ok := stageFactories[se.op]; !ok {
-			message = fmt.Sprintf("Reading '%s' failed: the PDF is encrypted, and the 'password' form field is missing or wrong", se.filename)
+			message = fmt.Sprintf("Reading '%s' failed: the PDF is encrypted, and the 'password' form field is missing or wrong", filename)
 		}
 
 		return api.WrapError(err, api.NewSentinelHttpError(http.StatusBadRequest, message))
+	}
+
+	// An output made of several PDFs keeps the encryption of none. The PDF
+	// opened without a password, so decrypt takes none either.
+	if errors.Is(err, litho.ErrEncryptionDropped) {
+		return api.WrapError(err, api.NewSentinelHttpError(
+			http.StatusBadRequest,
+			fmt.Sprintf(`Stage '%s' failed on '%s': the PDF is encrypted, and the result can't keep its encryption; to remove it, start the 'stages' form field with a "decrypt" stage, such as [{"op":"decrypt"},{"op":"%s"}] on /forms/pdf/pipe`, se.op, filename, se.op),
+		))
 	}
 
 	// The decrypt stage is where the password goes: name it as the read
@@ -220,7 +271,7 @@ func handleError(err error, dirPath string, limits configuredLimits) error {
 	if errors.Is(err, litho.ErrInvalidPassword) && se.op == "decrypt" {
 		return api.WrapError(err, api.NewSentinelHttpError(
 			http.StatusBadRequest,
-			fmt.Sprintf("Stage 'decrypt' failed on '%s': the PDF is encrypted, and the 'password' is missing or wrong", se.filename),
+			fmt.Sprintf("Stage 'decrypt' failed on '%s': the PDF is encrypted, and the 'password' is missing or wrong", filename),
 		))
 	}
 
@@ -237,7 +288,7 @@ func handleError(err error, dirPath string, limits configuredLimits) error {
 
 		return api.WrapError(err, api.NewSentinelHttpError(
 			http.StatusBadRequest,
-			fmt.Sprintf("Stage '%s' failed on '%s': %s", se.op, se.filename, message),
+			fmt.Sprintf("Stage '%s' failed on '%s': %s", se.op, filename, message),
 		))
 	}
 

@@ -132,6 +132,19 @@ func TestRunKeepsWhatIsRead(t *testing.T) {
 			want:   []string{"page_1.pdf", "*page_1.pdf", "*page_1.pdf *page_1_1.png"},
 		},
 		{
+			name:   "a signature after a decryption",
+			inputs: []string{"page_1.pdf", "page_2.pdf"},
+			others: []string{"pem/cert.pem", "pem/key.pem"},
+			stages: `[{"op":"decrypt"},{"op":"rotate","angle":90},{"op":"sign","certificate":"cert.pem","key":"key.pem"}]`,
+			want: []string{
+				"cert.pem key.pem page_1.pdf page_2.pdf",
+				"*page_1.pdf cert.pem key.pem page_2.pdf",
+				"*page_1.pdf *page_2.pdf cert.pem key.pem",
+				"*page_1.pdf *page_2.pdf cert.pem key.pem",
+				"*page_1.pdf *page_2.pdf cert.pem key.pem",
+			},
+		},
+		{
 			name:    "a stage that fails after another",
 			inputs:  []string{"page_1.pdf", "pages_3.pdf"},
 			stages:  `[{"op":"merge"},{"op":"delete","pages":"1"},{"op":"rotate","angle":90,"pages":"9"}]`,

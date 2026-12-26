@@ -179,6 +179,9 @@ func TestChromiumBrowser_live_singlePage(t *testing.T) {
 				browser = withoutJavaScript
 			}
 
+			split := false
+			options.OnWarning = func(code string) { split = split || code == WarningSinglePageSplit }
+
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 
@@ -203,6 +206,9 @@ func TestChromiumBrowser_live_singlePage(t *testing.T) {
 			pages, err := r.PageCount(ctx)
 			if err != nil || pages != max(tc.pages, 1) {
 				t.Fatalf("got %d pages, %v, want %d", pages, err, max(tc.pages, 1))
+			}
+			if split != (pages > 1) {
+				t.Errorf("warned that the page is split = %t for %d page(s)", split, pages)
 			}
 			found := make(map[string]bool)
 			for i := range pages {

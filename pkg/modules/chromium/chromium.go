@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/alexliesenfeld/health"
-	"github.com/chromedp/cdproto/network"
-	"github.com/dlclark/regexp2/v2"
 	flag "github.com/spf13/pflag"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -90,6 +88,11 @@ var (
 	// converts. Gotenberg kills it, which fails every conversion in flight:
 	// it cannot tell which page holds the memory.
 	ErrChromiumMemoryLimitExceeded = errors.New("chromium exceeded its memory limit")
+
+	// ErrContainerOutOfMemory happens when a conversion fails as the container
+	// runs out of memory: the kernel kills a process of Chromium, or Chromium
+	// fails an allocation.
+	ErrContainerOutOfMemory = errors.New("container out of memory")
 
 	// PDF specific.
 
@@ -204,6 +207,13 @@ type Options struct {
 	// Sans for Arial, is no loss.
 	FailOnMissingFonts bool
 
+	// OnWarning, when set, receives the code of what the conversion did other
+	// than asked: [api.WarningMissingFonts] or [WarningSinglePageSplit]. It is
+	// called before the conversion returns, and maybe more than once for a
+	// code. Without it, the conversion does not look for missing fonts unless
+	// FailOnMissingFonts is set.
+	OnWarning func(code string)
+
 	// WaitDelay is the duration to wait when loading an HTML document before
 	// converting it.
 	WaitDelay time.Duration
@@ -221,14 +231,14 @@ type Options struct {
 	WaitForSelector string
 
 	// Cookies are the cookies to put in the Chromium cookies' jar.
-	Cookies []Cookie
+	Cookies []api.Cookie
 
 	// UserAgent overrides the default 'User-Agent' HTTP header.
 	UserAgent string
 
 	// ExtraHttpHeaders are extra HTTP headers to send by Chromium while
 	// loading the HTML document.
-	ExtraHttpHeaders []ExtraHttpHeader
+	ExtraHttpHeaders []api.ExtraHttpHeader
 
 	// EmulatedMediaType is the media type to emulate, either "screen" or
 	// "print".
@@ -316,6 +326,7 @@ func DefaultOptions() Options {
 		FailOnConsoleExceptions:            false,
 		FailOnConsoleMessageTypes:          nil,
 		FailOnMissingFonts:                 false,
+		OnWarning:                          nil,
 		WaitDelay:                          0,
 		WaitForWindowStatus:                "",
 		WaitForExpression:                  "",
@@ -479,64 +490,6 @@ func DefaultScreenshotOptions() ScreenshotOptions {
 		OptimizeForSpeed:  false,
 		DeviceScaleFactor: 1.0,
 	}
-}
-
-// Cookie gathers the available entries for setting a cookie in the Chromium
-// cookies' jar.
-type Cookie struct {
-	// Name is the cookie name.
-	// Required.
-	Name string `json:"name"`
-
-	// Value is the cookie value.
-	// Required.
-	Value string `json:"value"`
-
-	// Domain is the cookie domain.
-	// Required.
-	Domain string `json:"domain"`
-
-	// Path is the cookie path.
-	// Optional.
-	Path string `json:"path,omitempty"`
-
-	// Secure sets the cookie secure if true.
-	// Optional.
-	Secure bool `json:"secure,omitempty"`
-
-	// HttpOnly sets the cookie as HTTP-only if true.
-	// Optional.
-	HttpOnly bool `json:"httpOnly,omitempty"`
-
-	// SameSite is cookie 'Same-Site' status.
-	// Optional.
-	SameSite network.CookieSameSite `json:"sameSite,omitempty"`
-}
-
-// ExtraHttpHeader are extra HTTP headers to send by Chromium.
-type ExtraHttpHeader struct {
-	// Name is the header name.
-	// Required.
-	Name string
-
-	// Value is the header value.
-	// Required.
-	Value string
-
-	// Scope is the header scope. If nil, the header will be applied to ALL
-	// requests from the page.
-	// Optional.
-	Scope *regexp2.Regexp
-}
-
-// String renders the header with its value masked: values often carry
-// credentials, such as an Authorization header, that must never reach the logs.
-func (h ExtraHttpHeader) String() string {
-	scope := "<nil>"
-	if h.Scope != nil {
-		scope = h.Scope.String()
-	}
-	return fmt.Sprintf("{Name:%s Value:*** Scope:%s}", h.Name, scope)
 }
 
 // memoryLimitError tells how much memory Chromium held past its limit. It
@@ -915,7 +868,10 @@ func (mod *Chromium) Ready(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			ticker.Stop()
-			return fmt.Errorf("context done while waiting for Chromium to be ready: %w", ctx.Err())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return &gotenberg.StartTimeoutError{Engine: "chromium", Limit: mod.args.wsUrlReadTimeout, Err: ctx.Err()}
+			}
+			return fmt.Errorf("wait for Chromium to be ready: %w", ctx.Err())
 		case <-ticker.C:
 			ok := mod.browser.Healthy(mod.logger)
 			if ok {
@@ -1104,7 +1060,8 @@ func chromiumErrorType(err error) string {
 		errors.Is(err, ErrPageRangesSyntaxError),
 		errors.Is(err, ErrPageRangesExceedsPageCount):
 		return gotenberg.ErrorTypeInvalidInput
-	case errors.Is(err, ErrChromiumMemoryLimitExceeded):
+	case errors.Is(err, ErrChromiumMemoryLimitExceeded),
+		errors.Is(err, ErrContainerOutOfMemory):
 		return "chromium_memory_limit"
 	case errors.Is(err, ErrChromiumCrashed),
 		errors.Is(err, gotenberg.ErrMaximumQueueSizeExceeded),

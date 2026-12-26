@@ -16,7 +16,6 @@ import (
 	"time"
 	_ "time/tzdata" // The time zones ICU knows, and the system may not, such as US/Eastern.
 
-	"github.com/dlclark/regexp2/v2"
 	"github.com/gomarkdown/markdown"
 	"github.com/labstack/echo/v5"
 	"github.com/microcosm-cc/bluemonday"
@@ -26,35 +25,9 @@ import (
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/pdf"
 )
 
-// Bounds on the scoped extra HTTP headers feature. Chromium matches every
-// scoped header against every paused sub-resource request, so the total
-// matching work is the product of the header count and the sub-resource count.
-// These caps bound the factors the client controls; [scopeMatchBudget] bounds
-// the product. See https://github.com/gotenberg/gotenberg/issues/1588.
-const (
-	maxExtraHttpHeaders           = 64
-	maxExtraHttpHeaderScopeLength = 1024
-
-	// A scope pattern matches against a URL, which takes microseconds for any
-	// reasonable pattern.
-	extraHttpHeaderScopeMatchTimeout = 250 * time.Millisecond
-)
-
-// Bounds on the entries of a form field Chromium takes one by one. No real page
-// meets them: browsers keep 180 cookies per domain, and a few thousand in all,
-// and CSS defines about 40 media features.
-const (
-	maxCookies               = 3300
-	maxEmulatedMediaFeatures = 64
-
-	// maxInvalidCookies caps the invalid cookies a message names.
-	maxInvalidCookies = 5
-)
-
-var sameSiteRegexp = regexp2.MustCompile(
-	`("sameSite"\s*:\s*")(?i:(lax|strict|none))(")`,
-	regexp2.None,
-)
+// maxEmulatedMediaFeatures bounds the media features Chromium takes one by one.
+// CSS defines about 40.
+const maxEmulatedMediaFeatures = 64
 
 // renamedHint is the fix of a Gotenberg 8 field that Gotenberg 9 renamed.
 func renamedHint(field string) string {
@@ -189,142 +162,9 @@ func FormDataChromiumOptions(ctx *api.Context) (*api.FormData, Options) {
 		String("waitForWindowStatus", &options.WaitForWindowStatus).
 		String("waitForExpression", &options.WaitForExpression).
 		String("waitForSelector", &options.WaitForSelector).
-		Custom("cookies", func(value string) error {
-			if value == "" {
-				return nil
-			}
-
-			var cookies []Cookie
-
-			// sameSite attribute from cookies must accept case-insensitive
-			// values.
-			// See https://github.com/gotenberg/gotenberg/issues/1331.
-			normalized, err := sameSiteRegexp.ReplaceFunc(value, func(m regexp2.Match) string {
-				groups := m.Groups()
-				provided := groups[2].String()
-				var canon string
-				switch strings.ToLower(provided) {
-				case "lax":
-					canon = "Lax"
-				case "strict":
-					canon = "Strict"
-				case "none":
-					canon = "None"
-				default:
-					canon = provided
-				}
-				return groups[1].String() + canon + groups[3].String()
-			}, -1, -1)
-			if err != nil {
-				return fmt.Errorf("normalize sameSite from cookies: %w", err)
-			}
-
-			// The decoder's reason, such as the character it stopped at, is
-			// the most precise hint for a JSON array of cookies.
-			err = json.Unmarshal([]byte(normalized), &cookies)
-			if err != nil {
-				return err
-			}
-
-			if len(cookies) > maxCookies {
-				return fmt.Errorf("too many cookies, expected at most %d", maxCookies)
-			}
-
-			var invalid []error
-			for i, cookie := range cookies {
-				if strings.TrimSpace(cookie.Name) == "" || strings.TrimSpace(cookie.Value) == "" || strings.TrimSpace(cookie.Domain) == "" {
-					invalid = append(invalid, fmt.Errorf("cookie %d must have its name, value and domain set", i))
-				}
-			}
-			if more := len(invalid) - maxInvalidCookies; more > 0 {
-				invalid = append(invalid[:maxInvalidCookies], fmt.Errorf("and %d more invalid cookies", more))
-			}
-
-			options.Cookies = cookies
-			return errors.Join(invalid...)
-		}).
+		Cookies("cookies", &options.Cookies).
 		String("userAgent", &options.UserAgent).
-		Custom("extraHttpHeaders", func(value string) error {
-			if value == "" {
-				return nil
-			}
-
-			var extraHttpHeaders []ExtraHttpHeader
-
-			// The decoder's reason, such as the character it stopped at, is
-			// the most precise hint for a JSON object of headers.
-			var headers map[string]string
-			err := json.Unmarshal([]byte(value), &headers)
-			if err != nil {
-				return err
-			}
-
-			if len(headers) > maxExtraHttpHeaders {
-				return fmt.Errorf("too many headers, got %d, expected at most %d", len(headers), maxExtraHttpHeaders)
-			}
-
-			for k, v := range headers {
-				var scope string
-				var valueTokens []string
-				var invalidScopeToken bool
-
-				tokens := strings.SplitSeq(v, ";")
-				for token := range tokens {
-					// Only the exact key "scope" is special: a value such as
-					// "scoped" is a plain token.
-					key, _, _ := strings.Cut(token, "=")
-					if strings.EqualFold(strings.TrimSpace(key), "scope") {
-						tokenNoSpaces := strings.Join(strings.Fields(token), "")
-						parts := strings.SplitN(tokenNoSpaces, "=", 2)
-
-						if len(parts) == 2 && parts[1] != "" {
-							scope = parts[1]
-						} else {
-							err = errors.Join(err, fmt.Errorf("invalid scope '%s' for header '%s'", scope, k))
-							invalidScopeToken = true
-							break
-						}
-					} else if token != "" {
-						valueTokens = append(valueTokens, token)
-					}
-				}
-
-				if invalidScopeToken {
-					continue
-				}
-
-				var scopeRegexp *regexp2.Regexp
-				if len(scope) > 0 {
-					if len(scope) > maxExtraHttpHeaderScopeLength {
-						err = errors.Join(err, fmt.Errorf("scope regex pattern for header '%s' is too long, got %d characters, expected at most %d", k, len(scope), maxExtraHttpHeaderScopeLength))
-						continue
-					}
-
-					p, errCompile := regexp2.Compile(scope, regexp2.None)
-					if errCompile != nil {
-						err = errors.Join(err, fmt.Errorf("invalid scope regex pattern for header '%s': %w", k, errCompile))
-						continue
-					}
-					p.MatchTimeout = extraHttpHeaderScopeMatchTimeout
-					scopeRegexp = p
-				}
-
-				extraHttpHeaders = append(extraHttpHeaders, ExtraHttpHeader{
-					Name:  k,
-					Value: strings.Join(valueTokens, "; "),
-					Scope: scopeRegexp,
-				})
-			}
-
-			// JSON objects are unordered, and so is a map: sort for a stable
-			// order across requests.
-			slices.SortFunc(extraHttpHeaders, func(a, b ExtraHttpHeader) int {
-				return strings.Compare(a.Name, b.Name)
-			})
-
-			options.ExtraHttpHeaders = extraHttpHeaders
-			return err
-		}).
+		ExtraHttpHeaders("extraHttpHeaders", &options.ExtraHttpHeaders).
 		Custom("emulatedMediaType", func(value string) error {
 			if value == "" {
 				return nil
@@ -570,7 +410,7 @@ func FormDataChromiumScreenshotOptions(ctx *api.Context) (*api.FormData, Screens
 // files, and chrome:// pages can crash or restart the browser. Filter the
 // scheme at the route layer, where no request-scoped allowedFilePrefixes
 // exists and before Chromium navigates.
-func validateUrlScheme(rawURL string) error {
+func validateUrlScheme(rawURL, htmlRoute string) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		// The client's message names its URL whole; the logged error, through
@@ -591,7 +431,7 @@ func validateUrlScheme(rawURL string) error {
 			errors.New("file:// scheme not allowed on URL route"),
 			api.NewSentinelHttpError(
 				http.StatusBadRequest,
-				"file:// URLs are not accepted on this route. Use the /convert/html or /convert/markdown routes to render local HTML",
+				fmt.Sprintf("file:// URLs are not accepted on this route. Upload the page to %s instead", htmlRoute),
 			),
 		)
 	default:
@@ -628,7 +468,7 @@ func convertUrlRoute(chromium Api, processor *pdf.Processor) api.Route {
 				return fmt.Errorf("validate form data: %w", err)
 			}
 
-			err = validateUrlScheme(url)
+			err = validateUrlScheme(url, "/forms/chromium/convert/html")
 			if err != nil {
 				return fmt.Errorf("reject URL scheme: %w", err)
 			}
@@ -663,7 +503,7 @@ func screenshotUrlRoute(chromium Api) api.Route {
 				return fmt.Errorf("validate form data: %w", err)
 			}
 
-			err = validateUrlScheme(url)
+			err = validateUrlScheme(url, "/forms/chromium/screenshot/html")
 			if err != nil {
 				return fmt.Errorf("reject URL scheme: %w", err)
 			}
@@ -1089,6 +929,8 @@ func convertUrl(ctx *api.Context, chromium Api, processor *pdf.Processor, url st
 	filename := ctx.OutputFilename(outputPath)
 	outputPath = ctx.GeneratePathFromFilename(filename)
 
+	options.OnWarning = func(code string) { ctx.AddWarnings(code) }
+
 	err := chromium.Pdf(ctx, ctx.Log(), url, outputPath, options)
 	err = handleChromiumError(err, options.Options, ctx.Timeout())
 	if err != nil {
@@ -1117,7 +959,7 @@ func convertUrl(ctx *api.Context, chromium Api, processor *pdf.Processor, url st
 				fmt.Errorf("convert to PDF: %w", err),
 				api.NewSentinelHttpError(
 					http.StatusBadRequest,
-					"Chromium does not handle the provided settings; please check for aberrant form values",
+					"Chromium refused the page setup; check the paper size and 'scale', and that the margins leave room on the page",
 				),
 			)
 		}
@@ -1161,6 +1003,8 @@ func convertUrl(ctx *api.Context, chromium Api, processor *pdf.Processor, url st
 func screenshotUrl(ctx *api.Context, chromium Api, url string, options ScreenshotOptions) error {
 	ext := fmt.Sprintf(".%s", options.Format)
 	outputPath := ctx.GeneratePath(ext)
+
+	options.OnWarning = func(code string) { ctx.AddWarnings(code) }
 
 	err := chromium.Screenshot(ctx, ctx.Log(), url, outputPath, options)
 	if errors.Is(err, ErrScreenshotSelectorNotFound) {
@@ -1229,12 +1073,12 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		)
 	}
 
-	if errors.Is(err, errContainerOutOfMemory) {
+	if errors.Is(err, ErrContainerOutOfMemory) {
 		return api.WrapError(
 			err,
 			api.NewSentinelHttpError(
 				http.StatusServiceUnavailable,
-				"The server ran out of memory while Chromium processed the request. Retry; if the problem persists, reduce the page, give the server more memory, or lower --chromium-max-concurrency (env CHROMIUM_MAX_CONCURRENCY).",
+				"The server ran out of memory while Chromium processed the request. Retry; if the request alone exceeds it, reduce the page, or raise the container's memory limit.",
 			),
 		)
 	}

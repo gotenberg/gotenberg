@@ -65,14 +65,25 @@ Feature: /forms/libreoffice/convert
       """
     Then the "foo.pdf" PDF should NOT have content matching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" at page 1
 
+  Scenario: POST /forms/libreoffice/convert (File Name)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/file-name.fods | file   |
+      | Gotenberg-Output-Filename | foo                     | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Header file-name.fods" at page 1
+    Then the "foo.pdf" PDF should have content matching "'file-name.fods'#.Budget" at page 1
+    Then the "foo.pdf" PDF should NOT have content matching "[0-9a-f]{8}-[0-9a-f]{4}" at page 1
+
   Scenario: POST /forms/libreoffice/convert (Folder Of The Document)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files                     | testdata/libreoffice-file-fields.fodt | file   |
       | Gotenberg-Output-Filename | foo                                   | header |
     Then the response status code should be 200
-    Then the "foo.pdf" PDF should have content matching "Full: [^/]+\.fodt end" at page 1
+    Then the "foo.pdf" PDF should have content matching "Full: libreoffice-file-fields.fodt end" at page 1
     Then the "foo.pdf" PDF should have content matching "Folder: +end" at page 1
+    Then the "foo.pdf" PDF should have content matching "Name: libreoffice-file-fields.fodt end" at page 1
 
   Scenario: POST /forms/libreoffice/convert (Tracked Changes Accepted By Default)
     Given I have a default Gotenberg container
@@ -115,6 +126,7 @@ Feature: /forms/libreoffice/convert
       | files | testdata/missing_font.docx | file |
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
+    Then the response header "Gotenberg-Warnings" should contain "missing-fonts"
     Then the Gotenberg container should log the following entries:
       | LibreOffice drew these fonts with other fonts, as they are not installed: Gotenberg Missing Font |
       | "filename":"missing_font.docx"                                                                   |
@@ -1288,8 +1300,8 @@ Feature: /forms/libreoffice/convert
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'imageQuality' is unknown to this route; Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution'; {"op":"optimize"} is lossless
-      form field 'landscpae' is unknown to this route
+      Invalid form data: form field 'imageQuality' is unknown to this route; Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution', or add {"op":"optimize","imageQuality":75} to 'stages'
+      form field 'landscpae' is unknown to this route; did you mean 'landscape'?
       form field 'merge' is unknown to this route; Gotenberg 9 moved it to a stage: add {"op":"merge"} to 'stages'
       form field 'pdfa' is unknown to this route; Gotenberg 9 renamed it 'nativePdfa', which takes PDF/A-1b, PDF/A-2b, PDF/A-3b or PDF/A-4, or add {"op":"remediate","profile":"PDF/A-1a"} to 'stages'
       form file field 'embeds' is unknown to this route; Gotenberg 9 reads every file from 'files': upload it there, and add {"op":"attach","file":"data.xml"} to 'stages'
@@ -1350,7 +1362,7 @@ Feature: /forms/libreoffice/convert
     Then the response header "Gotenberg-Version" should be "{version}"
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.123 .602 .abw .bib .bmp .cdr .cgm .cmx .csv .cwk .dbf .dif .doc .docm .docx .dot .dotm .dotx .dxf .emf .eps .fodg .fodp .fods .fodt .fopd .gif .htm .html .hwp .jpeg .jpg .key .ltx .lwp .mcw .met .mml .mw .numbers .odd .odg .odm .odp .ods .odt .otg .oth .otp .ots .ott .pages .pbm .pcd .pct .pcx .pdb .pdf .pgm .png .pot .potm .potx .ppm .pps .ppsm .ppsx .ppt .pptm .pptx .psd .psw .pub .pwp .pxl .ras .rtf .sda .sdc .sdd .sdp .sdw .sgl .slk .smf .stc .std .sti .stw .svg .svm .swf .sxc .sxd .sxg .sxi .sxm .sxw .tga .tif .tiff .tsv .txt .uof .uop .uos .uot .vdx .vor .vsd .vsdm .vsdx .wb2 .wk1 .wks .wmf .wpd .wpg .wps .xbm .xhtml .xls .xlsb .xlsm .xlsx .xlt .xltm .xltx .xlw .xml .xpm .zabw]
+      Invalid form data: no file that this route reads; the request has no file
       form field 'locale' is invalid (got 'en_AU', want a BCP 47 language tag, such as en-AU or de-DE)
       form field 'landscape' is invalid (got 'foo', want true or false)
       form field 'marginTop' is invalid (got '-1cm', want a length of 0 or more)
@@ -1424,7 +1436,7 @@ Feature: /forms/libreoffice/convert
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'nativePdfa' is invalid (got 'foo', want PDF/A-1b, PDF/A-2b, PDF/A-3b or PDF/A-4).
+      Invalid form data: form field 'nativePdfa' is invalid (got 'foo', want PDF/A-1b, PDF/A-2b, PDF/A-3b or PDF/A-4); for another profile, add {"op":"remediate","profile":"PDF/A-2u"} to 'stages'
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files       | testdata/page_1.docx | file  |
@@ -1496,7 +1508,7 @@ Feature: /forms/libreoffice/convert
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form field 'stages' is invalid: stage 0: set-metadata: unknown option "Title"
+      Invalid form data: form field 'stages' is invalid: stage 0: set-metadata: unknown option "Title"; the options are author, creationDate, creator, keywords, modDate, producer, subject and title
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files  | testdata/page_1.docx                         | file  |
@@ -1505,7 +1517,7 @@ Feature: /forms/libreoffice/convert
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      Invalid form data: form file 'missing.png' is required
+      Invalid form data: form file 'missing.png' is required; the request has 'page_1.docx'
       """
 
   # lok ignores a password given for a document that has none.
@@ -1918,8 +1930,8 @@ Feature: /forms/libreoffice/convert
   Scenario: POST /forms/libreoffice/convert (Remediate PDF/A-2b & PDF/UA-1)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | files  | testdata/page_1.docx                                   | file  |
-      | stages | [{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"]}] | field |
+      | files  | testdata/page_1.docx                                                                                          | file  |
+      | stages | [{"op":"set-metadata","title":"Page 1"},{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"],"language":"en"}] | field |
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
     Then the response header "Gotenberg-Remediation-Residual" should be "0"
@@ -1942,8 +1954,8 @@ Feature: /forms/libreoffice/convert
       Invalid form data: form field 'nativePdfa' PDF/A-4 cannot be combined with 'nativePdfua': LibreOffice then claims PDF/UA-2 without meeting it; remove both and add {"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]} to 'stages'
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | files  | testdata/page_1.docx                                  | file  |
-      | stages | [{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}] | field |
+      | files  | testdata/page_1.docx                                                                                         | file  |
+      | stages | [{"op":"set-metadata","title":"Page 1"},{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"],"language":"en"}] | field |
     Then the response status code should be 200
     Then the response header "Gotenberg-Remediation-Residual" should be "0"
     Then the response PDF(s) should be valid "PDF/A-4" with a tolerance of 0 failed rule(s)
@@ -2687,6 +2699,7 @@ Feature: /forms/libreoffice/convert
       | files                     | testdata/picture_800x600.docx | file   |
       | downscaleImagesTo         | 400                           | field  |
     Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should contain "pictures-downscaled"
     Then the "foo.pdf" PDF should have 1 page(s)
     Then the "foo.pdf" PDF images should be 400x300 pixels
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
@@ -2701,6 +2714,24 @@ Feature: /forms/libreoffice/convert
       | downscaleImagesTo         | 1000                          | field  |
     Then the response status code should be 200
     Then the "foo.pdf" PDF images should be 800x600 pixels
+
+  # Only JPEG and PNG pictures shrink: the output says that another one did not.
+  Scenario: POST /forms/libreoffice/convert (Downscale Images, Unsupported Picture)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files             | testdata/picture_gif.docx | file  |
+      | downscaleImagesTo | 400                       | field |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should contain "pictures-not-downscaled"
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files              | testdata/picture_gif.docx | file  |
+      | downscaleImagesTo  | 400                       | field |
+      | failOnLimitReached | true                      | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      The document 'picture_gif.docx' holds 1 picture(s) that cannot be reduced to 400 pixels: neither PNG nor JPEG, in CMYK colors, or too large for the server's memory. Send smaller pictures, or remove the 'failOnLimitReached' form field to convert with them as they are.
+      """
 
   Scenario: POST /forms/libreoffice/convert (Downscale Images Default)
     Given I have a Gotenberg container with the following environment variable(s):
@@ -2733,7 +2764,7 @@ Feature: /forms/libreoffice/convert
       """
     Then the response body should contain string:
       """
-      MB of memory, over the 1MB of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY). Convert fewer pages at a time with 'nativePages', reduce the document's pictures, or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).
+      MB of memory, over the 1MB of --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY). Convert it in smaller parts with the 'pagesPerExport' form field, reduce its pictures with 'downscaleImagesTo', or give the server more memory: the container's memory limit, or --libreoffice-max-memory (env LIBREOFFICE_MAX_MEMORY).
       """
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | files | testdata/page_1.docx | file |
@@ -2771,3 +2802,20 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
       | https |
+
+  # An instance the deprecated LibreOffice flags protect stays protected on the
+  # routes that load what a page names without LibreOffice.
+  @libreoffice-ssrf
+  Scenario: POST /forms/convert/html (Outbound Rules, Deprecated LibreOffice Flags)
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_ALLOW_LIST          |      |
+      | LIBREOFFICE_ALLOW_LIST       |      |
+      | LIBREOFFICE_DENY_PRIVATE_IPS | true |
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/convert/html" endpoint with the following form data and header(s):
+      | downloadFrom                | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+      | failOnResourceLoadingFailed | true                                                                        | field |
+    Then the response status code should be 409
+    Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | outbound request blocked |

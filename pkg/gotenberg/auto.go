@@ -123,6 +123,19 @@ func goMemoryLimit(engine bool) (int64, bool) {
 	return int64(limit), true
 }
 
+// AutoSharedMemory returns how much memory the work inside Gotenberg shares by
+// default: seven eighths of the soft memory limit of the Go runtime, whose last
+// eighth is for what this work does not count. It returns 0, no bound, when the
+// runtime has no limit.
+func AutoSharedMemory() int64 {
+	limit := runtimedebug.SetMemoryLimit(-1)
+	if limit == math.MaxInt64 {
+		return 0
+	}
+
+	return limit / 8 * 7
+}
+
 // SetAutoValues works out what depends on the container and on other flags,
 // and logs what it chose in one line, with what the operator can set instead.
 // It gives the Go runtime a soft memory limit, unless GOMEMLIMIT is set:
@@ -139,6 +152,8 @@ func (f *ParsedFlags) SetAutoValues(ctx context.Context, logger *slog.Logger, de
 		}
 	}
 
+	f.warnUnreachableLimits(ctx, logger)
+
 	var values []string
 
 	if chromium && f.MustLimit("chromium-max-concurrency").Auto {
@@ -150,6 +165,12 @@ func (f *ParsedFlags) SetAutoValues(ctx context.Context, logger *slog.Logger, de
 		if ok {
 			runtimedebug.SetMemoryLimit(limit)
 			values = append(values, "GOMEMLIMIT is "+FormatMemory(uint64(limit))) //nolint:gosec // a memory fits an int64.
+		}
+	}
+
+	if shared := f.Lookup("shared-max-memory"); shared != nil && f.MustLimit("shared-max-memory").Auto {
+		if memory := AutoSharedMemory(); memory > 0 {
+			values = append(values, fmt.Sprintf("%s is %s", FlagAndEnvVar("shared-max-memory"), FormatMemory(uint64(memory)))) //nolint:gosec // never negative.
 		}
 	}
 
@@ -171,4 +192,36 @@ func (f *ParsedFlags) SetAutoValues(ctx context.Context, logger *slog.Logger, de
 	}
 
 	logger.InfoContext(ctx, fmt.Sprintf("values worked out for a container with %s and %s: %s", memory, cpus, strings.Join(values, ", ")))
+}
+
+// warnUnreachableLimits warns about each memory limit set above the memory of
+// the container, whose own limit is always reached first: a process then dies
+// instead of the request getting the answer the flag is for.
+func (f *ParsedFlags) warnUnreachableLimits(ctx context.Context, logger *slog.Logger) {
+	memory, ok := ContainerMemoryMax()
+	if !ok {
+		return
+	}
+
+	for _, message := range f.unreachableLimits(memory) {
+		logger.WarnContext(ctx, message)
+	}
+}
+
+// unreachableLimits returns the messages of
+// [ParsedFlags.warnUnreachableLimits] for a container of memory bytes.
+func (f *ParsedFlags) unreachableLimits(memory uint64) []string {
+	var messages []string
+	for _, name := range []string{"chromium-max-memory", "libreoffice-max-memory", "shared-max-memory"} {
+		if f.Lookup(name) == nil || !f.Changed(name) {
+			continue
+		}
+
+		limit := f.MustLimit(name)
+		if limit.Value > 0 && uint64(limit.Value) > memory {
+			messages = append(messages, fmt.Sprintf("%s is %s, more than the %s of memory of the container: the container runs out first, so lower it", FlagAndEnvVar(name), limit, FormatMemory(memory)))
+		}
+	}
+
+	return messages
 }

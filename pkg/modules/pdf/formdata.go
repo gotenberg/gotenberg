@@ -278,13 +278,13 @@ var gotenberg8Fields = map[string]string{
 	"rotateAngle":    stagesHint(`{"op":"rotate","angle":90,"pages":"1"}`),
 	"rotatePages":    stagesHint(`{"op":"rotate","angle":90,"pages":"1"}`),
 	"flatten":        stagesHint(`{"op":"flatten-form"}`),
-	"optimizeImages": imageQualityHint,
-	"imageQuality":   imageQualityHint,
+	"optimizeImages": stagesHint(ImageQualityStage),
+	"imageQuality":   stagesHint(ImageQualityStage),
 }
 
-// imageQualityHint is the fix of the Gotenberg 8 fields that lowered image
-// quality: no stage does, so the hint must not pass optimize off as one.
-const imageQualityHint = `Gotenberg 9 never lowers image quality: {"op":"optimize"} is lossless; lower the quality where the PDF is made`
+// ImageQualityStage is the optimize stage, as JSON, that does the work of the
+// Gotenberg 8 fields that lowered the quality of the pictures of a PDF.
+const ImageQualityStage = `{"op":"optimize","imageQuality":75}`
 
 // PdfaRemediateStage returns the remediate stage, as JSON, that makes the
 // PDF/A profile a Gotenberg 8 'pdfa' field sent, or PDF/A-2b when no remediate
@@ -364,6 +364,10 @@ func FormFieldHint(field, value string, file bool) string {
 
 	if field == "pdfa" {
 		return stagesHint(PdfaRemediateStage(value))
+	}
+
+	if field == "maxImageDpi" {
+		return `it is an option of a stage: add {"op":"optimize","maxImageDpi":150} to 'stages'`
 	}
 
 	hint, ok := gotenberg8Fields[field]

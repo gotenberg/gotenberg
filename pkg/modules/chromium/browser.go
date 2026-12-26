@@ -25,6 +25,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 // chromiumDisableFeatures is the value of Chromium's --disable-features
@@ -265,7 +266,11 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 			err = fmt.Errorf("start Chromium: %w: %w", ctx.Err(), err)
 			return
 		}
-		err = fmt.Errorf("start Chromium: %w; if Chromium is slow to start, raise --chromium-start-timeout (CHROMIUM_START_TIMEOUT), currently %s", err, b.arguments.wsUrlReadTimeout)
+		if errors.Is(startCtx.Err(), context.DeadlineExceeded) {
+			err = &gotenberg.StartTimeoutError{Engine: "chromium", Limit: b.arguments.wsUrlReadTimeout, Err: err}
+			return
+		}
+		err = fmt.Errorf("start Chromium: %w", err)
 	}()
 
 	initialPage, err := process.pipe.initialPage()
@@ -835,8 +840,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		waitDelayBeforePrintActionFunc(logger, b.arguments.disableJavaScript, options.WaitDelay),
 		// PDF specific.
 		printToPdfActionFunc(ctx, logger, outputPath, options, b.arguments.disableJavaScript),
-		emulatePrintForFontsActionFunc(options),
-		failOnMissingFontsActionFunc(logger, options.FailOnMissingFonts),
+		missingFontsActionFunc(logger, options.Options, func(ctx context.Context) error { return emulatePrint(ctx, options) }),
 	})
 }
 
@@ -869,7 +873,7 @@ func (b *chromiumBrowser) screenshot(ctx context.Context, logger *slog.Logger, u
 		// Screenshot specific.
 		loadLazyImagesActionFunc(logger),
 		b.captureScreenshotActionFunc(logger, outputPath, options),
-		failOnMissingFontsActionFunc(logger, options.FailOnMissingFonts),
+		missingFontsActionFunc(logger, options.Options, func(context.Context) error { return nil }),
 	})
 }
 
@@ -954,6 +958,14 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	defer b.watchMemory(logger)()
 
+	oomBefore, oomCounted := gotenberg.ContainerOOMEvents()
+	defer func() {
+		oomAfter, ok := gotenberg.ContainerOOMEvents()
+		if oomCounted && ok && oomAfter > oomBefore {
+			err = outOfMemoryError(err)
+		}
+	}()
+
 	// Killed for its memory, Chromium fails the conversion wherever it was,
 	// creating the tab included.
 	defer func() {
@@ -968,7 +980,6 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	defer openCancel()
 
 	failures := new(conversionFailures)
-	ranOutOfMemory := watchOutOfMemory()
 
 	sharedContext := b.arguments.sharesBrowserContext(options)
 
@@ -1029,7 +1040,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 
 	runErr = requestError(ctx, runErr)
 
-	return outOfMemoryError(failures.err(runErr, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed), ranOutOfMemory)
+	return failures.err(runErr, b.ctx.Err() != nil, options.FailOnResourceLoadingFailed)
 }
 
 // tabCloseTimeout bounds how long a tab may take to close.
@@ -1086,6 +1097,25 @@ func closeTab(ctx context.Context, logger *slog.Logger, sessions *tabSessions) (
 	case <-ctx.Done():
 		return killed, fmt.Errorf("wait for the tab to close: %w", ctx.Err())
 	}
+}
+
+// outOfMemoryError returns the error of a conversion that failed with err
+// while the container ran out of memory. Chromium prints and draws in processes
+// of their own, and reports the same failure whether the kernel killed one of
+// them or the page is too large: the first may succeed once retried. An error
+// that memory does not explain stays as it is, and so do the one of
+// --chromium-max-memory, which says more, and the one of a screenshot too large
+// for any server.
+func outOfMemoryError(err error) error {
+	if errors.Is(err, ErrChromiumMemoryLimitExceeded) || errors.Is(err, errScreenshotTooLarge) {
+		return err
+	}
+
+	if errors.Is(err, ErrPrintingFailed) || errors.Is(err, ErrScreenshotFailed) || errors.Is(err, ErrChromiumCrashed) {
+		return fmt.Errorf("%w: %v", ErrContainerOutOfMemory, err) //nolint:errorlint // the cause must not match its own sentinel.
+	}
+
+	return err
 }
 
 // watchMemory counts a conversion in flight, and watches the memory of
@@ -1184,7 +1214,7 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		outbound:            &b.arguments.outbound,
 		allowedFilePrefixes: options.AllowedFilePrefixes,
 		extraHttpHeaders:    options.ExtraHttpHeaders,
-		scopeBudget:         newScopeMatchBudget(scopeMatchBudgetPerConversion),
+		headerSelector:      api.NewExtraHttpHeaderSelector(logger, options.ExtraHttpHeaders),
 		sessions:            sessions,
 		failures:            failures,
 		cancel:              taskCancel,

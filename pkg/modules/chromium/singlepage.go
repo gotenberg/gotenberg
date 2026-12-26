@@ -25,6 +25,10 @@ const pixelsPerInch = 96
 // most: it lays the page out on a paper up to that many times wider.
 const maxPrintShrink = 1.5
 
+// WarningSinglePageSplit is the code, in [api.WarningsHeader], of a document
+// that does not fit on the page of [PdfOptions.SinglePage] and takes several.
+const WarningSinglePageSplit = "single-page-split"
+
 // maxPageHeight is the height of the tallest page Chromium prints, in inches:
 // it refuses one of more than 65,535 points.
 const maxPageHeight = 65534.0 / pointsPerInch
@@ -495,6 +499,9 @@ func printOnePage(ctx context.Context, logger *slog.Logger, outputPath string, o
 
 	if pages > 1 {
 		logger.WarnContext(ctx, fmt.Sprintf("the document does not fit on a single page: the PDF keeps its %d pages", pages))
+		if options.OnWarning != nil {
+			options.OnWarning(WarningSinglePageSplit)
+		}
 	}
 
 	return nil

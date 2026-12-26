@@ -141,7 +141,7 @@ Feature: /forms/pdf/merge
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.pdf]
+      Invalid form data: no file with the extension .pdf; the request has no file
       """
 
   Scenario: POST /forms/pdf/merge (Routes Disabled)

@@ -690,7 +690,7 @@ func TestNewContext_DownloadFromExpiredBudgetFailsClosed(t *testing.T) {
 	}
 }
 
-func TestDecodeDownloadFrom(t *testing.T) {
+func TestDecodeArray(t *testing.T) {
 	for _, tc := range []struct {
 		scenario   string
 		raw        string
@@ -701,14 +701,17 @@ func TestDecodeDownloadFrom(t *testing.T) {
 		{"empty array", `[]`, 10, nil, 0},
 		{"under the limit", `[{"url":"http://a"},{"url":"http://b"}]`, 10, nil, 2},
 		{"exactly the limit", `[{"url":"http://a"},{"url":"http://b"}]`, 2, nil, 2},
-		{"over the limit", `[{"url":"http://a"},{"url":"http://b"}]`, 1, errTooManyDownloadFromEntries, 0},
+		{"over the limit", `[{"url":"http://a"},{"url":"http://b"}]`, 1, errTooManyEntries, 0},
 		{"no limit", `[{"url":"http://a"},{"url":"http://b"}]`, 0, nil, 2},
 		{"not an array", `{"url":"http://a"}`, 10, nil, 0},
 		{"malformed", `[{"url":`, 10, nil, 0},
 		{"not json", `nope`, 10, nil, 0},
+		{"null", `null`, 10, nil, 0},
+		{"cut short", `[{"url":"http://a"}`, 10, nil, 0},
+		{"followed by something", `[{"url":"http://a"}]]`, 10, nil, 0},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
-			dls, err := decodeDownloadFrom(tc.raw, tc.maxEntries)
+			dls, err := decodeArray[downloadFrom](tc.raw, tc.maxEntries)
 
 			if tc.expectErr != nil {
 				if !errors.Is(err, tc.expectErr) {
@@ -716,7 +719,7 @@ func TestDecodeDownloadFrom(t *testing.T) {
 				}
 				return
 			}
-			if tc.scenario == "not an array" || tc.scenario == "malformed" || tc.scenario == "not json" {
+			if slices.Contains([]string{"not an array", "malformed", "not json", "cut short", "followed by something"}, tc.scenario) {
 				if err == nil {
 					t.Fatalf("expected an error for %q", tc.raw)
 				}
@@ -735,7 +738,7 @@ func TestDecodeDownloadFrom(t *testing.T) {
 // A compact array costs three bytes per entry on the wire and expands by
 // roughly seventy times once unmarshalled. Decoding must stop at the limit
 // rather than materialize the whole array and count afterwards.
-func TestDecodeDownloadFrom_StopsBeforeMaterializingTheArray(t *testing.T) {
+func TestDecodeArray_StopsBeforeMaterializingTheArray(t *testing.T) {
 	const entries = 2_000_000
 
 	raw := "[" + strings.Repeat("{},", entries) + "{}]"
@@ -744,12 +747,12 @@ func TestDecodeDownloadFrom_StopsBeforeMaterializingTheArray(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 
-	_, err := decodeDownloadFrom(raw, 1000)
+	_, err := decodeArray[downloadFrom](raw, 1000)
 
 	runtime.ReadMemStats(&after)
 
-	if !errors.Is(err, errTooManyDownloadFromEntries) {
-		t.Fatalf("error = %v, want errTooManyDownloadFromEntries", err)
+	if !errors.Is(err, errTooManyEntries) {
+		t.Fatalf("error = %v, want errTooManyEntries", err)
 	}
 
 	// json.Unmarshal on the same input allocates hundreds of MiB. Bounded

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -500,6 +501,106 @@ func TestNewOutboundPolicy_OldFlags(t *testing.T) {
 	if len(policy.AllowList) != 1 || policy.AllowList[0].String() != "^a" || len(policy.DenyList) != 1 || policy.DenyList[0].String() != "^b" || !policy.DenyPrivateIPs || !policy.DenyPublicIPs {
 		t.Fatalf("policy = %+v, want every old flag in it", policy)
 	}
+}
+
+func TestNewOutboundPolicy_Others(t *testing.T) {
+	private, public := netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("93.184.215.14")
+
+	flags := func(args ...string) *ParsedFlags {
+		fs := flag.NewFlagSet("tests", flag.ContinueOnError)
+		AddOutboundFlags(fs)
+		for _, prefix := range []string{"foo", "bar"} {
+			fs.StringSlice(prefix+"-allow-list", []string{}, "")
+			fs.StringSlice(prefix+"-deny-list", []string{}, "")
+			fs.Bool(prefix+"-deny-private-ips", false, "")
+			fs.Bool(prefix+"-deny-public-ips", false, "")
+			fs.Bool(prefix+"-enable-environment-proxy", false, "")
+			AddModuleOutboundFlags(fs, prefix, "the requests")
+		}
+
+		err := fs.Parse(args)
+		if err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+
+		return &ParsedFlags{FlagSet: fs}
+	}
+
+	for _, tc := range []struct {
+		scenario string
+		args     []string
+		// inside and outside tell whether the host with a private address
+		// and the one with a public address are refused.
+		inside, outside bool
+		unrestricted    bool
+	}{
+		{scenario: "none set", unrestricted: true},
+		{scenario: "shared", args: []string{"--outbound-deny=private"}, inside: true},
+		{scenario: "shared with its exception", args: []string{"--outbound-deny=private", "--outbound-deny-except=inside.example"}},
+		{scenario: "old flag of the first", args: []string{"--foo-deny-private-ips"}, inside: true},
+		{scenario: "old flag of the second", args: []string{"--bar-deny-private-ips"}, inside: true},
+		{scenario: "current flag of the first", args: []string{"--foo-outbound-deny=private"}, inside: true},
+		{scenario: "current flag of the second", args: []string{"--bar-outbound-deny=private"}, inside: true},
+		{scenario: "both add up", args: []string{"--foo-deny-private-ips", "--bar-outbound-deny=public"}, inside: true, outside: true},
+		{scenario: "an allow-list opens its own filter alone", args: []string{"--foo-deny-private-ips", "--bar-allow-list=.+"}, inside: true},
+		{scenario: "an allow-list opens its own filter", args: []string{"--foo-deny-private-ips", "--foo-allow-list=.+"}},
+		{scenario: "both allow-lists must match", args: []string{"--foo-allow-list=inside", "--bar-allow-list=outside"}, inside: true, outside: true},
+		{scenario: "an exception opens its own filter alone", args: []string{"--foo-outbound-deny=private", "--bar-outbound-deny=private", "--bar-outbound-deny-except=inside.example"}, inside: true},
+		{scenario: "an exception opens its own filter", args: []string{"--foo-outbound-deny=private", "--foo-outbound-deny-except=inside.example"}},
+		{scenario: "shared exception, denied by one", args: []string{"--foo-outbound-deny=private", "--outbound-deny-except=inside.example"}},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			lookups := 0
+			withStubResolver(t, func(host string) ([]netip.Addr, error) {
+				lookups++
+				if host == "inside.example" {
+					return []netip.Addr{private}, nil
+				}
+				return []netip.Addr{public}, nil
+			})
+
+			policy, err := NewOutboundPolicy(flags(tc.args...), "convert", "foo", "bar", "absent")
+			if err != nil {
+				t.Fatalf("NewOutboundPolicy: %v", err)
+			}
+			if policy.RestrictsNetwork() == tc.unrestricted {
+				t.Errorf("RestrictsNetwork = %t", policy.RestrictsNetwork())
+			}
+
+			for url, refused := range map[string]bool{"http://inside.example/a": tc.inside, "http://outside.example/a": tc.outside} {
+				lookups = 0
+				_, err = policy.Decide(t.Context(), url, time.Now().Add(time.Minute))
+				if errors.Is(err, ErrFiltered) != refused || (err != nil) != refused {
+					t.Errorf("%s: %v, want refused %t", url, err, refused)
+				}
+				if lookups > 1 {
+					t.Errorf("%s: %d lookups, want one at most", url, lookups)
+				}
+			}
+		})
+	}
+
+	t.Run("pinned as soon as one policy judged the addresses", func(t *testing.T) {
+		withStubResolver(t, func(string) ([]netip.Addr, error) { return []netip.Addr{public}, nil })
+		policy, err := NewOutboundPolicy(flags("--foo-deny-private-ips", "--bar-allow-list=.+"), "convert", "foo", "bar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := policy.Decide(t.Context(), "http://outside.example/", time.Now().Add(time.Minute))
+		if err != nil || decision.Bypass || !slices.Equal(decision.Pinned, []netip.Addr{public}) {
+			t.Errorf("decision = %+v, %v", decision, err)
+		}
+	})
+
+	t.Run("environment proxy", func(t *testing.T) {
+		for _, name := range environmentProxyVariables {
+			t.Setenv(name, "")
+		}
+		policy, err := NewOutboundPolicy(flags("--bar-enable-environment-proxy"), "convert", "foo", "bar")
+		if err != nil || !policy.EnvironmentProxy {
+			t.Errorf("EnvironmentProxy = %t, %v", policy.EnvironmentProxy, err)
+		}
+	})
 }
 
 func TestOutboundPolicy_NoEnvironmentProxyByDefault(t *testing.T) {

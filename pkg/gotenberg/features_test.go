@@ -1,9 +1,6 @@
 package gotenberg
 
 import (
-	"context"
-	"log/slog"
-	"strings"
 	"testing"
 
 	flag "github.com/spf13/pflag"
@@ -101,23 +98,5 @@ func TestParsedFlags_ValidateDisabled(t *testing.T) {
 	want := "invalid value 'webhooks' for --api-disable (API_DISABLE): give one or more of chromium, libreoffice, convert, pdf, stages, webhook, download-from"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
-	}
-}
-
-func TestParsedFlags_LogDisabled(t *testing.T) {
-	for _, tc := range []struct {
-		value string
-		want  int
-	}{{"chromium", 0}, {"convert", 1}} {
-		flags := newDisableFlags(t, []string{"--api-disable=" + tc.value}, nil)
-
-		var records []slog.Record
-		flags.LogDisabled(context.Background(), slog.New(recordingHandler{records: &records}))
-		if len(records) != tc.want {
-			t.Fatalf("%s: %d records, want %d", tc.value, len(records), tc.want)
-		}
-		if tc.want > 0 && !strings.Contains(records[0].Message, "no 'convert' to turn off") {
-			t.Errorf("message = %q", records[0].Message)
-		}
 	}
 }

@@ -740,20 +740,35 @@ func (s *extractTextStage) markdown() bool { return s.Format == textFormatMarkdo
 
 func (*extractTextStage) files() []string { return nil }
 
-// optimizeStage shrinks the output. Every option defaults to true.
+// optimizeStage shrinks the output. Every lossless pass defaults to true.
+// ImageQuality and MaxImageDpi lower the quality of the pictures, and are off
+// unless set.
 type optimizeStage struct {
 	ObjectStreams    *bool `json:"objectStreams"`
 	Dedup            *bool `json:"dedup"`
 	RecompressImages *bool `json:"recompressImages"`
 	CompressStreams  *bool `json:"compressStreams"`
 	SubsetFonts      *bool `json:"subsetFonts"`
+	ImageQuality     *int  `json:"imageQuality"`
+	MaxImageDpi      *int  `json:"maxImageDpi"`
 
 	signatureDrop
 }
 
 func (*optimizeStage) op() string      { return "optimize" }
-func (*optimizeStage) validate() error { return nil }
 func (*optimizeStage) files() []string { return nil }
+
+func (s *optimizeStage) validate() error {
+	if s.ImageQuality != nil && (*s.ImageQuality < 1 || *s.ImageQuality > 100) {
+		return fmt.Errorf(`"imageQuality" must be between 1 and 100, got %d`, *s.ImageQuality)
+	}
+
+	if s.MaxImageDpi != nil && *s.MaxImageDpi < 1 {
+		return fmt.Errorf(`"maxImageDpi" must be at least 1, got %d`, *s.MaxImageDpi)
+	}
+
+	return nil
+}
 
 // permissions lists what an encrypted document allows. Every permission
 // defaults to true.
@@ -835,10 +850,13 @@ func (*decryptStage) files() []string { return nil }
 // already carries, a Factur-X or ZUGFeRD one, leaving its XML as is. Profile
 // may also pair a PDF/A profile, or Factur-X, with the PDF/UA profile of its
 // PDF version, and the document then conforms to both. Aggressive allows the
-// fixes that may change how pages look, and FigureAltText fills the alternate
-// text of the figures that lack one.
+// fixes that may change how pages look. Title, Language and FigureAltText fill
+// what the document does not state, and never replace what it does. A PDF/UA
+// profile requires the first two: the residual counts the one that neither the
+// document nor the stage states.
 type remediateStage struct {
 	Profile       profileSet `json:"profile"`
+	Title         string     `json:"title"`
 	Language      string     `json:"language"`
 	Aggressive    bool       `json:"aggressive"`
 	FigureAltText string     `json:"figureAltText"`

@@ -179,7 +179,7 @@ Feature: /forms/pdf/{stamp-text|stamp-image|stamp-pdf}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: form file 'watermark.png' is required
+      Invalid form data: form file 'watermark.png' is required; the request has 'page_1.pdf'
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-image" endpoint with the following form data and header(s):
       | files | testdata/page_1.pdf | file  |

@@ -19,6 +19,7 @@ import (
 	"github.com/dlclark/regexp2/v2"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 // TestChromiumBrowser_Start_honorsDoneContext checks that a start whose
@@ -113,7 +114,7 @@ func TestChromiumBrowser_ConcurrentConversionsIsolateCookies(t *testing.T) {
 			defer cancel()
 			err := b.do(ctx, logger, localPage, Options{LocalPage: localPage}, newNetworkAggregate(), chromedp.Tasks{
 				network.Enable(),
-				setCookiesActionFunc(logger, []Cookie{{Name: "session", Value: identity, Domain: "example.test", Path: "/", HttpOnly: true}}),
+				setCookiesActionFunc(logger, []api.Cookie{{Name: "session", Value: identity, Domain: "example.test", Path: "/", HttpOnly: true}}),
 				chromedp.ActionFunc(func(ctx context.Context) error {
 					ready <- struct{}{}
 					select {

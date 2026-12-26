@@ -106,7 +106,7 @@ Feature: /forms/pdf/split
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'split' failed on 'pages_3.pdf': invalid page range: page 9 out of range [1, 3]
+      Stage 'split' failed on 'pages_3.pdf': "ranges" is invalid (got "9"): page 9 out of range [1, 3]
       """
 
   @webhook

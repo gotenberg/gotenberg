@@ -148,7 +148,7 @@ Feature: /forms/pdf/remediate
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'remediate' failed on 'page_1.pdf': no hybrid invoice attachment found
+      Stage 'remediate' failed on 'page_1.pdf': no hybrid invoice attachment found; upload the XML of the invoice, and set "xml" and "level"
       """
 
   # The invoice XML must be a Cross-Industry Invoice of the declared level.
@@ -179,25 +179,27 @@ Feature: /forms/pdf/remediate
       """
 
   # A pair of profiles, the field repeated, writes a PDF that conforms to both,
-  # and the residual header counts what either leaves.
+  # and the residual header counts what either leaves: here the title PDF/UA
+  # requires, which the document does not have.
   Scenario: POST /forms/pdf/remediate (PDF/A-2b & PDF/UA-1)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/remediate" endpoint with the following form data and header(s):
-      | files   | testdata/page_1.pdf | file  |
-      | profile | PDF/A-2b            | field |
-      | profile | PDF/UA-1            | field |
+      | files    | testdata/page_1.pdf | file  |
+      | profile  | PDF/A-2b            | field |
+      | profile  | PDF/UA-1            | field |
+      | language | en                  | field |
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
-    Then the response header "Gotenberg-Remediation-Residual" should be "0"
+    Then the response header "Gotenberg-Remediation-Residual" should be "1"
     Then the response header "Gotenberg-Remediation-Rolled-Back" should be "0"
     Then the response PDF(s) should be valid "PDF/A-2b" with a tolerance of 0 failed rule(s)
-    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 0 failed rule(s)
+    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 1 failed rule(s)
 
   Scenario: POST /forms/pdf/pipe (PDF/A-4 & PDF/UA-2)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
-      | files  | testdata/pages_3.pdf                                  | file  |
-      | stages | [{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"]}] | field |
+      | files  | testdata/pages_3.pdf                                                                                         | file  |
+      | stages | [{"op":"set-metadata","title":"Page 1"},{"op":"remediate","profile":["PDF/A-4","PDF/UA-2"],"language":"en"}] | field |
     Then the response status code should be 200
     Then the response header "Gotenberg-Remediation-Residual" should be "0"
     Then the response PDF(s) should be valid "PDF/A-4" with a tolerance of 0 failed rule(s)
@@ -211,13 +213,14 @@ Feature: /forms/pdf/remediate
       | files                     | testdata/invoice-en16931.xml | file   |
       | profile                   | Factur-X                     | field  |
       | profile                   | PDF/UA-1                     | field  |
+      | language                  | en                           | field  |
       | xml                       | invoice-en16931.xml          | field  |
       | level                     | EN 16931                     | field  |
       | Gotenberg-Output-Filename | foo                          | header |
     Then the response status code should be 200
-    Then the response header "Gotenberg-Remediation-Residual" should be "0"
+    Then the response header "Gotenberg-Remediation-Residual" should be "1"
     Then the response PDF(s) should be valid "PDF/A-3b" with a tolerance of 0 failed rule(s)
-    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 0 failed rule(s)
+    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 1 failed rule(s)
     Then the response PDF(s) should have the "factur-x.xml" file embedded with relationship "Alternative"
     Then the response PDF(s) should declare Factur-X XMP with conformance level "EN 16931"
 
@@ -304,3 +307,33 @@ Feature: /forms/pdf/remediate
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
     Then the "foo.pdf" PDF should be tagged
+
+  # The title and the language fill what the document does not state.
+  Scenario: POST /forms/pdf/remediate (PDF/UA-1 With Title & Language)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/remediate" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf | file   |
+      | profile                   | PDF/UA-1            | field  |
+      | title                     | Annual report       | field  |
+      | language                  | en                  | field  |
+      | Gotenberg-Output-Filename | foo                 | header |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Remediation-Residual" should be "0"
+    Then the "foo.pdf" PDF should have the "Title" metadata set to "Annual report"
+    Then the response PDF(s) should be valid "PDF/UA-1" with a tolerance of 0 failed rule(s)
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/remediate" endpoint with the following form data and header(s):
+      | files                     | testdata/titled_alpha.pdf | file   |
+      | profile                   | PDF/A-2b                  | field  |
+      | title                     | Annual report             | field  |
+      | Gotenberg-Output-Filename | bar                       | header |
+    Then the response status code should be 200
+    Then the "bar.pdf" PDF should have the "Title" metadata set to "Alpha"
+
+  # Gotenberg invents neither a title nor a language: it reports them missing.
+  Scenario: POST /forms/pdf/pipe (PDF/UA-1 Without Title Nor Language)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/page_1.pdf                       | file  |
+      | stages | [{"op":"remediate","profile":"PDF/UA-1"}] | field |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Remediation-Residual" should be "2"

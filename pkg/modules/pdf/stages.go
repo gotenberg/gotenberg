@@ -140,7 +140,7 @@ func decodeStage(object json.RawMessage) (stage, error) {
 	known := optionNames(s)
 	for _, key := range sortedKeys(fields) {
 		if !known[key] {
-			return nil, fmt.Errorf("%s: unknown option %q", op, key)
+			return nil, fmt.Errorf("%s: unknown option %q; %s", op, key, optionList(known))
 		}
 	}
 
@@ -266,7 +266,7 @@ func pairStage(first, second *remediateStage) string {
 
 // validateCombinations checks the stages that no order allows together.
 func (stages Stages) validateCombinations() error {
-	remediated, encrypted, decrypted, signed := -1, -1, false, false
+	remediated, encrypted, signed := -1, -1, false
 
 	for i, s := range stages {
 		switch s.op() {
@@ -274,19 +274,9 @@ func (stages Stages) validateCombinations() error {
 			remediated = i
 		case "encrypt":
 			encrypted = i
-		case "decrypt":
-			decrypted = true
 		case "sign", "timestamp":
 			signed = true
 		}
-	}
-
-	// litho signs in an incremental update of the bytes it read, and the
-	// signature of an encrypted PDF belongs in its encrypted bytes, which litho
-	// cannot write: it refuses to sign a PDF it reads encrypted, even once
-	// decrypted in the same run (litho.ErrSignFullRewriteIncompatible).
-	if decrypted && signed {
-		return errors.New(`"decrypt" cannot be combined with "sign" or "timestamp": a PDF that was encrypted cannot be signed in the request that decrypts it; decrypt it in a request of its own, then sign the result`)
 	}
 
 	if encrypted < 0 {
@@ -369,6 +359,12 @@ func readsFinal(op string) bool {
 	return op == "render" || op == "extract-attachments" || op == "extract-text"
 }
 
+// reducesPictures reports whether op may draw a picture past a limit at a lower
+// resolution, which [FailOnLimitReached] refuses.
+func reducesPictures(op string) bool {
+	return op == "render" || op == "flatten-transparency"
+}
+
 // pdfaProfiles maps the remediate profiles to litho's PDF/A profiles.
 var pdfaProfiles = map[string]models.PDFAProfile{
 	"PDF/A-1b": models.PDFA1b,
@@ -413,6 +409,10 @@ const maxOptionValueInMessage = 64
 func optionError(op string, fields map[string]json.RawMessage, err error) error {
 	var typeErr *json.UnmarshalTypeError
 	if !errors.As(err, &typeErr) || typeErr.Field == "" {
+		if unknown := unknownNestedOption(op, fields); unknown != nil {
+			return unknown
+		}
+
 		return err
 	}
 
@@ -482,7 +482,11 @@ func wantedJSON(t reflect.Type) string {
 
 // optionNames returns the JSON names of a stage's options.
 func optionNames(s stage) map[string]bool {
-	t := reflect.TypeOf(s).Elem()
+	return fieldNames(reflect.TypeOf(s).Elem())
+}
+
+// fieldNames returns the JSON names of the fields of the struct type t.
+func fieldNames(t reflect.Type) map[string]bool {
 	names := make(map[string]bool, t.NumField())
 
 	for _, field := range reflect.VisibleFields(t) {
@@ -493,4 +497,75 @@ func optionNames(s stage) map[string]bool {
 	}
 
 	return names
+}
+
+// optionList names the options a stage, or an entry of one, takes.
+func optionList(known map[string]bool) string {
+	names := sortedKeys(known)
+	if len(names) == 0 {
+		return "it takes none"
+	}
+	if len(names) == 1 {
+		return "the option is " + names[0]
+	}
+
+	return "the options are " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+// unknownNestedOption finds the option encoding/json refuses in an object, or
+// a list of objects, that an option of the op stage holds, such as an entry of
+// "regions". Its own error names neither the option nor the entry.
+func unknownNestedOption(op string, fields map[string]json.RawMessage) error {
+	newStage, ok := stageFactories[op]
+	if !ok {
+		return nil
+	}
+
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(newStage()).Elem()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		raw, sent := fields[name]
+		if name == "" || !sent {
+			continue
+		}
+
+		t, isList := field.Type, false
+		for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+			isList = isList || t.Kind() == reflect.Slice
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct || reflect.PointerTo(t).Implements(reflect.TypeFor[json.Unmarshaler]()) {
+			continue
+		}
+
+		var entries []map[string]json.RawMessage
+		if isList {
+			if json.Unmarshal(raw, &entries) != nil {
+				continue
+			}
+		} else {
+			entry := make(map[string]json.RawMessage)
+			if json.Unmarshal(raw, &entry) != nil {
+				continue
+			}
+			entries = append(entries, entry)
+		}
+
+		known := fieldNames(t)
+		for i, entry := range entries {
+			for _, key := range sortedKeys(entry) {
+				if known[key] {
+					continue
+				}
+
+				where := fmt.Sprintf("%q", name)
+				if isList {
+					where += fmt.Sprintf(" entry %d", i)
+				}
+
+				return fmt.Errorf("%s: unknown option %q; %s", where, key, optionList(known))
+			}
+		}
+	}
+
+	return nil
 }

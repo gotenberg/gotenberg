@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alexliesenfeld/health"
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 	flag "github.com/spf13/pflag"
 	"go.opentelemetry.io/otel/attribute"
@@ -73,6 +74,24 @@ var (
 	// Gotenberg kills LibreOffice, and a retry would run out again.
 	ErrMemoryLimitExceeded = errors.New("LibreOffice exceeded its memory limit")
 )
+
+// The codes of the warnings about DownscaleImagesTo, in [api.WarningsHeader].
+const (
+	WarningPicturesDownscaled    = "pictures-downscaled"
+	WarningPicturesNotDownscaled = "pictures-not-downscaled"
+)
+
+// PicturesNotDownscaledError happens when [Options.FailOnLimitReached] is set
+// and pictures larger than [Options.DownscaleImagesTo] stay as they are.
+type PicturesNotDownscaledError struct {
+	// Count is the number of such pictures.
+	Count int
+}
+
+// Error implements the error interface.
+func (e *PicturesNotDownscaledError) Error() string {
+	return fmt.Sprintf("%d pictures cannot be downscaled", e.Count)
+}
 
 // MissingFontsError happens when [Options.FailOnMissingFonts] is set and
 // LibreOffice drew some of the document's fonts with other fonts, as they are
@@ -291,6 +310,22 @@ type Options struct {
 	// warning. A metric-compatible replacement, such as Carlito for Calibri,
 	// keeps the layout and does not count.
 	FailOnMissingFonts bool
+
+	// FailOnLimitReached fails the conversion with a
+	// [PicturesNotDownscaledError] when DownscaleImagesTo is set and a larger
+	// picture stays as it is. When false, the conversion goes on and warns.
+	FailOnLimitReached bool
+
+	// PdfLimits are the budgets Gotenberg reads the exported PDFs under, to
+	// merge the parts of a document and to finish the PDF. A zero field takes
+	// litho's default.
+	PdfLimits models.Limits
+
+	// OnWarning, when set, receives the code of what the conversion did other
+	// than asked: [api.WarningMissingFonts], [WarningPicturesDownscaled] or
+	// [WarningPicturesNotDownscaled]. It is called before [Converter.Pdf]
+	// returns, and maybe more than once for a code.
+	OnWarning func(code string)
 
 	// ConvertOooTargetToPdfTarget specifies that the target documents with
 	// .od[tpgs] extension will have that extension changed to .pdf when the
@@ -732,13 +767,31 @@ func (a *Api) Report() gotenberg.Report {
 		start = gotenberg.ReportField{Key: "start", Value: "auto", Text: "started"}
 	}
 
-	return gotenberg.Report{
-		Name: "LibreOffice",
-		Fields: []gotenberg.ReportField{
-			{Key: "version", Value: version, Text: gotenberg.VersionNumber(version)},
-			start,
-		},
+	fields := []gotenberg.ReportField{
+		{Key: "version", Value: version, Text: gotenberg.VersionNumber(version)},
+		start,
 	}
+	if memory := a.reportedMemory(); memory != "" {
+		fields = append(fields, gotenberg.ReportField{Key: "max_memory", Value: memory, Text: "up to " + memory})
+	}
+
+	return gotenberg.Report{Name: "LibreOffice", Fields: fields}
+}
+
+// reportedMemory returns the memory LibreOffice is stopped at: its own limit,
+// or what the whole container may hold, or "" when nothing bounds it.
+func (a *Api) reportedMemory() string {
+	if a.args.maxMemory.Value > 0 {
+		return a.args.maxMemory.String()
+	}
+
+	limit, ok := gotenberg.ContainerMemoryLimit()
+	headroom := gotenberg.ContainerHeadroom(limit)
+	if !ok || limit <= headroom {
+		return ""
+	}
+
+	return gotenberg.FormatMemory(limit-headroom) + ", all processes of the container together"
 }
 
 // Stop stops the current LibreOffice instance. [gotenberg.StopApps] calls it
@@ -874,7 +927,10 @@ func (a *Api) Ready(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			ticker.Stop()
-			return fmt.Errorf("context done while waiting for LibreOffice to be ready: %w", ctx.Err())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return &gotenberg.StartTimeoutError{Engine: "libreoffice", Limit: a.args.startTimeout, Err: ctx.Err()}
+			}
+			return fmt.Errorf("wait for LibreOffice to be ready: %w", ctx.Err())
 		case <-ticker.C:
 			ok := a.libreOffice.Healthy(a.logger)
 			if ok {
@@ -918,13 +974,26 @@ func (a *Api) Pdf(ctx context.Context, logger *slog.Logger, inputPath, outputPat
 	defer removeCopy(ctx, logger, original, inputPath)
 
 	if options.DownscaleImagesTo > 0 {
-		inputPath = downscaledInput(ctx, logger, inputPath, options.DownscaleImagesTo)
+		downscaled, err := downscaledInput(ctx, logger, inputPath, options)
+		if err != nil {
+			return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
+		}
+		inputPath = downscaled
 		defer removeCopy(ctx, logger, original, inputPath)
 	}
 
 	err = a.convert(ctx, logger, span, inputPath, outputPath, options)
 	if err != nil {
 		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
+	}
+
+	err = separatePageResources(ctx, outputPath, options.PdfLimits)
+	if ctx.Err() != nil {
+		err = fmt.Errorf("separate the page resources: %w", ctx.Err())
+		return gotenberg.SetSpanStatus(span, err, libreofficeErrorType(err))
+	}
+	if err != nil {
+		logger.WarnContext(ctx, fmt.Sprintf("separate the page resources: %s; a viewer may load every picture of the PDF to show one page", err))
 	}
 
 	stat, statErr := os.Stat(outputPath)
@@ -989,7 +1058,7 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 	}
 
 	if layoutPath == "" {
-		err = mergeParts(ctx, paths, outputPath)
+		err = mergeParts(ctx, paths, outputPath, options.PdfLimits)
 		if err != nil {
 			return fmt.Errorf("merge the %d parts: %w", len(parts), err)
 		}
@@ -1002,12 +1071,12 @@ func (a *Api) convert(ctx context.Context, logger *slog.Logger, span trace.Span,
 		_ = os.Remove(mergedPath)
 	}()
 
-	err = mergeParts(ctx, paths, mergedPath)
+	err = mergeParts(ctx, paths, mergedPath, options.PdfLimits)
 	if err != nil {
 		return fmt.Errorf("merge the %d parts: %w", len(parts), err)
 	}
 
-	report, err := addMissingLinks(ctx, mergedPath, layoutPath, outputPath)
+	report, err := addMissingLinks(ctx, mergedPath, layoutPath, outputPath, options.PdfLimits)
 	if err == nil {
 		logger.DebugContext(ctx, fmt.Sprintf("added %d links between parts, skipped %d without a structure element", report.Added, report.Skipped))
 		return nil
@@ -1174,18 +1243,18 @@ func (a *Api) layout(ctx context.Context, logger *slog.Logger, span trace.Span, 
 
 // addMissingLinks writes to outputPath the PDF at mergedPath with the links
 // to other pages of the PDF at layoutPath that it lacks, and reports them.
-func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath string) (_ litho.MissingLinksReport, err error) {
-	merged, err := litho.OpenFile(ctx, mergedPath)
+func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath string, limits models.Limits) (models.MissingLinksReport, error) {
+	merged, err := litho.OpenFile(ctx, mergedPath, litho.WithLimits(limits))
 	if err != nil {
-		return litho.MissingLinksReport{}, fmt.Errorf("open '%s': %w", mergedPath, err)
+		return models.MissingLinksReport{}, fmt.Errorf("open '%s': %w", mergedPath, err)
 	}
 	defer func() {
 		_ = merged.Close()
 	}()
 
-	layout, err := litho.OpenFile(ctx, layoutPath)
+	layout, err := litho.OpenFile(ctx, layoutPath, litho.WithLimits(limits))
 	if err != nil {
-		return litho.MissingLinksReport{}, fmt.Errorf("open '%s': %w", layoutPath, err)
+		return models.MissingLinksReport{}, fmt.Errorf("open '%s': %w", layoutPath, err)
 	}
 	defer func() {
 		_ = layout.Close()
@@ -1198,12 +1267,67 @@ func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath str
 
 	report, err := w.AddMissingLinks(layout)
 	if err != nil {
-		return litho.MissingLinksReport{}, fmt.Errorf("add the missing links: %w", err)
+		return models.MissingLinksReport{}, fmt.Errorf("add the missing links: %w", err)
 	}
 
+	err = writePdf(ctx, w, outputPath)
+	if err != nil {
+		return models.MissingLinksReport{}, err
+	}
+
+	return *report, nil
+}
+
+// separatePageResources gives each page of the PDF at path the resources it
+// uses. LibreOffice lists those of the whole document on every page, and a
+// viewer such as PDF.js then loads every picture to show the first page. The
+// PDF stays as it is on an error.
+func separatePageResources(ctx context.Context, path string, limits models.Limits) error {
+	r, err := litho.OpenFile(ctx, path, litho.WithLimits(limits))
+	if err != nil {
+		return fmt.Errorf("open '%s': %w", path, err)
+	}
+	defer func() {
+		_ = r.Close()
+	}()
+
+	count, err := r.PageCount(ctx)
+	if err != nil {
+		return fmt.Errorf("count the pages: %w", err)
+	}
+	if count < 2 {
+		return nil
+	}
+
+	w := litho.NewWriter(r)
+	defer func() {
+		_ = w.Close()
+	}()
+	w.SeparatePageResources()
+
+	separatedPath := path + ".separated.pdf"
+	defer func() {
+		_ = os.Remove(separatedPath)
+	}()
+
+	err = writePdf(ctx, w, separatedPath)
+	if err != nil {
+		return err
+	}
+
+	err = os.Rename(separatedPath, path)
+	if err != nil {
+		return fmt.Errorf("move the PDF: %w", err)
+	}
+
+	return nil
+}
+
+// writePdf writes what w holds to outputPath.
+func writePdf(ctx context.Context, w *litho.Writer, outputPath string) (err error) {
 	out, err := os.Create(outputPath)
 	if err != nil {
-		return litho.MissingLinksReport{}, fmt.Errorf("create '%s': %w", outputPath, err)
+		return fmt.Errorf("create '%s': %w", outputPath, err)
 	}
 	defer func() {
 		closeErr := out.Close()
@@ -1214,10 +1338,10 @@ func addMissingLinks(ctx context.Context, mergedPath, layoutPath, outputPath str
 
 	err = w.WriteTo(ctx, out)
 	if err != nil {
-		return litho.MissingLinksReport{}, fmt.Errorf("write the PDF: %w", err)
+		return fmt.Errorf("write the PDF: %w", err)
 	}
 
-	return *report, nil
+	return nil
 }
 
 // exportMemory estimates the memory LibreOffice holds to export a document
@@ -1305,7 +1429,7 @@ func (a *Api) supervised(ctx context.Context, logger *slog.Logger, span trace.Sp
 // mergeParts writes the PDFs at paths, in order, into outputPath. litho
 // shifts each part's bookmarks to its pages and joins the structure trees of
 // tagged parts.
-func mergeParts(ctx context.Context, paths []string, outputPath string) (err error) {
+func mergeParts(ctx context.Context, paths []string, outputPath string, limits models.Limits) (err error) {
 	readers := make([]*litho.Reader, 0, len(paths))
 	defer func() {
 		for _, r := range readers {
@@ -1314,7 +1438,7 @@ func mergeParts(ctx context.Context, paths []string, outputPath string) (err err
 	}()
 
 	for _, path := range paths {
-		r, err := litho.OpenFile(ctx, path)
+		r, err := litho.OpenFile(ctx, path, litho.WithLimits(limits))
 		if err != nil {
 			return fmt.Errorf("open '%s': %w", path, err)
 		}
@@ -1338,26 +1462,42 @@ func mergeParts(ctx context.Context, paths []string, outputPath string) (err err
 }
 
 // downscaledInput returns the path of a copy of inputPath whose pictures are
-// at most edge pixels on their longest side, or inputPath when it has no
-// larger picture or the copy fails: LibreOffice then reads the document as it
-// is.
-func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string, edge int) string {
+// at most options.DownscaleImagesTo pixels on their longest side, or inputPath
+// when it has no larger picture or the copy fails: LibreOffice then reads the
+// document as it is. It warns of what it changed and of what it could not
+// change, or fails on the latter with options.FailOnLimitReached.
+func downscaledInput(ctx context.Context, logger *slog.Logger, inputPath string, options Options) (string, error) {
+	warn := func(code string) {
+		if options.OnWarning != nil {
+			options.OnWarning(code)
+		}
+	}
+
 	dst, err := copyPath(inputPath, "downscaled")
+	var pictures downscaledPictures
+	if err == nil {
+		pictures, err = downscalePictures(ctx, logger, inputPath, dst, options.DownscaleImagesTo, containerRoom)
+	}
 	if err != nil {
 		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
-		return inputPath
 	}
 
-	written, err := downscalePictures(ctx, logger, inputPath, dst, edge, containerRoom)
-	if err != nil {
-		logger.WarnContext(ctx, fmt.Sprintf("downscale the pictures: %s; convert the document as it is", err))
-		return inputPath
-	}
-	if !written {
-		return inputPath
+	if pictures.kept > 0 {
+		if options.FailOnLimitReached {
+			return "", &PicturesNotDownscaledError{Count: pictures.kept}
+		}
+
+		warn(WarningPicturesNotDownscaled)
+		logger.WarnContext(ctx, fmt.Sprintf("%d pictures larger than %d pixels stay as they are", pictures.kept, options.DownscaleImagesTo))
 	}
 
-	return dst
+	if pictures.written == 0 {
+		return inputPath, nil
+	}
+
+	warn(WarningPicturesDownscaled)
+
+	return dst, nil
 }
 
 // removeCopy removes copied, a copy of the document at inputPath in a folder of

@@ -126,7 +126,7 @@ func (s *scenario) withNamedPdf(ctx context.Context, name string, fn func(r *lit
 func (s *scenario) thePdfsShouldBeValidWithAToleranceOf(ctx context.Context, _, profile string, tolerance int) error {
 	return s.withResponsePdfs(ctx, func(path string, r *litho.Reader) error {
 		var (
-			violations []litho.Violation
+			violations []models.Violation
 			err        error
 		)
 

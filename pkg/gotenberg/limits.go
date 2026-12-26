@@ -240,7 +240,7 @@ func (v *limitValue) Set(text string) error {
 		return fmt.Errorf("a limit cannot be negative; %s", v.example(false))
 	}
 	if v.spec.Min > 0 && n < v.spec.Min {
-		return fmt.Errorf("%s is under the smallest value, %d; %s", text, v.spec.Min, v.example(false))
+		return fmt.Errorf("%s is under the smallest value, %s; %s", text, v.smallest(), v.example(false))
 	}
 	if v.spec.Max > 0 && n > v.spec.Max {
 		return fmt.Errorf("%s is over the largest value, %s", text, v.largest())
@@ -317,6 +317,15 @@ func (v *limitValue) largest() string {
 	}
 
 	return strconv.FormatInt(v.spec.Max, 10)
+}
+
+// smallest writes the least value the flag takes.
+func (v *limitValue) smallest() string {
+	if v.spec.Unit == SizeLimit {
+		return FormatMemory(uint64(v.spec.Min)) //nolint:gosec // never negative.
+	}
+
+	return strconv.FormatInt(v.spec.Min, 10)
 }
 
 // errOtherUnit is returned, with the units as its text, for a limit written in

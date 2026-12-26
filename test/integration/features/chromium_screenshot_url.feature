@@ -52,7 +52,7 @@ Feature: /forms/chromium/screenshot/url
     Then the response header "Content-Type" should be "text/plain; charset=UTF-8"
     Then the response body should match string:
       """
-      file:// URLs are not accepted on this route. Use the /convert/html or /convert/markdown routes to render local HTML
+      file:// URLs are not accepted on this route. Upload the page to /forms/chromium/screenshot/html instead
       """
 
   # devtools:// pages expose privileged bindings such as InspectorFrontendHost,

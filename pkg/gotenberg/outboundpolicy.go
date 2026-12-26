@@ -63,6 +63,9 @@ type OutboundPolicy struct {
 	// [OutboundDecision] concern the address the request connects to.
 	HostMapping HostMapping
 
+	// others are the policies a request must pass on top of this one.
+	others []OutboundPolicy
+
 	// transport carries the requests of every client of the policy, so that
 	// they share their connections. [NewOutboundPolicy] builds it last: a
 	// change to the policy after that does not reach it.
@@ -71,7 +74,7 @@ type OutboundPolicy struct {
 
 // AddOutboundFlags adds the outbound flags that every module shares to fs.
 func AddOutboundFlags(fs *flag.FlagSet) {
-	fs.StringSlice(outboundDenyFlag, []string{}, "Refuse the requests Gotenberg sends to these destinations: private (every host that resolves to a non-public address), public, all, a host such as minio.internal, a suffix such as .corp.example for every name below it, an IP address or a CIDR range - supports multiple values. It covers Chromium, LibreOffice, webhooks, downloadFrom and timestamp authorities, never the files uploaded with a request. Enable private on deployments that accept untrusted input to mitigate SSRF against internal services")
+	fs.StringSlice(outboundDenyFlag, []string{}, "Refuse the requests Gotenberg sends to these destinations: private (every host that resolves to a non-public address), public, all, a host such as minio.internal, a suffix such as .corp.example for every name below it, an IP address or a CIDR range - supports multiple values. It covers Chromium, LibreOffice, the /forms/convert routes, webhooks, downloadFrom and timestamp authorities, never the files uploaded with a request. Enable private on deployments that accept untrusted input to mitigate SSRF against internal services")
 	fs.StringSlice(outboundDenyExceptFlag, []string{}, "Let these destinations through "+FlagAndEnvVar(outboundDenyFlag)+", with the same values - supports multiple values. An exception wins over what is denied. A host is let through whatever it resolves to; an address or a range must cover every denied address of the host")
 	fs.Bool(outboundEnvironmentProxyFlag, false, "Route the requests Gotenberg sends through the proxy defined by the standard HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables, including credentials. The proxy resolves each host again after Gotenberg checked its addresses, so enforce the address rules on the proxy too")
 }
@@ -114,30 +117,40 @@ func DeprecateModuleOutboundFlags(fs *flag.FlagSet, prefix string) {
 }
 
 // NewOutboundPolicy returns the policy of the module whose flags start with
-// prefix, from the shared flags ([AddOutboundFlags]) and its own. The module's
-// deny and except values add to the shared ones.
+// prefix, from the shared flags ([AddOutboundFlags]) and its own, if it has any.
+// The module's deny and except values add to the shared ones.
+//
+// others names the prefixes of the modules whose policies a request must pass
+// too, where their flags are registered: a module that does what these already
+// did names them, so that the instances their flags protect stay protected.
+// Each policy judges the request on its own: what one lets through, another may
+// refuse.
 //
 // It returns an error naming the flag and its environment variable for a list
 // entry that is no regular expression, for a value that [ParseOutboundRule]
 // refuses, for an exception without anything to except from, and for an
 // environment proxy whose variables are not usable, see
 // [ValidateEnvironmentProxyVariables].
-func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error) {
-	allowList, allowErr := flags.RegexpSlice(prefix + "-allow-list")
-	denyList, denyListErr := flags.RegexpSlice(prefix + "-deny-list")
-	err := errors.Join(allowErr, denyListErr)
-	if err != nil {
-		return OutboundPolicy{}, err
+func NewOutboundPolicy(flags *ParsedFlags, prefix string, others ...string) (OutboundPolicy, error) {
+	var policy OutboundPolicy
+	proxyFlags := []string{outboundEnvironmentProxyFlag}
+
+	// A module older than the shared flags has these, all deprecated.
+	if flags.Lookup(prefix+"-allow-list") != nil {
+		allowList, allowErr := flags.RegexpSlice(prefix + "-allow-list")
+		denyList, denyListErr := flags.RegexpSlice(prefix + "-deny-list")
+		err := errors.Join(allowErr, denyListErr)
+		if err != nil {
+			return OutboundPolicy{}, err
+		}
+
+		policy.AllowList, policy.DenyList = allowList, denyList
+		policy.DenyPrivateIPs = flags.MustBool(prefix + "-deny-private-ips")
+		policy.DenyPublicIPs = flags.MustBool(prefix + "-deny-public-ips")
+		proxyFlags = append(proxyFlags, prefix+"-enable-environment-proxy")
 	}
 
-	policy := OutboundPolicy{
-		AllowList:      allowList,
-		DenyList:       denyList,
-		DenyPrivateIPs: flags.MustBool(prefix + "-deny-private-ips"),
-		DenyPublicIPs:  flags.MustBool(prefix + "-deny-public-ips"),
-	}
-
-	// Timestamp authorities only answer to the shared flags.
+	// Timestamp authorities and conversions only answer to the shared flags.
 	denyFlags, exceptFlags := []string{outboundDenyFlag}, []string{outboundDenyExceptFlag}
 	if flags.Lookup(prefix+"-"+outboundDenyFlag) != nil {
 		denyFlags = append(denyFlags, prefix+"-"+outboundDenyFlag)
@@ -146,7 +159,7 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 
 	deny, denyErr := outboundRules(flags, denyFlags)
 	except, exceptErr := outboundRules(flags, exceptFlags)
-	err = errors.Join(denyErr, exceptErr)
+	err := errors.Join(denyErr, exceptErr)
 	if err != nil {
 		return OutboundPolicy{}, err
 	}
@@ -162,7 +175,7 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 
 	policy.Deny, policy.DenyExcept = deny, except
 
-	for _, name := range []string{outboundEnvironmentProxyFlag, prefix + "-enable-environment-proxy"} {
+	for _, name := range proxyFlags {
 		if !flags.MustBool(name) {
 			continue
 		}
@@ -172,6 +185,19 @@ func NewOutboundPolicy(flags *ParsedFlags, prefix string) (OutboundPolicy, error
 		if err != nil {
 			return OutboundPolicy{}, fmt.Errorf("%s is set: %w", FlagAndEnvVar(name), err)
 		}
+	}
+
+	for _, name := range others {
+		if flags.Lookup(name+"-"+outboundDenyFlag) == nil {
+			continue
+		}
+
+		other, err := NewOutboundPolicy(flags, name)
+		if err != nil {
+			return OutboundPolicy{}, err
+		}
+		policy.EnvironmentProxy = policy.EnvironmentProxy || other.EnvironmentProxy
+		policy.others = append(policy.others, other)
 	}
 
 	policy.transport = policy.newTransport()
@@ -243,6 +269,8 @@ func (p *OutboundPolicy) RestrictsNetwork(localPatterns ...string) bool {
 
 	return slices.ContainsFunc(p.DenyList, func(pattern *regexp2.Regexp) bool {
 		return !slices.Contains(localPatterns, pattern.String())
+	}) || slices.ContainsFunc(p.others, func(other OutboundPolicy) bool {
+		return other.RestrictsNetwork(localPatterns...)
 	})
 }
 

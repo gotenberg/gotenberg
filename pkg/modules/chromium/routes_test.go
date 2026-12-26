@@ -41,6 +41,19 @@ func TestHandleChromiumError_Crashed(t *testing.T) {
 	}
 }
 
+// TestHandleChromiumError_OutOfMemory pins the mapping of a failure caused by
+// the container's memory to a 503: the same request may succeed once retried,
+// where a page that is too large to print gets a 400.
+func TestHandleChromiumError_OutOfMemory(t *testing.T) {
+	status, message := api.ParseError(handleChromiumError(outOfMemoryError(ErrPrintingFailed), Options{}, 30*time.Second))
+	if status != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want %d", status, http.StatusServiceUnavailable)
+	}
+	if !strings.Contains(message, "ran out of memory") {
+		t.Errorf("message = %q, want it to name the memory", message)
+	}
+}
+
 // TestHandleChromiumError_CrashedTakesPrecedence guards the ordering in
 // [handleChromiumError]: a crash is a server-side failure and must map to 503
 // even when the error chain also carries a marker that another branch would
@@ -196,7 +209,7 @@ func TestValidateUrlScheme(t *testing.T) {
 		{"", true},
 	} {
 		t.Run(tc.url, func(t *testing.T) {
-			err := validateUrlScheme(tc.url)
+			err := validateUrlScheme(tc.url, "/forms/chromium/convert/html")
 			if tc.wantErr != (err != nil) {
 				t.Fatalf("validateUrlScheme(%q) error = %v, want error: %t", tc.url, err, tc.wantErr)
 			}
@@ -303,8 +316,6 @@ func TestFormDataChromiumOptions_Entries(t *testing.T) {
 		return string(b)
 	}
 
-	const valid = `{"name":"a","value":"1","domain":"x.test"}`
-
 	for _, tc := range []struct {
 		name    string
 		field   string
@@ -313,10 +324,6 @@ func TestFormDataChromiumOptions_Entries(t *testing.T) {
 	}{
 		{name: "most media features", field: "emulatedMediaFeatures", value: features(64)},
 		{name: "too many media features", field: "emulatedMediaFeatures", value: features(65), wantErr: "too many media features, got 65, expected at most 64)"},
-		{name: "most cookies", field: "cookies", value: "[" + strings.Repeat(valid+",", 3299) + valid + "]"},
-		{name: "too many cookies", field: "cookies", value: "[" + strings.Repeat(valid+",", 3300) + valid + "]", wantErr: "too many cookies, expected at most 3300)"},
-		{name: "a few invalid cookies", field: "cookies", value: `[{},` + valid + `,{}]`, wantErr: "cookie 0 must have its name, value and domain set\ncookie 2 must have its name, value and domain set)"},
-		{name: "many invalid cookies", field: "cookies", value: "[" + strings.Repeat("{},", 99) + "{}]", wantErr: "cookie 4 must have its name, value and domain set\nand 95 more invalid cookies)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := &api.ContextMock{Context: new(api.Context)}
@@ -454,7 +461,7 @@ func TestFormFieldHints(t *testing.T) {
 		{name: "pdfa and pdfua together, pdfua", hint: convertFormFieldHint, values: map[string][]string{"pdfa": {"PDF/A-3b"}, "pdfua": {"true"}}, field: "pdfua", value: "true", want: `Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":["PDF/A-3b","PDF/UA-1"]} to 'stages'`},
 		{name: "pdfua alone", hint: convertFormFieldHint, values: map[string][]string{"pdfua": {"true"}}, field: "pdfua", value: "true", want: `Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":"PDF/UA-1"} to 'stages'`},
 		{name: "pdfua false beside pdfa", hint: convertFormFieldHint, values: map[string][]string{"pdfa": {"PDF/A-1b"}, "pdfua": {"false"}}, field: "pdfa", value: "PDF/A-1b", want: `Gotenberg 9 moved it to a stage: add {"op":"remediate","profile":"PDF/A-1b"} to 'stages'`},
-		{name: "image quality on a PDF route", hint: convertFormFieldHint, field: "imageQuality", value: "50", want: `Gotenberg 9 never lowers image quality: {"op":"optimize"} is lossless; lower the quality where the PDF is made`},
+		{name: "image quality on a PDF route", hint: convertFormFieldHint, field: "imageQuality", value: "50", want: `Gotenberg 9 moved it to a stage: add {"op":"optimize","imageQuality":75} to 'stages'`},
 		{name: "stages on a screenshot route", hint: screenshot, field: "stages", want: "screenshots take no 'stages'"},
 		{name: "Gotenberg 8 file field on a PDF route", hint: convertFormFieldHint, field: "facturxXml", file: true, want: `Gotenberg 9 reads every file from 'files': upload it there, and add {"op":"remediate","profile":"Factur-X","xml":"invoice.xml"} to 'stages'`},
 		{name: "file fields are free-form on a screenshot route", hint: screenshot, field: "watermark", file: true, want: ""},

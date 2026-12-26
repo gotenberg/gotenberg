@@ -139,11 +139,10 @@ Feature: /forms/pdf/{info|validate}
         }
       }
       """
-    When I make a "POST" request to Gotenberg at the "/forms/pdf/remediate" endpoint with the following form data and header(s):
-      | files                     | testdata/page_1.pdf | file   |
-      | profile                   | PDF/A-2b            | field  |
-      | profile                   | PDF/UA-1            | field  |
-      | Gotenberg-Output-Filename | foo                 | header |
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf                                                                                           | file   |
+      | stages                    | [{"op":"set-metadata","title":"Page 1"},{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"],"language":"en"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                                                                           | header |
     Then the response status code should be 200
     When I make a "POST" request to Gotenberg at the "/forms/pdf/validate" endpoint with the following form data and header(s):
       | files   | teststore/foo.pdf | file  |
@@ -195,7 +194,7 @@ Feature: /forms/pdf/{info|validate}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: no form file found for extensions: [.pdf]
+      Invalid form data: no file with the extension .pdf; the request has no file
       """
 
   # A field the route does not read answers 400; the validate route reads its

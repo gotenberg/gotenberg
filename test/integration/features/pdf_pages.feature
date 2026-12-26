@@ -106,7 +106,7 @@ Feature: /forms/pdf/{select|delete|insert}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'delete' failed on 'pages_3.pdf': invalid page range: page 4 out of range [1, 3]
+      Stage 'delete' failed on 'pages_3.pdf': "pages" is invalid (got "4"): page 4 out of range [1, 3]
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/delete" endpoint with the following form data and header(s):
       | files | testdata/pages_3.pdf | file  |
@@ -122,7 +122,7 @@ Feature: /forms/pdf/{select|delete|insert}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'delete' failed on 'page_1.pdf': invalid page range: "!1" selects no pages in a 1-page document
+      Stage 'delete' failed on 'page_1.pdf': "pages" is invalid (got "!1"): "!1" selects no pages in a 1-page document
       """
     When I make a "POST" request to Gotenberg at the "/forms/pdf/insert" endpoint with the following form data and header(s):
       | files | testdata/pages_3.pdf | file |

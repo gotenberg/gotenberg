@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
 
 // TestChromiumBrowser_live_missingFonts checks which fonts fail a conversion
@@ -62,6 +64,45 @@ func TestChromiumBrowser_live_missingFonts(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("missing fonts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestChromiumBrowser_live_missingFontsWarning checks that the search for
+// missing fonts nobody asked for warns, stops at its bounds, and fails nothing.
+func TestChromiumBrowser_live_missingFontsWarning(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+
+	const missing = `<p style="font-family: Missing One">x</p>`
+
+	for _, tc := range []struct {
+		scenario string
+		page     string
+		want     string
+	}{
+		{scenario: "none", page: `<p>x</p>`},
+		{scenario: "missing", page: missing, want: api.WarningMissingFonts},
+		{scenario: "in print alone", page: `<style>@media print { p { font-family: Missing One } }</style><p>x</p>`, want: api.WarningMissingFonts},
+		{scenario: "at the start of a page past the bounds", page: missing + strings.Repeat("<i>x</i>", missingFontsMaxNodes), want: api.WarningMissingFonts},
+		{scenario: "past the bounds", page: strings.Repeat("<i>x</i>", missingFontsMaxNodes) + missing},
+		{scenario: "page that stops answering", page: missing + `<script>addEventListener("afterprint", () => { const end = Date.now() + 3000; while (Date.now() < end) {} })</script>`},
+		{scenario: "page that breaks the functions of the browser", page: missing + `<script>window.getComputedStyle = Map.prototype.get = CanvasRenderingContext2D.prototype.measureText = () => { throw new Error("broken") }</script>`, want: api.WarningMissingFonts},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			options, url := livePage(t, "<!doctype html>"+tc.page)
+			var got []string
+			options.OnWarning = func(code string) { got = append(got, code) }
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			err := b.pdf(ctx, slog.New(slog.DiscardHandler), url, filepath.Join(t.TempDir(), "out.pdf"), options, newNetworkAggregate())
+			if err != nil {
+				t.Fatalf("pdf: %v", err)
+			}
+			if strings.Join(got, ", ") != tc.want {
+				t.Errorf("warnings = %q, want %q", got, tc.want)
 			}
 		})
 	}

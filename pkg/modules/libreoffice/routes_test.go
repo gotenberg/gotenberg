@@ -137,6 +137,14 @@ func TestConvertRoute_FailureStatus(t *testing.T) {
 			wantBody:   "The document 'page_1.docx' uses fonts that are not installed: Minion Pro, Zapfino. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.",
 		},
 		{
+			name:       "pictures that cannot be downscaled",
+			inputPath:  plain,
+			values:     map[string][]string{"downscaleImagesTo": {"1000"}, "failOnLimitReached": {"true"}},
+			err:        &libreofficeapi.PicturesNotDownscaledError{Count: 2},
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "The document 'page_1.docx' holds 2 picture(s) that cannot be reduced to 1000 pixels: neither PNG nor JPEG, in CMYK colors, or too large for the server's memory. Send smaller pictures, or remove the 'failOnLimitReached' form field to convert with them as they are.",
+		},
+		{
 			name:       "margins too large",
 			inputPath:  plain,
 			values:     map[string][]string{"marginTop": {"6in"}, "marginBottom": {"6in"}, "marginLeft": {"0"}, "nativePages": {"1-2"}},
@@ -769,7 +777,7 @@ func TestConvertRoute_UnknownFields(t *testing.T) {
 		{
 			name:     "misspelled field",
 			values:   map[string][]string{"landscpae": {"true"}},
-			wantBody: "Invalid form data: form field 'landscpae' is unknown to this route",
+			wantBody: "Invalid form data: form field 'landscpae' is unknown to this route; did you mean 'landscape'?",
 		},
 		{
 			name:     "renamed field",
@@ -796,7 +804,7 @@ func TestConvertRoute_UnknownFields(t *testing.T) {
 		{
 			name:     "image quality",
 			values:   map[string][]string{"imageQuality": {"50"}},
-			wantBody: `Invalid form data: form field 'imageQuality' is unknown to this route; Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution'; {"op":"optimize"} is lossless`,
+			wantBody: `Invalid form data: form field 'imageQuality' is unknown to this route; Gotenberg 9 lowers image quality at export: use 'nativeQuality' or 'nativeReduceImageResolution', or add {"op":"optimize","imageQuality":75} to 'stages'`,
 		},
 		{
 			name:     "removed field",

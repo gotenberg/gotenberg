@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
+	"github.com/gotenberg/litho/pkg/plugins"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
 )
@@ -39,7 +41,7 @@ func (s *insertStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) er
 			return fmt.Errorf("count the pages of %q: %w", s.Source, err)
 		}
 
-		sourcePages, err = parsePages(s.SourcePages, count)
+		sourcePages, err = optionPages("sourcePages", s.SourcePages, count)
 		if err != nil {
 			return err
 		}
@@ -162,8 +164,8 @@ func (s *stampPdfStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) 
 	}, pages...)
 }
 
-func (s *setMetadataStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) error {
-	w.SetMetadata(litho.Metadata{
+func (s *setMetadataStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
+	w.SetMetadata(models.Metadata{
 		Title:        s.Title,
 		Author:       s.Author,
 		Subject:      s.Subject,
@@ -174,13 +176,18 @@ func (s *setMetadataStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) e
 		ModDate:      s.ModDate,
 	})
 
+	if s.Title != "" {
+		env.title = &s.Title
+	}
+
 	return nil
 }
 
-func (*clearMetadataStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) error {
+func (*clearMetadataStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
 	// The rewrite this forces leaves the old entries nowhere in the file, as
 	// an incremental update would.
 	w.ClearMetadata()
+	env.title = new(string)
 
 	return nil
 }
@@ -221,10 +228,28 @@ func (*flattenFormStage) edit(_ context.Context, w *litho.Writer, env *runEnv) e
 	return nil
 }
 
-func (*flattenTransparencyStage) edit(ctx context.Context, w *litho.Writer, _ *runEnv) error {
-	_, err := w.FlattenTransparency(ctx)
+func (s *flattenTransparencyStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) error {
+	report, err := w.FlattenTransparency(ctx)
+	if err != nil {
+		return err
+	}
 
-	return err
+	var reduced, skipped int
+	for _, page := range report.Pages {
+		reduced += page.ReducedImages
+		skipped += page.SkippedImages
+	}
+
+	limit := raise("pdf-max-image-pixels", env.processor.configured.imagePixels)
+	err = env.outcome.refusePictures(reduced+skipped, limit)
+	if err != nil {
+		return err
+	}
+
+	env.outcome.warn(ctx, env.logger, s.op(), env.filename, warningImageReduced, reduced, "images past "+limit+" drawn at the resolution of their page")
+	env.outcome.warn(ctx, env.logger, s.op(), env.filename, warningPictureUnreadable, skipped, "images left out of their page, damaged or past "+limit)
+
+	return nil
 }
 
 func (s *convertColorsStage) edit(ctx context.Context, w *litho.Writer, _ *runEnv) error {
@@ -247,9 +272,9 @@ func (s *convertColorsStage) edit(ctx context.Context, w *litho.Writer, _ *runEn
 }
 
 func (s *redactStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) error {
-	regions := make([]litho.RedactRegion, len(s.Regions))
+	regions := make([]models.RedactRegion, len(s.Regions))
 	for i, r := range s.Regions {
-		regions[i] = litho.RedactRegion{
+		regions[i] = models.RedactRegion{
 			Page: r.Page,
 			Rect: [4]float64{r.X, r.Y, r.X + r.Width, r.Y + r.Height},
 		}
@@ -268,8 +293,8 @@ func (s *redactStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) er
 	return err
 }
 
-func (*autotagStage) edit(_ context.Context, w *litho.Writer, _ *runEnv) error {
-	w.AutoTag()
+func (*autotagStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
+	env.tagging = w.AutoTag()
 
 	return nil
 }
@@ -301,7 +326,7 @@ func (s *attachStage) edit(_ context.Context, w *litho.Writer, env *runEnv) erro
 		return nil
 	}
 
-	w.AddAssociatedFile(litho.AssociatedFile{
+	w.AddAssociatedFile(models.AssociatedFile{
 		Name:         name,
 		Data:         data,
 		MimeType:     mimeType,
@@ -359,13 +384,25 @@ func (s *remediateStage) edit(ctx context.Context, w *litho.Writer, env *runEnv)
 		return err
 	}
 
+	// litho keeps the language the document states by itself, but its metadata
+	// edit would replace the title.
+	if strings.TrimSpace(s.Title) != "" {
+		titled, err := env.hasTitle(ctx)
+		if err != nil {
+			return err
+		}
+		if !titled {
+			w.SetMetadata(models.Metadata{Title: s.Title})
+		}
+	}
+
 	// litho remediates a pair in one run, the PDF/UA engine and the PDF/A one
 	// taking turns, and judges every round against both profiles.
 	if target != "" && pdfua != "" {
 		opts = append(opts, litho.WithPDFUA(pdfuaProfiles[pdfua]))
 	}
 
-	var report *litho.RemediationReport
+	var report *models.RemediationReport
 
 	switch {
 	case pdfaProfiles[target] != "":
@@ -383,7 +420,7 @@ func (s *remediateStage) edit(ctx context.Context, w *litho.Writer, env *runEnv)
 
 		// litho picks the embedded file name and relationship the level
 		// requires.
-		report, err = w.RemediateFacturX(ctx, litho.FacturXConfig{
+		report, err = w.RemediateFacturX(ctx, models.FacturXConfig{
 			InvoiceXML:   xml,
 			Level:        facturXLevels[s.Level],
 			DocumentType: s.DocumentType,
@@ -406,7 +443,7 @@ func (s *signStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error 
 		return err
 	}
 
-	var signer litho.Signer
+	var signer plugins.Signer
 	if s.Key == "" {
 		// A PEM certificate alone is not a PKCS #12 store: litho would report
 		// a malformed one.
@@ -418,11 +455,17 @@ func (s *signStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error 
 		if errors.Is(err, litho.ErrSignerPKCS12Password) {
 			return &stageInputError{message: fmt.Sprintf(`the PKCS #12 certificate %q did not open: "certificatePassword" is missing or wrong`, s.Certificate), err: err}
 		}
+		if err != nil {
+			return &stageInputError{message: fmt.Sprintf(`"certificate" %q is not a valid PKCS #12 file, such as a .p12 or a .pfx; for a PEM certificate, send its "key" too`, s.Certificate), err: err}
+		}
 	} else {
 		var key []byte
 		key, err = env.read(s.Key)
 		if err == nil {
 			signer, err = litho.ParseSignerPEM(certificate, key)
+			if err != nil {
+				return &stageInputError{message: fmt.Sprintf(`"certificate" %q and "key" %q are not a PEM certificate and its PEM private key: %s`, s.Certificate, s.Key, err), err: err}
+			}
 		}
 	}
 
@@ -498,6 +541,14 @@ func (s *optimizeStage) compaction(packObjectStreams bool) []litho.WriteOption {
 		opts = append(opts, litho.WithFontSubsetting())
 	}
 
+	if s.ImageQuality != nil {
+		opts = append(opts, litho.WithImageQuality(*s.ImageQuality))
+	}
+
+	if s.MaxImageDpi != nil {
+		opts = append(opts, litho.WithMaxImageDPI(float64(*s.MaxImageDpi)))
+	}
+
 	return opts
 }
 
@@ -527,7 +578,7 @@ func (s *encryptStage) writeOptions() ([]litho.WriteOption, error) {
 	permissions := int32(-1)
 
 	if s.Permissions != nil {
-		permissions = litho.Permissions{
+		permissions = models.Permissions{
 			Print:             boolOr(s.Permissions.Print, true),
 			PrintHighQuality:  boolOr(s.Permissions.PrintHighQuality, true),
 			ModifyContent:     boolOr(s.Permissions.ModifyContent, true),
@@ -538,7 +589,7 @@ func (s *encryptStage) writeOptions() ([]litho.WriteOption, error) {
 		}.Mask()
 	}
 
-	return []litho.WriteOption{litho.WithEncryption(litho.EncryptConfig{
+	return []litho.WriteOption{litho.WithEncryption(models.EncryptConfig{
 		UserPassword:  s.UserPassword,
 		OwnerPassword: s.OwnerPassword,
 		Algorithm:     encryptAlgorithms[s.Algorithm],

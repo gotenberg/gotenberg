@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -165,8 +166,8 @@ func TestDownscalePictures(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "document.odp")
 
 	written, err := downscalePictures(context.Background(), logger, src, dst, 100, noLimit)
-	if err != nil || !written {
-		t.Fatalf("downscalePictures = %t, %v, want true, nil", written, err)
+	if err != nil || written.written == 0 {
+		t.Fatalf("downscalePictures = %+v, %v, want pictures written", written, err)
 	}
 
 	in, err := zip.OpenReader(src)
@@ -292,8 +293,8 @@ func TestDownscalePictures_NothingToWrite(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "out")
 
 			written, err := downscalePictures(context.Background(), logger, tc.src(t), dst, 10, noLimit)
-			if err != nil || written {
-				t.Fatalf("downscalePictures = %t, %v, want false, nil", written, err)
+			if err != nil || written.written != 0 {
+				t.Fatalf("downscalePictures = %+v, %v, want none written", written, err)
 			}
 
 			if _, err := os.Stat(dst); !os.IsNotExist(err) {
@@ -588,8 +589,12 @@ func TestDownscalePictures_MemoryLeft(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "out.docx")
 			written, err := downscalePictures(context.Background(), logger, src, dst, 100, func() (uint64, bool) { return tc.left, true })
-			if err != nil || !written {
-				t.Fatalf("downscalePictures = %t, %v, want true, nil", written, err)
+			want := downscaledPictures{written: 2}
+			if tc.want > 100 {
+				want = downscaledPictures{written: 1, kept: 1}
+			}
+			if err != nil || written != want {
+				t.Fatalf("downscalePictures = %+v, %v, want %+v", written, err, want)
 			}
 
 			r, err := zip.OpenReader(dst)
@@ -774,5 +779,52 @@ func TestDownscalePicture_RowByRow(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// downscaledInput warns of the pictures it reduced and of those it could not,
+// or fails on the latter when the request asks so.
+func TestDownscaledInput(t *testing.T) {
+	reducible := testEntry{name: "word/media/a.png", content: testPng(t, 200, 200)}
+	encoded := new(bytes.Buffer)
+	if err := gif.Encode(encoded, image.NewPaletted(image.Rect(0, 0, 200, 200), color.Palette{color.Black, color.White}), nil); err != nil {
+		t.Fatal(err)
+	}
+	other := testEntry{name: "word/media/b.gif", content: encoded.Bytes()}
+
+	for _, tc := range []struct {
+		name    string
+		entries []testEntry
+		fail    bool
+		want    []string
+		kept    int
+		copied  bool
+	}{
+		{name: "none larger", entries: []testEntry{{name: "word/media/a.png", content: testPng(t, 50, 50)}}, fail: true},
+		{name: "reduced", entries: []testEntry{reducible}, fail: true, want: []string{WarningPicturesDownscaled}, copied: true},
+		{name: "kept", entries: []testEntry{other}, want: []string{WarningPicturesNotDownscaled}},
+		{name: "both", entries: []testEntry{reducible, other}, want: []string{WarningPicturesNotDownscaled, WarningPicturesDownscaled}, copied: true},
+		{name: "refused", entries: []testEntry{reducible, other}, fail: true, kept: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := testPackage(t, tc.entries)
+			var codes []string
+			options := Options{DownscaleImagesTo: 100, FailOnLimitReached: tc.fail, OnWarning: func(code string) { codes = append(codes, code) }}
+
+			got, err := downscaledInput(t.Context(), slog.New(slog.DiscardHandler), src, options)
+			if tc.kept > 0 {
+				var refused *PicturesNotDownscaledError
+				if !errors.As(err, &refused) || refused.Count != tc.kept {
+					t.Fatalf("downscaledInput = %v, want %d pictures refused", err, tc.kept)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got != src) != tc.copied || !slices.Equal(codes, tc.want) {
+				t.Errorf("downscaledInput = %s, warnings %v, want a copy: %t, warnings %v", got, codes, tc.copied, tc.want)
+			}
+		})
 	}
 }

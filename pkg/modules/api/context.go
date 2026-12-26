@@ -60,8 +60,10 @@ type Context struct {
 	diskToOriginalMu sync.RWMutex
 	outputPaths      []string
 	outputHeaders    map[string]string
-	answer           any
-	cancelled        bool
+	// warnings are the codes [WarningsHeader] lists.
+	warnings  []string
+	answer    any
+	cancelled bool
 
 	// fileOrder records the order files were received in, keyed by disk path.
 	// It breaks ties when two uploads share an original filename, so that
@@ -129,12 +131,12 @@ func (t *trackingReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// errTooManyDownloadFromEntries is returned by [decodeDownloadFrom] when the
-// array holds more entries than the configured maximum.
-var errTooManyDownloadFromEntries = errors.New("too many downloadFrom entries")
+// errTooManyEntries is returned by [decodeArray] when the array holds more
+// entries than the maximum.
+var errTooManyEntries = errors.New("too many entries")
 
-// decodeDownloadFrom decodes the downloadFrom form field, refusing to
-// accumulate more than maxEntries. A maxEntries of 0 means no limit.
+// decodeArray decodes a JSON array, refusing to accumulate more than
+// maxEntries. A maxEntries of 0 means no limit. A JSON null is an empty array.
 //
 // It decodes element by element rather than calling [json.Unmarshal] on the
 // whole value. A compact array such as "[{},{},{}]" costs three bytes per
@@ -142,33 +144,51 @@ var errTooManyDownloadFromEntries = errors.New("too many downloadFrom entries")
 // unmarshalled, so counting the entries afterwards is too late to bound the
 // allocation. Streaming keeps the cost proportional to maxEntries no matter
 // how long the array is.
-func decodeDownloadFrom(raw string, maxEntries int) ([]downloadFrom, error) {
+func decodeArray[T any](raw string, maxEntries int) ([]T, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 
 	token, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
+	if token == nil {
+		return nil, nil
+	}
 	if delim, ok := token.(json.Delim); !ok || delim != '[' {
 		return nil, fmt.Errorf("expected a JSON array, got '%v'", token)
 	}
 
-	var dls []downloadFrom
+	var entries []T
 	for dec.More() {
-		if maxEntries > 0 && len(dls) >= maxEntries {
-			return nil, errTooManyDownloadFromEntries
+		if maxEntries > 0 && len(entries) >= maxEntries {
+			return nil, errTooManyEntries
 		}
 
-		var dl downloadFrom
-		err = dec.Decode(&dl)
+		var entry T
+		err = dec.Decode(&entry)
 		if err != nil {
 			return nil, err
 		}
 
-		dls = append(dls, dl)
+		entries = append(entries, entry)
 	}
 
-	return dls, nil
+	// The decoder reads no further than asked: an array cut short, or one
+	// that something follows, would otherwise pass for a whole value.
+	_, err = dec.Token()
+	if errors.Is(err, io.EOF) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = dec.Token()
+	if !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected nothing after the JSON array")
+	}
+
+	return entries, nil
 }
 
 type downloadFrom struct {
@@ -513,8 +533,8 @@ func (ctx *Context) parseMultipartForm(echoCtx *echo.Context, budget *bodyBudget
 // downloadFrom downloads the files the "downloadFrom" form field lists into
 // the working directory.
 func (ctx *Context) downloadFrom(raw string, cfg downloadFromConfig, budget *bodyBudget) error {
-	dls, err := decodeDownloadFrom(raw, cfg.maxEntries)
-	if errors.Is(err, errTooManyDownloadFromEntries) {
+	dls, err := decodeArray[downloadFrom](raw, cfg.maxEntries)
+	if errors.Is(err, errTooManyEntries) {
 		return WrapError(
 			fmt.Errorf("decode downloadFrom: %w", err),
 			NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data: form field 'downloadFrom' is invalid (more than %d entries); send fewer, or raise the limit with %s", cfg.maxEntries, gotenberg.FlagAndEnvVar("api-download-from-max-entries"))),
@@ -523,7 +543,7 @@ func (ctx *Context) downloadFrom(raw string, cfg downloadFromConfig, budget *bod
 	if err != nil {
 		return WrapError(
 			fmt.Errorf("unmarshal json: %w", err),
-			NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf(`Invalid form data: form field 'downloadFrom' is invalid (want a JSON array such as [{"url":"https://example.com/file.pdf"}]: %s)`, err)),
+			NewSentinelHttpError(http.StatusBadRequest, fmt.Sprintf("Invalid form data: form field 'downloadFrom' is invalid (%s)", wantJSON(`a JSON array such as [{"url":"https://example.com/file.pdf"}]`, err))),
 		)
 	}
 

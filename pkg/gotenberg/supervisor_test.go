@@ -1069,6 +1069,21 @@ func TestProcessSupervisor_ensureHealthy_ProbesOnce(t *testing.T) {
 	}
 }
 
+// warningHandler tells whether it handled a warning, whatever goroutine logs.
+type warningHandler struct{ warned *atomic.Bool }
+
+func (h warningHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level == slog.LevelWarn
+}
+
+func (h warningHandler) Handle(context.Context, slog.Record) error {
+	h.warned.Store(true)
+	return nil
+}
+
+func (h warningHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h warningHandler) WithGroup(string) slog.Handler      { return h }
+
 // TestProcessSupervisor_Run_RestartsAfterFailure checks that a process found
 // unhealthy after a failed task restarts in the background, before any other
 // task, and that a healthy one is left alone. Either way, the slot comes back.
@@ -1076,14 +1091,18 @@ func TestProcessSupervisor_ensureHealthy_ProbesOnce(t *testing.T) {
 func TestProcessSupervisor_Run_RestartsAfterFailure(t *testing.T) {
 	for _, tc := range []struct {
 		scenario    string
+		taskErr     error
 		healthy     bool
 		wantRestart bool
+		wantWarning bool
 	}{
-		{scenario: "process died during the task", healthy: false, wantRestart: true},
-		{scenario: "process survived the task", healthy: true, wantRestart: false},
+		{scenario: "process died during the task", taskErr: errors.New("task failed"), healthy: false, wantRestart: true, wantWarning: true},
+		{scenario: "process stopped with its request", taskErr: context.DeadlineExceeded, healthy: false, wantRestart: true},
+		{scenario: "process survived the task", taskErr: errors.New("task failed"), healthy: true, wantRestart: false},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
-			logger := slog.New(slog.DiscardHandler)
+			var warned atomic.Bool
+			logger := slog.New(warningHandler{warned: &warned})
 
 			var dead atomic.Bool
 			var stopCalls atomic.Int64
@@ -1100,12 +1119,11 @@ func TestProcessSupervisor_Run_RestartsAfterFailure(t *testing.T) {
 			}
 			ps := newTestSupervisor(t, logger, process, 0, 0, 1, 0)
 
-			taskErr := errors.New("task failed")
 			err := ps.Run(context.Background(), logger, func() error {
 				dead.Store(!tc.healthy)
-				return taskErr
+				return tc.taskErr
 			})
-			if !errors.Is(err, taskErr) {
+			if !errors.Is(err, tc.taskErr) {
 				t.Fatalf("expected the task's error, got: %v", err)
 			}
 
@@ -1119,6 +1137,9 @@ func TestProcessSupervisor_Run_RestartsAfterFailure(t *testing.T) {
 
 			if restarted := stopCalls.Load() == 1; restarted != tc.wantRestart {
 				t.Errorf("restarted = %t, want %t", restarted, tc.wantRestart)
+			}
+			if warned.Load() != tc.wantWarning {
+				t.Errorf("warned = %t, want %t", warned.Load(), tc.wantWarning)
 			}
 			if !ps.Healthy() {
 				t.Error("expected the supervisor to report healthy after the check")

@@ -46,7 +46,10 @@ func pipeRoute(processor *Processor) api.Route {
 				)
 			}
 
-			return runStages(ctx, form, processor, stages, files)
+			var failOnLimitReached bool
+			form.Bool(FailOnLimitReachedFormField, &failOnLimitReached)
+
+			return runStages(ctx, form, processor, stages, files, failOnLimitReached)
 		},
 	}
 }
@@ -65,10 +68,20 @@ func stageRoute(processor *Processor, op string) api.Route {
 
 			stages, files, err := stageFromForm(op, form)
 			if err != nil {
+				// A misspelled field explains a missing option better.
+				if unknown := form.RejectUnknown(FormFieldHintOf(form)).Validate(); unknown != nil {
+					return unknown
+				}
+
 				return err
 			}
 
-			return runStages(ctx, form, processor, stages, files)
+			var failOnLimitReached bool
+			if reducesPictures(op) {
+				form.Bool(FailOnLimitReachedFormField, &failOnLimitReached)
+			}
+
+			return runStages(ctx, form, processor, stages, files, failOnLimitReached)
 		},
 	}
 }
@@ -76,13 +89,13 @@ func stageRoute(processor *Processor, op string) api.Route {
 // runStages runs stages on the uploaded PDFs no stage reads and registers the
 // outputs. form must be the one the stages were read from, so that its
 // validation reports a missing stage file.
-func runStages(ctx *api.Context, form *api.FormData, processor *Processor, stages Stages, files map[string]string) error {
+func runStages(ctx *api.Context, form *api.FormData, processor *Processor, stages Stages, files map[string]string, failOnLimitReached bool) error {
 	inputPaths, err := inputPDFs(form, files)
 	if err != nil {
 		return err
 	}
 
-	outputPaths, err := processor.Run(ctx, stages, inputPaths, files)
+	outputPaths, err := processor.Run(ctx, stages, inputPaths, files, FailOnLimitReached(failOnLimitReached))
 	if err != nil {
 		return fmt.Errorf("run stages: %w", err)
 	}
@@ -134,6 +147,8 @@ func readRoute(processor *Processor, name string, newRead func(form *api.FormDat
 			if err != nil {
 				return fmt.Errorf("validate form data: %w", err)
 			}
+
+			processor.shareRequestMemory(ctx)
 
 			// Collected per index, then folded into the map on this
 			// goroutine: a shared map cannot be written concurrently.
@@ -334,7 +349,7 @@ func validatePDF(ctx context.Context, r *litho.Reader, values []string) (any, er
 	}
 
 	// The violations follow the profiles in the order the client sent them.
-	var found []litho.Violation
+	var found []models.Violation
 	for _, profile := range profiles {
 		violations, err := validateProfile(ctx, r, profile)
 		if err != nil {
@@ -349,7 +364,7 @@ func validatePDF(ctx context.Context, r *litho.Reader, values []string) (any, er
 	// document conforms to both profiles.
 	res := validation{
 		Profile:    profiles,
-		Compliant:  !slices.ContainsFunc(found, func(v litho.Violation) bool { return v.Severity == litho.SeverityFatal }),
+		Compliant:  !slices.ContainsFunc(found, func(v models.Violation) bool { return v.Severity == models.SeverityFatal }),
 		Violations: make([]violation, len(found)),
 	}
 	for i, v := range found {
@@ -368,7 +383,7 @@ func validatePDF(ctx context.Context, r *litho.Reader, values []string) (any, er
 
 // validateProfile validates the PDF r reads against profile, one the
 // remediate stage takes.
-func validateProfile(ctx context.Context, r *litho.Reader, profile string) ([]litho.Violation, error) {
+func validateProfile(ctx context.Context, r *litho.Reader, profile string) ([]models.Violation, error) {
 	switch {
 	case pdfaProfiles[profile] != "":
 		return r.ValidatePDFAReport(ctx, pdfaProfiles[profile])
@@ -436,9 +451,9 @@ func readForm(ctx context.Context, r *litho.Reader, pages string) ([]formField, 
 			return nil, fmt.Errorf("count pages: %w", err)
 		}
 
-		list, err := parsePages(pages, count)
+		list, err := optionPages("pages", pages, count)
 		if err != nil {
-			return nil, fmt.Errorf("form field 'pages': %w", err)
+			return nil, err
 		}
 
 		selected = make([]bool, count+1)

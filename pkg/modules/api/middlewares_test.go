@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -896,6 +897,69 @@ func TestServer_EveryAnswerCarriesTraceAndVersion(t *testing.T) {
 			}
 			if tc.wantBody != "" && rec.Body.String() != tc.wantBody {
 				t.Errorf("body = %q, want %q", rec.Body.String(), tc.wantBody)
+			}
+		})
+	}
+}
+
+// recordingHandler keeps the records it handles.
+type recordingHandler struct{ records *[]slog.Record }
+
+func (h recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	*h.records = append(*h.records, r)
+	return nil
+}
+func (h recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h recordingHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestTelemetryMiddleware_AccessRecord pins the level of the access record, and
+// what it tells the operator of a request that failed.
+func TestTelemetryMiddleware_AccessRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		err          error
+		wantLevel    slog.Level
+		wantResponse string
+		wantRule     string
+		wantMessage  string
+	}{
+		{name: "success", wantLevel: slog.LevelInfo, wantMessage: "request handled"},
+		{name: "invalid form", err: NewSentinelHttpError(http.StatusBadRequest, "Invalid form data: a value"), wantLevel: slog.LevelWarn},
+		{name: "queue full", err: &gotenberg.QueueFullError{Engine: "chromium", Held: 1, Limit: 1}, wantLevel: slog.LevelWarn, wantResponse: "--chromium-max-queue-size (CHROMIUM_MAX_QUEUE_SIZE)"},
+		{name: "refused URL", err: gotenberg.RefuseOutbound("private-ip", "'http://10.0.0.5/' targets a non-public address"), wantLevel: slog.LevelWarn, wantRule: "private-ip"},
+		{name: "slow engine", err: &gotenberg.StartTimeoutError{Engine: "libreoffice", Limit: 20 * time.Second, Err: context.DeadlineExceeded}, wantLevel: slog.LevelError, wantResponse: "LibreOffice did not start within 20s. Retry shortly; if it happens again, raise --libreoffice-start-timeout (LIBREOFFICE_START_TIMEOUT), or give the container more CPU."},
+		{name: "full disk", err: fmt.Errorf("write file: %w", syscall.ENOSPC), wantLevel: slog.LevelError, wantMessage: "is full: free space"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []slog.Record
+			srv := newEchoServer()
+			srv.Pre(latencyMiddleware(), rootPathMiddleware("/"), telemetryMiddleware(slog.New(recordingHandler{records: &records}), "", ":3000", "Gotenberg-Trace", nil))
+			srv.POST("/forms/test", func(c *echo.Context) error {
+				if tc.err != nil {
+					return tc.err
+				}
+				return c.NoContent(http.StatusOK)
+			})
+			srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/forms/test", nil))
+
+			if len(records) != 1 {
+				t.Fatalf("%d records, want 1", len(records))
+			}
+
+			attrs := map[string]string{}
+			records[0].Attrs(func(a slog.Attr) bool {
+				attrs[a.Key] = a.Value.String()
+				return true
+			})
+			if records[0].Level != tc.wantLevel || !strings.Contains(records[0].Message, tc.wantMessage) {
+				t.Errorf("record = %v %q, want %v %q", records[0].Level, records[0].Message, tc.wantLevel, tc.wantMessage)
+			}
+			if response, ok := attrs["response"]; ok != (tc.wantResponse != "") || !strings.Contains(response, tc.wantResponse) {
+				t.Errorf("response = %q, want %q", response, tc.wantResponse)
+			}
+			if attrs["rule"] != tc.wantRule {
+				t.Errorf("rule = %q, want %q", attrs["rule"], tc.wantRule)
 			}
 		})
 	}

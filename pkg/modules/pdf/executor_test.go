@@ -27,6 +27,7 @@ import (
 	"github.com/dlclark/regexp2/v2"
 	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
+	"github.com/gotenberg/litho/pkg/plugins"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
@@ -378,6 +379,131 @@ func TestRunDecryptsInputs(t *testing.T) {
 	}
 }
 
+// TestRunDecryptThenSign signs a PDF the same stages decrypt: the output is in
+// the clear, and its one signature is valid and covers the whole file. A PDF
+// the stages cannot decrypt, or whose signatures the decryption would remove,
+// is refused under the decrypt stage and never signed.
+func TestRunDecryptThenSign(t *testing.T) {
+	const (
+		sign      = `{"op":"sign","certificate":"cert.pem","key":"key.pem"}`
+		protect   = `{"op":"encrypt","userPassword":"open","ownerPassword":"owner"}`
+		ownerOnly = `{"op":"encrypt","ownerPassword":"owner","permissions":{"modifyContent":false,"modifyAnnotations":false,"fillForms":false}}`
+	)
+
+	for _, tc := range []struct {
+		name string
+		// prepare are the stages, each in a request of its own, that make the
+		// input.
+		prepare []string
+		stages  string
+		// wantPdfs is 1 when not set.
+		wantPdfs int
+		wantErr  string
+	}{
+		{name: "alone", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},` + sign + `]`},
+		{name: "AES-128", prepare: []string{`{"op":"encrypt","userPassword":"open","algorithm":"aes128"}`}, stages: `[{"op":"decrypt","password":"open"},` + sign + `]`},
+		{name: "RC4", prepare: []string{`{"op":"encrypt","userPassword":"open","algorithm":"rc4-128"}`}, stages: `[{"op":"decrypt","password":"open"},` + sign + `]`},
+		{name: "an owner password only", prepare: []string{ownerOnly}, stages: `[{"op":"decrypt"},` + sign + `]`},
+		{name: "a PDF not encrypted", stages: `[{"op":"decrypt"},` + sign + `]`},
+		{name: "after incremental edits", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},{"op":"rotate","angle":90},{"op":"set-metadata","title":"T"},` + sign + `]`},
+		{name: "after an optimization", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},{"op":"optimize"},` + sign + `]`},
+		{name: "after a remediation", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},{"op":"remediate","profile":"PDF/A-2b"},` + sign + `]`},
+		{name: "each part of a split", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},{"op":"split","every":1},` + sign + `]`, wantPdfs: 3},
+		{name: "then its text extracted", prepare: []string{protect}, stages: `[{"op":"decrypt","password":"open"},` + sign + `,{"op":"extract-text"}]`},
+		{name: "a signed PDF, its signature dropped", prepare: []string{ownerOnly, sign}, stages: `[{"op":"decrypt","dropSignatures":true},` + sign + `]`},
+		{
+			name:    "a signed PDF",
+			prepare: []string{ownerOnly, sign},
+			stages:  `[{"op":"decrypt"},` + sign + `]`,
+			wantErr: `Stage 'decrypt' failed on 'pages_3.pdf': the PDF is signed, and this stage rewrites it, which would remove its signatures; set "dropSignatures" to true to remove them`,
+		},
+		{
+			name:    "a wrong password",
+			prepare: []string{protect},
+			stages:  `[{"op":"decrypt","password":"nope"},` + sign + `]`,
+			wantErr: `Stage 'decrypt' failed on 'pages_3.pdf': the PDF is encrypted, and the 'password' is missing or wrong`,
+		},
+		{
+			name:    "no password",
+			prepare: []string{protect},
+			stages:  `[{"op":"decrypt"},` + sign + `]`,
+			wantErr: `Stage 'decrypt' failed on 'pages_3.pdf': the PDF is encrypted, and the 'password' is missing or wrong`,
+		},
+		{
+			name:    "a PDF/A of an encrypted PDF without decrypt",
+			prepare: []string{ownerOnly},
+			stages:  `[{"op":"remediate","profile":"PDF/A-2b"},` + sign + `]`,
+			wantErr: `Stage 'sign' failed on 'pages_3.pdf': the PDF is encrypted, and PDF/A forbids encryption; to remove it, start the 'stages' form field with a "decrypt" stage`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			processor := testProcessor()
+			ctx, paths := testContext(t, "pages_3.pdf", "pem/cert.pem", "pem/key.pem")
+
+			docs := []string{paths["pages_3.pdf"]}
+			for _, prepare := range tc.prepare {
+				var err error
+				docs, err = processor.Run(ctx, mustStages(t, `[`+prepare+`]`), docs, paths)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			outputs, err := processor.Run(ctx, mustStages(t, tc.stages), docs, paths)
+			if tc.wantErr != "" {
+				status, message := api.ParseError(err)
+				if status != http.StatusBadRequest || message != tc.wantErr {
+					t.Fatalf("got %d %q (%v), want 400 %q", status, message, err, tc.wantErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			pdfs := 0
+			for _, output := range outputs {
+				if filepath.Ext(output) == ".pdf" {
+					pdfs++
+					checkSignedInTheClear(t, output)
+				}
+			}
+
+			if want := max(tc.wantPdfs, 1); pdfs != want {
+				t.Fatalf("%d PDFs, want %d", pdfs, want)
+			}
+		})
+	}
+}
+
+// checkSignedInTheClear fails unless the PDF at path is not encrypted, and
+// carries one signature, valid, that covers the file to its last byte.
+func checkSignedInTheClear(t *testing.T, path string) {
+	t.Helper()
+
+	r := openOutput(t, path)
+	if r.IsEncrypted() {
+		t.Error("the output is encrypted")
+	}
+
+	validations, err := r.VerifySignatures(context.Background(), nil)
+	if err != nil || len(validations) != 1 || !validations[0].HashValid {
+		t.Fatalf("signatures = %+v, %v, want one, valid", validations, err)
+	}
+
+	signatures, err := r.ExtractSignatures(context.Background())
+	if err != nil || len(signatures) != 1 {
+		t.Fatalf("signatures = %v, %v, want one", signatures, err)
+	}
+
+	covered := signatures[0].ByteRange
+	if end := covered[2] + covered[3]; covered[0] != 0 || end != fileSize(t, path) {
+		t.Errorf("the signature covers bytes %d to %d, want the %d of the file", covered[0], end, fileSize(t, path))
+	}
+}
+
 func TestRunClientErrors(t *testing.T) {
 	ctx, paths := testContext(t, "page_1.pdf")
 
@@ -500,14 +626,27 @@ func TestRunEditAttribution(t *testing.T) {
 	}
 }
 
+// drawPage returns the image of a page.
+func drawPage(t *testing.T, path string, page int, dpi float64) image.Image {
+	t.Helper()
+
+	var drawn image.Image
+	err := openOutput(t, path).RenderPage(context.Background(), page, func(img image.Image) error {
+		drawn = img
+		return nil
+	}, litho.WithRenderDPI(dpi))
+	if err != nil {
+		t.Fatalf("render page %d of %s: %v", page, path, err)
+	}
+
+	return drawn
+}
+
 // render returns the pixels of a page rendered at a low resolution.
 func render(t *testing.T, path string, page int) []uint8 {
 	t.Helper()
 
-	img, err := openOutput(t, path).RenderPage(context.Background(), page, litho.WithRenderDPI(20))
-	if err != nil {
-		t.Fatalf("render page %d of %s: %v", page, path, err)
-	}
+	img := drawPage(t, path, page, 20)
 
 	bounds := img.Bounds()
 	pixels := make([]uint8, 0, bounds.Dx()*bounds.Dy()*4)
@@ -559,15 +698,16 @@ func TestRunRemediationHeaders(t *testing.T) {
 }
 
 // TestRunRemediatePair pins that a remediate stage given a pair of profiles
-// writes a PDF that conforms to both, its residual header 0 when it does.
+// writes a PDF that conforms to both, its residual header 0 when it does. PDF/UA
+// asks for a title and a language, which the fixture states neither of.
 func TestRunRemediatePair(t *testing.T) {
 	for _, tc := range []struct {
 		stages string
 		pdfa   models.PDFAProfile
 		pdfua  models.PDFUAProfile
 	}{
-		{stages: `[{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"]}]`, pdfa: models.PDFA2b, pdfua: models.PDFUA1},
-		{stages: `[{"op":"remediate","profile":["PDF/UA-2","PDF/A-4"]}]`, pdfa: models.PDFA4, pdfua: models.PDFUA2},
+		{stages: `[{"op":"set-metadata","title":"Page"},{"op":"remediate","profile":["PDF/A-2b","PDF/UA-1"],"language":"en"}]`, pdfa: models.PDFA2b, pdfua: models.PDFUA1},
+		{stages: `[{"op":"set-metadata","title":"Page"},{"op":"remediate","profile":["PDF/UA-2","PDF/A-4"],"language":"en"}]`, pdfa: models.PDFA4, pdfua: models.PDFUA2},
 	} {
 		t.Run(string(tc.pdfa)+" and "+string(tc.pdfua), func(t *testing.T) {
 			ctx, paths := testContext(t, "page_1.pdf")
@@ -594,6 +734,59 @@ func TestRunRemediatePair(t *testing.T) {
 
 			for _, v := range slices.Concat(pdfa, pdfua) {
 				t.Errorf("the output fails %s %s", v.Specification, v.Error())
+			}
+		})
+	}
+}
+
+// Nothing makes up the title and the language PDF/UA asks for: they stay in the
+// residual until the caller gives them.
+func TestRunRemediate_NoTitleNorLanguage(t *testing.T) {
+	ctx, paths := testContext(t, "page_1.pdf")
+
+	_, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"PDF/UA-1"}]`), []string{paths["page_1.pdf"]}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ctx.OutputHeaders()[ResidualHeader]; got != "2" {
+		t.Errorf("header %s = %q, want 2", ResidualHeader, got)
+	}
+}
+
+// TestRunRemediateTitle pins that the title of a remediate stage fills a missing
+// one, as the stages before it left the document, and replaces none.
+func TestRunRemediateTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, stages, title, residual string
+	}{
+		{"missing", "page_1.pdf", `[{"op":"remediate","profile":"PDF/UA-1","title":"Report","language":"en"}]`, "Report", "0"},
+		{"missing, PDF/A", "page_1.pdf", `[{"op":"remediate","profile":"PDF/A-2b","title":"Report"}]`, "Report", "0"},
+		{"blank", "page_1.pdf", `[{"op":"remediate","profile":"PDF/UA-1","title":" ","language":"en"}]`, "", "1"},
+		{"stated", "titled_alpha.pdf", `[{"op":"remediate","profile":"PDF/A-2b","title":"Report"}]`, "Alpha", "0"},
+		{"set before", "page_1.pdf", `[{"op":"set-metadata","title":"Before"},{"op":"remediate","profile":"PDF/A-2b","title":"Report"}]`, "Before", "0"},
+		{"other metadata set before", "page_1.pdf", `[{"op":"set-metadata","author":"Ann"},{"op":"remediate","profile":"PDF/A-2b","title":"Report"}]`, "Report", "0"},
+		{"cleared before", "titled_alpha.pdf", `[{"op":"clear-metadata"},{"op":"remediate","profile":"PDF/A-2b","title":"Report"}]`, "Report", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, paths := testContext(t, tc.input)
+
+			outputs, err := testProcessor().Run(ctx, mustStages(t, tc.stages), []string{paths[tc.input]}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := ctx.OutputHeaders()[ResidualHeader]; got != tc.residual {
+				t.Errorf("header %s = %q, want %q", ResidualHeader, got, tc.residual)
+			}
+
+			metadata, err := openOutput(t, outputs[0]).Metadata(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if metadata["Title"] != tc.title {
+				t.Errorf("title = %q, want %q", metadata["Title"], tc.title)
 			}
 		})
 	}
@@ -858,15 +1051,50 @@ func TestRunRender(t *testing.T) {
 	}
 }
 
+// An image past the limits that cannot be read at a lower resolution would be
+// missing from the page: the stage fails, and names the limits.
+func TestRunRender_ImageOverLimit(t *testing.T) {
+	const flags = "--pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels, or --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES)"
+
+	for _, tc := range []struct {
+		name   string
+		pixels int64
+		want   string
+	}{
+		{name: "within", pixels: 400 * 300},
+		{name: "past", pixels: 1000, want: "Stage 'render' failed on 'progressive_jpeg.pdf': page 1 has 1 image(s) too large to draw; send smaller images, or raise " + flags},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, paths := testContext(t, "progressive_jpeg.pdf")
+			p := testProcessor()
+			p.limits.MaxImagePixels = tc.pixels
+			p.configured.imagePixels = gotenberg.NewLimit(gotenberg.PixelLimit, tc.pixels)
+
+			_, err := p.Run(ctx, mustStages(t, `[{"op":"render","dpi":36}]`), []string{paths["progressive_jpeg.pdf"]}, nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("expected no error but got: %v", err)
+				}
+				return
+			}
+
+			status, message := api.ParseError(err)
+			if status != http.StatusBadRequest || message != tc.want {
+				t.Errorf("got %d %q, want 400 %q (error: %v)", status, message, tc.want, err)
+			}
+		})
+	}
+}
+
 // recordingFonts returns a font provider that supplies no program, and the
 // /BaseFont names it was asked for.
-func recordingFonts() (litho.FontProvider, func() []string) {
+func recordingFonts() (plugins.FontProvider, func() []string) {
 	var (
 		mu    sync.Mutex
 		asked []string
 	)
 
-	provider := litho.FontProviderFunc(func(_ context.Context, req litho.FontRequest) ([]byte, error) {
+	provider := plugins.FontProviderFunc(func(_ context.Context, req models.FontRequest) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, req.BaseFont)
@@ -879,6 +1107,95 @@ func recordingFonts() (litho.FontProvider, func() []string) {
 		defer mu.Unlock()
 
 		return slices.Clone(asked)
+	}
+}
+
+// TestRunWarnings pins that what a stage leaves out, or draws other than the
+// PDF asks, reaches the warnings of the output.
+func TestRunWarnings(t *testing.T) {
+	const stamp = `[{"op":"stamp-image","image":"watermark.png","opacity":0.5,"position":"center"}]`
+
+	for _, tc := range []struct {
+		name   string
+		file   string
+		pixels int64
+		stages string
+		want   string
+	}{
+		{name: "nothing to say", file: "progressive_jpeg.pdf", stages: `[{"op":"flatten-transparency"}]`},
+		{name: "a picture left out", file: "progressive_jpeg.pdf", pixels: 1000, stages: `[{"op":"flatten-transparency"}]`, want: warningPictureUnreadable},
+		{name: "a picture reduced", file: "page_1.pdf", pixels: 50, stages: `[{"op":"flatten-transparency"}]`, want: warningImageReduced},
+		{name: "a picture reduced in an image", file: "page_1.pdf", pixels: 50, stages: `[{"op":"render","dpi":36}]`, want: warningImageReduced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, paths := testContext(t, tc.file, "watermark.png")
+
+			stamped, err := testProcessor().Run(ctx, mustStages(t, stamp), []string{paths[tc.file]}, map[string]string{"watermark.png": paths["watermark.png"]})
+			if err != nil {
+				t.Fatalf("stamp: %v", err)
+			}
+			content, err := os.ReadFile(stamped[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			p := testProcessor()
+			p.limits.MaxImagePixels = tc.pixels
+			_, err = p.Run(ctx, mustStages(t, tc.stages), stamped, nil)
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if got, _, _ := strings.Cut(ctx.OutputHeaders()[api.WarningsHeader], ": "); got != tc.want {
+				t.Errorf("warnings = %q, want %q", got, tc.want)
+			}
+
+			// The same request refuses the loss when it asks to.
+			err = os.WriteFile(stamped[0], content, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Run(ctx, mustStages(t, tc.stages), stamped, nil, FailOnLimitReached(true))
+			status, message := api.ParseError(err)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("strict run: %v, want no error", err)
+			case tc.want != "" && (status != http.StatusBadRequest || !strings.Contains(message, "remove the 'failOnLimitReached' form field")):
+				t.Errorf("strict run = %d %q, want a 400 naming the field", status, message)
+			}
+		})
+	}
+}
+
+// TestRunAutotagSkipped pins that a document autotag leaves without tags says
+// so, unless it has some already.
+func TestRunAutotagSkipped(t *testing.T) {
+	const (
+		stamp = `{"op":"stamp-text","text":"DRAFT","position":"center"}`
+		tag   = `{"op":"autotag"}`
+	)
+
+	for _, tc := range []struct {
+		name   string
+		stages string
+		want   string
+	}{
+		{name: "tagged", stages: "[" + tag + "]"},
+		{name: "tagged before", stages: "[" + tag + `,{"op":"optimize"},` + tag + "]"},
+		{name: "marked by a stamp", stages: "[" + stamp + "," + tag + "]", want: warningNotTagged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, paths := testContext(t, "pages_3.pdf")
+
+			_, err := testProcessor().Run(ctx, mustStages(t, tc.stages), []string{paths["pages_3.pdf"]}, nil)
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if got, _, _ := strings.Cut(ctx.OutputHeaders()[api.WarningsHeader], ": "); got != tc.want {
+				t.Errorf("warnings = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1055,6 +1372,26 @@ func TestRunOptimize(t *testing.T) {
 		}
 	})
 
+	t.Run("the quality of the pictures falls only when asked", func(t *testing.T) {
+		size := func(stages string) int64 {
+			ctx, paths := testContext(t, "image-heavy.pdf")
+			outputs, err := testProcessor().Run(ctx, mustStages(t, stages), []string{paths["image-heavy.pdf"]}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return fileSize(t, outputs[0])
+		}
+
+		lossless := size(`[{"op":"optimize"}]`)
+		quality := size(`[{"op":"optimize","imageQuality":75}]`)
+		dpi := size(`[{"op":"optimize","maxImageDpi":36}]`)
+		both := size(`[{"op":"optimize","imageQuality":75,"maxImageDpi":36}]`)
+		if quality >= lossless || dpi >= lossless || both >= min(quality, dpi) {
+			t.Fatalf("%d bytes lossless, %d at quality 75, %d at 36 DPI, %d with both: want each lower than the one it adds to", lossless, quality, dpi, both)
+		}
+	})
+
 	t.Run("a declared PDF/A-1 keeps its cross-reference table", func(t *testing.T) {
 		processor := testProcessor()
 		ctx, paths := testContext(t, "page_1.pdf")
@@ -1139,6 +1476,78 @@ func TestRunOptimize(t *testing.T) {
 
 			if encrypted := openOutput(t, outputs[0], litho.WithPassword("other")).IsEncrypted(); encrypted != tc.encrypted {
 				t.Fatalf("encrypted = %t, want %t", encrypted, tc.encrypted)
+			}
+		})
+	}
+}
+
+// TestRunEncryptedSource checks that a stage making one PDF of several names
+// the encrypted one and the field that removes its encryption, and that the
+// advice works.
+func TestRunEncryptedSource(t *testing.T) {
+	const (
+		insert  = `{"op":"insert","source":"enc.pdf","at":1}`
+		stamp   = `{"op":"stamp-pdf","source":"enc.pdf"}`
+		compose = `{"op":"compose","paperWidth":"6in","paperHeight":"5in","placements":[{"source":"pages_3.pdf","x":0,"y":0,"scale":0.25},{"source":"page_1.pdf","x":0,"y":180,"scale":0.25}]}`
+		refusal = `Stage '%[1]s' failed on '%[2]s': the PDF is encrypted, and the result can't keep its encryption; to remove it, start the 'stages' form field with a "decrypt" stage, such as [{"op":"decrypt"},{"op":"%[1]s"}] on /forms/pdf/pipe`
+	)
+
+	for _, tc := range []struct {
+		name     string
+		password string
+		stages   string
+		// alone leaves the encrypted PDF out of the inputs: a stage names it.
+		alone   bool
+		wantErr string
+	}{
+		{name: "merge", stages: `[{"op":"merge"}]`, wantErr: fmt.Sprintf(refusal, "merge", "page_1.pdf")},
+		{name: "merge edited PDFs", stages: `[{"op":"rotate","angle":90},{"op":"merge"}]`, wantErr: fmt.Sprintf(refusal, "merge", "page_1.pdf")},
+		{name: "merge, then encrypt", stages: `[{"op":"merge"},{"op":"encrypt","ownerPassword":"other"}]`, wantErr: fmt.Sprintf(refusal, "merge", "page_1.pdf")},
+		{name: "compose", stages: `[` + compose + `]`, wantErr: fmt.Sprintf(refusal, "compose", "page_1.pdf")},
+		{name: "insert", stages: `[` + insert + `,{"op":"rotate","angle":90}]`, alone: true, wantErr: fmt.Sprintf(refusal, "insert", "enc.pdf")},
+		{name: "stamp-pdf", stages: `[{"op":"rotate","angle":90},` + stamp + `]`, alone: true, wantErr: fmt.Sprintf(refusal, "stamp-pdf", "enc.pdf")},
+		{name: "decrypt, then merge", stages: `[{"op":"decrypt"},{"op":"merge"}]`},
+		{name: "decrypt, then compose", stages: `[{"op":"decrypt"},` + compose + `]`},
+		{name: "decrypt, then insert", stages: `[{"op":"decrypt"},` + insert + `]`, alone: true},
+		{name: "decrypt, then stamp-pdf", stages: `[{"op":"decrypt"},` + stamp + `]`, alone: true},
+		{
+			name:     "insert a PDF that needs a password",
+			password: "user",
+			stages:   `[{"op":"decrypt","password":"user"},` + insert + `]`,
+			alone:    true,
+			wantErr:  `Stage 'insert' failed on 'pages_3.pdf': the PDF 'source' names, "enc.pdf", needs a password to open; decrypt it first, in a request to /forms/pdf/decrypt`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			processor := testProcessor()
+			ctx, paths := testContext(t, "page_1.pdf", "pages_3.pdf")
+
+			encrypt := fmt.Sprintf(`[{"op":"encrypt","ownerPassword":"owner","userPassword":%q}]`, tc.password)
+			encrypted, err := processor.Run(ctx, mustStages(t, encrypt), []string{paths["page_1.pdf"]}, paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			inputs := []string{paths["pages_3.pdf"]}
+			if !tc.alone {
+				inputs = append(inputs, encrypted...)
+			}
+
+			outputs, err := processor.Run(ctx, mustStages(t, tc.stages), inputs, map[string]string{"enc.pdf": encrypted[0]})
+			if tc.wantErr != "" {
+				status, message := api.ParseError(err)
+				if status != http.StatusBadRequest || message != tc.wantErr {
+					t.Fatalf("got %d %q, want 400 %q", status, message, tc.wantErr)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if openOutput(t, outputs[0]).IsEncrypted() {
+				t.Fatal("the output is encrypted")
 			}
 		})
 	}
@@ -1449,10 +1858,7 @@ func TestRunSetFormRadio(t *testing.T) {
 		}
 		path = outputs[0]
 
-		img, err := openOutput(t, path).RenderPage(context.Background(), 2, litho.WithRenderDPI(72))
-		if err != nil {
-			t.Fatal(err)
-		}
+		img := drawPage(t, path, 2, 72)
 
 		// At 72 DPI a pixel is a point; the widgets sit at x 72, 112 and 152,
 		// y 600 to 620, from the bottom of the 792-point page.
@@ -1703,6 +2109,9 @@ func TestSplitChecksEveryRangeFirst(t *testing.T) {
 	_, err = testProcessor().splitOne(ctx, &splitStage{Ranges: ranges}, document{path: paths["pages_12.pdf"], filename: "pages_12.pdf"}, "")
 	if !errors.Is(err, litho.ErrInvalidPageRange) {
 		t.Fatalf("split err = %v, want litho.ErrInvalidPageRange", err)
+	}
+	if !strings.Contains(err.Error(), `"ranges" is invalid (got "13")`) {
+		t.Errorf("split err = %v, want it to name the option and the range", err)
 	}
 
 	after, err := os.ReadDir(ctx.DirPath())

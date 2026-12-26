@@ -226,7 +226,7 @@ Feature: /forms/pdf/{flatten-form|set-form|form}
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'form' failed on 'multi.pdf': form field 'pages': invalid page range: page 3 out of range [1, 2]
+      Stage 'form' failed on 'multi.pdf': "pages" is invalid (got "3"): page 3 out of range [1, 2]
       """
 
   Scenario: POST /forms/pdf/flatten-form (Routes Disabled)
