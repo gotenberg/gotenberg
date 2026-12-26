@@ -91,22 +91,87 @@ If a change violates backward compatibility, flag it as a breaking change in the
 
 ### Error messages
 
-Client- and operator-facing error messages state what failed, why when non-obvious, and how to fix it when a fix exists. Internal errors (the wrapped `fmt.Errorf` chains that only reach logs) are exempt; keep them precise and technical.
+A message tells its reader what to do next. It states what failed, why when that is not obvious, and how to fix it when a fix exists. Internal errors (the wrapped `fmt.Errorf` chains that only reach logs) are exempt; keep them precise and technical.
 
-- Client (HTTP response body): name the offending form field and its valid values. Never return a bare `http.StatusText()`.
-- Operator (startup, `Provision`, `Validate`): name the environment variable or flag to set, plus the path or value checked.
-- Security and filtering errors stay generic for clients. Don't reveal allow/deny lists or private-IP policy. Log the specific reason for operators.
-- No hedging ("while others may have failed"). No raw `os.Stat` or exec output in the human-facing remedy.
+For a client (HTTP response body):
+
+- **Name the form field**, quote what arrived, and give the valid values: `form field 'angle' is invalid (got 'ninety', want an integer)`. In `stages`, name the stage and the option.
+- **Show a valid value** when the syntax is not obvious, such as a short JSON example.
+- **Refuse what has no effect.** Every route ends its form with `RejectUnknown`. A field it ignores answers 400 with the closest field, the route that takes it, or what replaced it. A field that only one engine takes goes in the lists of `pkg/modules/api/fieldhints.go`.
+- **Say what arrived** when something is missing: `form file 'index.html' is required; the request has 'page.html'`.
+- **Blame the right file.** When a stage reads several files, name the one that failed.
+- **Name the setting** when the operator can lift the limit, through `gotenberg.FlagAndEnvVar`.
+- Never return a bare `http.StatusText()`, a Go type, a `json:` error or a path of the container.
+- Security and filtering errors stay generic. Don't reveal allow/deny lists or private-IP policy. Log the reason for the operator.
+
+For an operator (startup, `Provision`, `Validate`):
+
+- Name the flag and its environment variable, the value received and the values it takes: `invalid value '0s' for --api-timeout (API_TIMEOUT): give a duration above 0, such as 30s`.
+- Stop at startup on a value that can't work. Warn about a setting that has no effect.
+
+No hedging ("while others may have failed"). No raw `os.Stat` or exec output in the remedy.
+
+### Warnings
+
+A request that succeeds may still leave something out. The `Gotenberg-Warnings` header says so, through `Context.AddWarnings`:
+
+```
+Gotenberg-Warnings: missing-fonts: some fonts are not installed and others replace them; send failOnMissingFonts=true to get their names
+```
+
+- Each entry is a code, a colon and a message. Programs read the code: once released, it never changes. People read the message.
+- A new code needs a message in `pkg/modules/api/warnings.go`. It says what happened, then what the client can do about it.
+- A message is a fixed text: plain ASCII, without a comma, and without anything from the document. Details go to the logs.
+- Warn only when the output differs from the input in a way the client can notice.
 
 ### Logging
 
 Use `gotenberg.Logger(mod)` to get the module's slog logger during `Provision()`. All log calls must be context-aware: `logger.DebugContext(ctx, msg)`, `logger.InfoContext(ctx, msg)`, `logger.ErrorContext(ctx, msg)`. This propagates trace/span IDs into structured logs when OpenTelemetry is active.
+
+The level says who has to act:
+
+| Level   | When                                                                                                              |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `error` | Gotenberg failed: a 5xx answer, a module that does not start                                                      |
+| `warn`  | The client or the operator can fix it: a 4xx answer, a refused URL, a setting without effect, an engine restarted |
+| `info`  | Normal life: startup, a request handled, a shutdown                                                               |
+| `debug` | Steps that only help to investigate                                                                               |
+
+- **Give the operator the same remedy as the client.** When an answer names a flag, the log record names it too.
+- **Log what Gotenberg decides or repairs by itself**, such as the values of `auto` or a restart. Nothing else tells the operator.
+- One record per event. Don't log an error that the caller also logs.
+- Never log form values, passwords, tokens, or the query of a URL.
 
 ### Telemetry
 
 External tool calls (Chromium, LibreOffice) must create OTEL spans with `trace.SpanKindClient` and `semconv.ServerAddress("toolname")`. HTTP calls (webhooks, downloads) wrap their client's transport with `gotenberg.NewTracingTransport`, which creates one HTTP client span per attempt, redacts its `url.full`, and injects the trace context. The span over the whole call, retries included, is `trace.SpanKindInternal` and carries the redacted URL as `url.full`. Errors and logs name an outbound URL through `gotenberg.RedactURL` too, since its query may hold a token, and the `*url.Error` of an HTTP client through `gotenberg.RedactURLError`. A success leaves the span status unset; a failure sets it to Error with an `error.type`, through `gotenberg.SetSpanStatus`. Use `gotenberg.Tracer()` and `gotenberg.Meter()` for traces and metrics.
 
 Names follow the [OpenTelemetry naming guidelines](https://opentelemetry.io/docs/specs/semconv/general/naming/). Use a [standard attribute](https://opentelemetry.io/docs/specs/semconv/registry/attributes/) when one has the same meaning, such as `error.type` or `url.full`. Prefix every other metric, attribute and event with `gotenberg.`, keep namespaces singular, and put units in the instrument, not in the name.
+
+### Limits and resources
+
+Gotenberg protects its container by itself, and refuses a request last.
+
+- **Fit the container by default.** A limit that depends on the machine has one flag, whose default `auto` follows the container's memory and CPU limits. A value the operator sets always wins. Log what `auto` resolved to at startup.
+- **Fail last.** Before a route refuses a document at a limit, it takes a cheaper path when one exists: wait for a slot, convert in parts, then reduce a picture.
+- **The path depends on the document and the limits only.** Never on free memory, load or elapsed time: the same request gives the same PDF. Load decides when the work runs.
+- **Change how, never what.** What a conversion leaves out or reduces, it reports in the `Gotenberg-Warnings` header. Lossless paths come before lossy ones.
+- **Abuse limits stay hard.** Archive bombs, runaway page counts and deadlines refuse the request.
+- **Answer with the right status.** 422 when the document itself is past a limit, so that the client does not retry it as is. 429 when the queue is full. 503 when the server ran out of time or memory, and a retry may succeed.
+- **Bound what a request holds.** Every queue, buffer, download and client has a limit. Write uploads and intermediate files to disk, not to memory.
+- **Say how to raise it.** An answer at a limit gives its value, and the flag and environment variable that raise it.
+- **Measure it.** Test a limit in a container with a memory limit, at the lowest value it supports.
+
+### Costs
+
+Every request costs memory and CPU on someone's server. Prefer the cheapest path that gives the same PDF.
+
+- Don't start an engine for work that Go code does. PDF work and the `/forms/convert` routes never start Chromium or LibreOffice.
+- Read, write and copy files as streams. Never hold a whole upload or output in memory when a file does.
+- Do the work once: parse a document once per request, and chain stages in one pass.
+- Reuse what is costly to create, such as HTTP clients and engine processes. Close what a request opens.
+- Work that runs in parallel takes its slots and memory from the shared limits, not from new ones. Open a PDF under the context `Processor.ShareMemory` returns: its objects then count in `--shared-max-memory`.
+- State the cost in the pull request when a change adds one: time and peak memory, before and after, on the same documents.
 
 ### Import ordering
 
@@ -185,11 +250,14 @@ Before opening the PR, confirm:
 
 - [ ] No backward-compatibility regression. See [Backward compatibility](#backward-compatibility).
 - [ ] Code conventions met (error wrapping, logging, telemetry, import ordering, no panics, no business logic in `cmd/`). See [Code conventions](#code-conventions).
+- [ ] Messages, warnings and logs tell the reader what to do. See [Error messages](#error-messages), [Warnings](#warnings) and [Logging](#logging).
+- [ ] Limits and costs considered. See [Limits and resources](#limits-and-resources) and [Costs](#costs).
 - [ ] Documentation conventions met (Godoc on every exported identifier, `doc.go` for new packages, tone). See [Documentation conventions](#documentation-conventions).
 - [ ] `make fmt && make lint && make prettify && make lint-prettier` pass with zero warnings.
 - [ ] `make test-unit` passes.
 - [ ] Relevant `make test-integration TAGS=...` passes.
 - [ ] Bruno collection and OpenAPI description updated if routes, form fields or headers were added or modified. See [OpenAPI description](#openapi-description).
+- [ ] Third-party files added to the images ship with their license: `build/collect-licenses.sh` collects those of the Go modules, the others go in `build/licenses/`.
 
 ## Further reading
 
