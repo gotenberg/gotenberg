@@ -5,7 +5,7 @@ help: ## Show the help
 	@grep -hE '^[A-Za-z0-9_ \-]*?:.*##.*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: build
-build: ## Build the Gotenberg's Docker image (use TARGET=gotenberg-chromium or TARGET=gotenberg-libreoffice for variants)
+build: ## Build the Gotenberg's Docker image (use TARGET=gotenberg-chromium, TARGET=gotenberg-libreoffice or TARGET=gotenberg-slim for variants)
 	docker build \
 	--target $(TARGET) \
 	--build-arg GOTENBERG_VERSION=$(GOTENBERG_VERSION) \
@@ -76,7 +76,11 @@ LOG_LEVEL=info
 LOG_FIELDS_PREFIX=
 LOG_STD_FORMAT=auto
 LOG_STD_LEVEL_CASE=lower
-PDF_MAX_CONCURRENCY=1
+CONVERT_MAX_CONCURRENCY=auto
+CONVERT_MAX_QUEUE_SIZE=none
+CONVERT_MAX_MEMORY=1GiB
+SHARED_MAX_MEMORY=auto
+PDF_MAX_CONCURRENCY=auto
 PDF_MAX_STREAM_BYTES=256MiB
 PDF_MAX_EMBEDDED_FILE_BYTES=50MiB
 PDF_MAX_IMAGE_PIXELS=100MP
@@ -112,7 +116,7 @@ test-unit: ## Run unit tests
 	go test -race ./...
 
 PLATFORM=
-# Variant image to test, such as chromium or libreoffice, tagged
+# Variant image to test, such as chromium, libreoffice or slim, tagged
 # GOTENBERG_VERSION-VARIANT. Empty tests the full image.
 VARIANT=
 # Number of scenarios run at once; 0 runs one per CPU.
@@ -134,6 +138,11 @@ KEEP_FAILED=
 # chromium-screenshot-markdown
 # chromium-screenshot-url
 # chromium-ssrf
+# convert
+# convert-documents
+# convert-html
+# convert-markdown
+# convert-ssrf
 # debug
 # health
 # libreoffice

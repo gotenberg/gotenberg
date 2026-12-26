@@ -14,6 +14,7 @@
 ├── Health & Info/                   # GET routes
 ├── Chromium/Convert/                # POST routes grouped by module
 ├── Chromium/Screenshot/
+├── Convert/                         # /forms/convert routes: documents, HTML, Markdown
 ├── LibreOffice/
 └── PDF/<Group>/                     # /forms/pdf routes: Pipe, Pages, Stamps, Edit, Attachments, Security, Compliance, Read
 ```

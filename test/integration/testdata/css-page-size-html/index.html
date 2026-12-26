@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CSS page size</title>
+    <style>
+      @page {
+        size: 100mm 50mm;
+        margin: 5mm;
+      }
+
+      .break {
+        break-before: page;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>First line</h1>
+    <p>One</p>
+    <p>Two</p>
+    <p>Three</p>
+    <p>Four</p>
+    <p class="break">Five</p>
+    <p>Last line</p>
+  </body>
+</html>

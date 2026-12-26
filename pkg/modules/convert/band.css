@@ -1,0 +1,69 @@
+body {
+  margin: 0;
+  font-family: "Noto Sans", system-ui, sans-serif;
+  font-size: 75%;
+}
+
+/* The side margins a template gives its body inset it. */
+body > * {
+  margin-left: inherit;
+  margin-right: inherit;
+}
+#header,
+#footer {
+  display: flex;
+  box-sizing: border-box;
+  height: 100%;
+}
+
+#header {
+  align-items: flex-start;
+  padding-top: 15pt;
+}
+
+#footer {
+  align-items: flex-end;
+  padding-bottom: 15pt;
+}
+
+.left {
+  flex: none;
+  padding-left: 24pt;
+  padding-right: 6pt;
+}
+
+.center {
+  flex: auto;
+  padding-left: 24pt;
+  padding-right: 24pt;
+  text-align: center;
+}
+
+.right {
+  flex: none;
+  padding-left: 6pt;
+  padding-right: 24pt;
+}
+
+.grow {
+  flex: auto;
+}
+
+.text {
+  font-size: 8pt;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title::after {
+  content: string(document-title);
+}
+
+.pageNumber::after {
+  content: counter(page);
+}
+
+.totalPages::after {
+  content: counter(pages);
+}

@@ -32,7 +32,7 @@ Feature: API disable
     Then the response body should match JSON:
       """
       {
-        "modules": ["api", "chromium", "libreoffice", "libreoffice-api", "pdf", "webhook"],
+        "modules": ["api", "chromium", "convert", "libreoffice", "libreoffice-api", "pdf", "webhook"],
         "flags": {
           "api-disable": "[chromium]",
           "chromium-disable-routes": "false"

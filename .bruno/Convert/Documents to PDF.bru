@@ -1,0 +1,81 @@
+meta {
+  name: Documents to PDF
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/forms/convert
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  files: @file(../test/integration/testdata/page_1.docx)
+  ~paperSize: A4
+  ~paperWidth: 8.27in
+  ~paperHeight: 11.69in
+  ~landscape: false
+  ~pages: 1-2
+  ~singlePage: false
+  ~bookmarks: true
+  ~language: en
+  ~failOnMissingFonts: false
+  ~failOnLimitReached: false
+  ~marginTop: 0.39
+  ~marginRight: 0.39
+  ~marginBottom: 0.39
+  ~marginLeft: 0.39
+  ~fitToPagesWide: 1
+  ~fitToPagesTall: 1
+  ~password:
+  ~locale: en-US
+  ~exportFormFields: true
+  ~showTrackedChanges: false
+  ~updateIndexes: true
+  ~skipEmptyPages: false
+  ~sheets: ["Sheet1"]
+  ~recalculate: false
+  ~repeatRows: 1
+  ~printGridlines: true
+  ~printHeadings: true
+  ~exportHiddenSheets: false
+  ~exportHiddenSlides: false
+  ~exportNotesPages: false
+  ~exportOnlyNotesPages: false
+  ~slidesPerPage: 2
+  ~exportNotes: false
+  ~exportNotesInMargin: false
+  ~csvSeparators: ;
+  ~csvDetectTypes: true
+  ~stages: [{"op":"set-metadata","title":"My title"},{"op":"remediate","profile":"PDF/A-2b"},{"op":"render","pages":"1"}]
+}
+
+headers {
+  ~Gotenberg-Output-Filename: my-file
+  ~Gotenberg-Webhook-Url: http://localhost:8080/webhook
+  ~Gotenberg-Webhook-Events-Url: http://localhost:8080/webhook/events
+  ~Gotenberg-Webhook-Method: POST
+  ~Gotenberg-Webhook-Extra-Http-Headers: {"X-Custom":"value"}
+}
+
+docs {
+  Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400. On a `paperSize`, each page keeps its own orientation, unless `landscape` is sent: `true` turns every page, `false` makes every page portrait. `paperWidth` and `paperHeight` make the exact page.
+
+  A valid document past a limit answers 422, and the message says which limit. `failOnLimitReached` answers it too, for a picture that would be reduced.
+
+  Some fields apply to one kind of document, and answer 400 when the request has none:
+
+  - `marginTop`, `marginRight`, `marginBottom`, `marginLeft`: text documents and spreadsheets. A side left out keeps the margin of the document, and is 0.39 inches in a `.txt` file. With `singlePage`, they go around the sheet, and a side left out has none
+  - `fitToPagesWide`, `fitToPagesTall`, `repeatRows`: workbooks, `.csv` and `.tsv` files, without `singlePage`
+  - `printGridlines`, `printHeadings`: workbooks, `.csv` and `.tsv` files. Left out, each sheet of a workbook prints what it asks
+  - `showTrackedChanges`, `updateIndexes`, `skipEmptyPages`: text documents
+  - `sheets`, `exportHiddenSheets`, `recalculate`: workbooks. `sheets` takes names, or numbers from 1, hidden sheets counted: `[1,3]`
+  - `singlePage`: workbooks, `.csv` and `.tsv` files, without a paper nor `landscape`; text documents, without `pages`
+  - `exportHiddenSlides`, `exportNotesPages`, `exportOnlyNotesPages`, `slidesPerPage`: presentations. `slidesPerPage` is 1, 2, 3, 4, 6 or 9, without notes pages
+  - `exportNotes`: Office and OpenDocument files, comments as annotations
+  - `exportNotesInMargin`: text documents, comments in the margin, without `exportNotes`
+  - `csvSeparators`, `csvDetectTypes`: `.csv` and `.tsv` files. Without `csvSeparators`, the separator of a `.csv` file is found among the comma, the semicolon, the tab and the bar
+  - `password`, `exportFormFields`: Office and OpenDocument files
+  - `locale`: Office, OpenDocument, `.csv`, `.tsv` and `.txt` files. It also picks the paper of a document that names none, which `paperSize` overrides, and the encoding of a `.csv`, `.tsv` or `.txt` file that is not UTF-8
+}

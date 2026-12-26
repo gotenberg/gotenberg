@@ -1,0 +1,66 @@
+meta {
+  name: HTML to PDF
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/forms/convert/html
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  files: @file(../test/integration/testdata/page-1-html/index.html)
+  ~files: @file(../test/integration/testdata/header-footer-html/header.html)
+  ~files: @file(../test/integration/testdata/header-footer-html/footer.html)
+  ~paperSize: A4
+  ~paperWidth: 8.27in
+  ~paperHeight: 11.69in
+  ~landscape: false
+  ~pages: 1-2
+  ~singlePage: false
+  ~bookmarks: true
+  ~language: en
+  ~failOnMissingFonts: false
+  ~failOnLimitReached: false
+  ~marginTop: 0.39
+  ~marginRight: 0.39
+  ~marginBottom: 0.39
+  ~marginLeft: 0.39
+  ~scale: 1.0
+  ~printBackground: false
+  ~preferCssPageSize: false
+  ~emulatedMediaType: print
+  ~emulatedMediaFeatures: {"prefers-color-scheme":"dark"}
+  ~headerPages: !1
+  ~footerPages: 2-
+  ~firstPageNumber: 1
+  ~failOnResourceLoadingFailed: false
+  ~cookies: [{"name":"my_cookie","value":"my_value","domain":"example.com"}]
+  ~userAgent:
+  ~extraHttpHeaders: {"X-Custom-Header":"value"}
+  ~stages: [{"op":"set-metadata","title":"My title"},{"op":"remediate","profile":"PDF/A-2b"},{"op":"render","pages":"1"}]
+}
+
+headers {
+  ~Gotenberg-Output-Filename: my-file
+  ~Gotenberg-Webhook-Url: http://localhost:8080/webhook
+  ~Gotenberg-Webhook-Events-Url: http://localhost:8080/webhook/events
+  ~Gotenberg-Webhook-Method: POST
+  ~Gotenberg-Webhook-Extra-Http-Headers: {"X-Custom":"value"}
+}
+
+docs {
+  Enable `paperWidth` and `paperHeight` together, or `paperSize` alone: one side without the other answers 400.
+
+  A valid document past a limit answers 422, and the message says which limit. `failOnLimitReached` answers it too, for a picture that would be reduced.
+
+  The route runs no JavaScript: a page that needs it goes to `/forms/chromium/convert/html`.
+
+  `singlePage` and `pages` do not go together.
+
+  `headerPages` needs a `header.html` file, and `footerPages` a `footer.html` one.
+
+  A header or a footer taller than its margin makes the margin grow on the pages that show it. The Chromium routes let it cover the text.
+}
