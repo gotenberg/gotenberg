@@ -18,9 +18,9 @@ RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     # The script verifies the checksum, then runs lok --version.
-    && curl -fsSL "https://github.com/gotenberg/lok/releases/download/$LOK_VERSION/install.sh" \
+    && curl -fsSL --retry 5 "https://github.com/gotenberg/lok/releases/download/$LOK_VERSION/install.sh" \
     | LOK_VERSION="$LOK_VERSION" LOK_INSTALL_DIR=/home sh \
-    && curl -fsSL -o /home/LICENSE "https://raw.githubusercontent.com/gotenberg/lok/$LOK_VERSION/LICENSE"
+    && curl -fsSL --retry 5 -o /home/LICENSE "https://raw.githubusercontent.com/gotenberg/lok/$LOK_VERSION/LICENSE"
 
 # ----------------------------------------------
 # Gotenberg binary build stage
