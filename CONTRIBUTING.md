@@ -153,13 +153,13 @@ Names follow the [OpenTelemetry naming guidelines](https://opentelemetry.io/docs
 Gotenberg protects its container by itself, and refuses a request last.
 
 - **Fit the container by default.** A limit that depends on the machine has one flag, whose default `auto` follows the container's memory and CPU limits. A value the operator sets always wins. Log what `auto` resolved to at startup.
-- **Fail last.** Before a route refuses a document at a limit, it takes a cheaper path when one exists: wait for a slot, convert in parts, then reduce a picture.
+- **A limit fails when reached, and the operator can raise it.** Content past a limit is never left out or cut, with a warning or without: a client can't see what is missing. The answer gives the limit's value, and the flag and environment variable that raise it.
+- **Few limits.** Before you add one, check that an existing limit doesn't already cover the work. The default is a value no ordinary document reaches.
+- **Try the cheaper path first.** Before a route reaches a limit, it waits for a slot, converts in parts, then reduces a picture. A cheaper path still shows all the content.
 - **The path depends on the document and the limits only.** Never on free memory, load or elapsed time: the same request gives the same PDF. Load decides when the work runs.
-- **Change how, never what.** What a conversion leaves out or reduces, it reports in the `Gotenberg-Warnings` header. Lossless paths come before lossy ones.
-- **Abuse limits stay hard.** Archive bombs, runaway page counts and deadlines refuse the request.
+- **Change how, never what.** What a conversion reduces, or can't convert, it reports in the `Gotenberg-Warnings` header. Lossless paths come before lossy ones.
 - **Answer with the right status.** 422 when the document itself is past a limit, so that the client does not retry it as is. 429 when the queue is full. 503 when the server ran out of time or memory, and a retry may succeed.
 - **Bound what a request holds.** Every queue, buffer, download and client has a limit. Write uploads and intermediate files to disk, not to memory.
-- **Say how to raise it.** An answer at a limit gives its value, and the flag and environment variable that raise it.
 - **Measure it.** Test a limit in a container with a memory limit, at the lowest value it supports.
 
 ### Costs
