@@ -12,7 +12,7 @@ require (
 	github.com/gobwas/ws v1.6.1
 	github.com/gomarkdown/markdown v0.0.0-20261222115555-435843dd7e31
 	github.com/google/uuid v1.6.0
-	github.com/gotenberg/litho v0.0.32
+	github.com/gotenberg/litho v0.0.33
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/labstack/gommon v0.5.0
