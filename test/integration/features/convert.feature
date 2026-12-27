@@ -65,6 +65,18 @@ Feature: /forms/convert
       Page 2
       """
 
+  # One image alone, with no ZIP around it.
+  Scenario: POST /forms/convert (Render, Drop PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.docx                                  | file   |
+      | stages                    | [{"op":"render","pages":"1","dpi":36,"dropPdf":true}] | field  |
+      | Gotenberg-Output-Filename | foo                                                   | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "image/png"
+    Then there should be the following file(s) in the response:
+      | foo.png |
+
   # A document that names no page size comes out as on
   # /forms/libreoffice/convert: the locale sets the paper, but for Word's, and
   # paperSize wins.

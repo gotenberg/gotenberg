@@ -71,6 +71,18 @@ Feature: /forms/pdf/extract-attachments
       | page_1_embed_1.xml |
     Then the "page_1.pdf" PDF should have 1 page(s)
 
+  Scenario: POST /forms/pdf/pipe (Extract Attachments, Drop PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf                                                                | file   |
+      | files                     | testdata/embed_1.xml                                                               | file   |
+      | stages                    | [{"op":"attach","file":"embed_1.xml"},{"op":"extract-attachments","dropPdf":true}] | field  |
+      | Gotenberg-Output-Filename | foo                                                                                | header |
+    Then the response status code should be 200
+    Then there should be 0 PDF(s) in the response
+    Then there should be the following file(s) in the response:
+      | foo.xml |
+
   # A name the PDF does not embed, or a PDF without attachments, is the
   # client's mistake, not an empty answer.
   Scenario: POST /forms/pdf/extract-attachments (Bad Request)

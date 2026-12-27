@@ -1051,6 +1051,68 @@ func TestRunRender(t *testing.T) {
 	}
 }
 
+// A last stage that drops the PDFs answers what it wrote alone, and the PDFs
+// leave the disk. An attachment that is a PDF is no document: it stays.
+func TestRunDropPdf(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stages string
+		want   []string
+	}{
+		{
+			name:   "one image",
+			stages: `[{"op":"render","pages":"1","dpi":36,"dropPdf":true}]`,
+			want:   []string{"page_1_1.png", "pages_3_1.png"},
+		},
+		{
+			name:   "images of a merged document",
+			stages: `[{"op":"merge"},{"op":"render","pages":"1,4","dpi":36,"dropPdf":true}]`,
+			want:   []string{"page_1_1.png", "page_1_4.png"},
+		},
+		{
+			name:   "text",
+			stages: `[{"op":"extract-text","format":"markdown","dropPdf":true}]`,
+			want:   []string{"page_1.md", "pages_3.md"},
+		},
+		{
+			name:   "attachments, a PDF included",
+			stages: `[{"op":"merge"},{"op":"attach","file":"embed_1.xml"},{"op":"attach","file":"page_2.pdf"},{"op":"extract-attachments","dropPdf":true}]`,
+			want:   []string{"page_1_embed_1.xml", "page_1_page_2.pdf"},
+		},
+		{
+			name:   "kept when false",
+			stages: `[{"op":"merge"},{"op":"extract-text","dropPdf":false}]`,
+			want:   []string{"page_1.pdf", "page_1.txt"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, paths := testContext(t, "page_1.pdf", "pages_3.pdf", "embed_1.xml", "page_2.pdf")
+			files := map[string]string{"embed_1.xml": paths["embed_1.xml"], "page_2.pdf": paths["page_2.pdf"]}
+
+			outputs, err := testProcessor().Run(ctx, mustStages(t, tc.stages), []string{paths["page_1.pdf"], paths["pages_3.pdf"]}, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			names := make([]string, len(outputs))
+			for i, path := range outputs {
+				names[i] = ctx.OriginalFilename(path)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("outputs = %v, want %v", names, tc.want)
+			}
+
+			entries, err := os.ReadDir(ctx.DirPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != len(outputs)+len(files) {
+				t.Errorf("%d files on disk, want the %d outputs and the %d files the stages name", len(entries), len(outputs), len(files))
+			}
+		})
+	}
+}
+
 // An image past the limits that cannot be read at a lower resolution would be
 // missing from the page: the stage fails, and names the limits.
 func TestRunRender_ImageOverLimit(t *testing.T) {

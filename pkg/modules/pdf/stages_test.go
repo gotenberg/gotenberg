@@ -91,6 +91,8 @@ func TestParseStages(t *testing.T) {
 		{name: "extract-attachments before render", raw: `[{"op":"extract-attachments"},{"op":"render"}]`, wantErr: `stage 0: "extract-attachments" must be the last stage`},
 		{name: "extract-text not last", raw: `[{"op":"extract-text"},{"op":"extract-attachments"}]`, wantErr: `stage 0: "extract-text" must be the last stage`},
 		{name: "extract-text as markdown", raw: `[{"op":"extract-text","format":"markdown"}]`, wantOps: []string{"extract-text"}},
+		{name: "dropPdf on a last stage", raw: `[{"op":"merge"},{"op":"extract-text","dropPdf":true}]`, wantOps: []string{"merge", "extract-text"}},
+		{name: "dropPdf on a stage that writes a PDF", raw: `[{"op":"rotate","angle":90,"dropPdf":true}]`, wantErr: `rotate: unknown option "dropPdf"`},
 		{name: "extract-text in an unknown format", raw: `[{"op":"extract-text","format":"html"}]`, wantErr: `stage 0: extract-text: "format" must be "text" or "markdown", got "html"`},
 		{name: "extract-text after sign", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"extract-text","pages":"1","artifacts":true}]`, wantOps: []string{"sign", "extract-text"}},
 		{name: "extract-attachments after sign", raw: `[{"op":"sign","certificate":"c.p12"},{"op":"extract-attachments"}]`, wantOps: []string{"sign", "extract-attachments"}},

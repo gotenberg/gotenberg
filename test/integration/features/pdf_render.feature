@@ -45,6 +45,19 @@ Feature: /forms/pdf/render
       | page_1_1.png |
       | page_1_4.png |
 
+  Scenario: POST /forms/pdf/pipe (Render, Drop PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/pipe" endpoint with the following form data and header(s):
+      | files  | testdata/page_1.pdf                                                    | file  |
+      | files  | testdata/pages_3.pdf                                                   | file  |
+      | stages | [{"op":"merge"},{"op":"render","pages":"1,4","dpi":36,"dropPdf":true}] | field |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "application/zip"
+    Then there should be 0 PDF(s) in the response
+    Then there should be the following file(s) in the response:
+      | page_1_1.png |
+      | page_1_4.png |
+
   # litho ships no font: a font the document does not embed, such as the
   # Helvetica of a stamped text, draws with the system's. The placeholder box
   # drawn without one would leave the inside of the H's left stem white.

@@ -86,8 +86,9 @@ func FailOnLimitReached(fail bool) RunOption {
 }
 
 // Run runs stages on the PDFs at inputPaths, in order, and returns the paths
-// of the resulting PDFs. files maps the uploaded filenames the stages read to
-// their paths on disk.
+// of the resulting PDFs, then those of the files a last render or extraction
+// writes, or these files alone when that stage drops the PDFs. files maps the
+// uploaded filenames the stages read to their paths on disk.
 //
 // A document keeps its filename through the stages. "merge" and "compose"
 // name their output after the first document, and "split" numbers its
@@ -184,10 +185,12 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 
 	// Render and the extractions come last, and write no document: they read
 	// the final ones.
-	var final stage
-	if len(stages) > 0 && readsFinal(stages[len(stages)-1].op()) {
-		final = stages[len(stages)-1]
-		stages = stages[:len(stages)-1]
+	var final finalReader
+	if len(stages) > 0 {
+		if s, ok := stages[len(stages)-1].(finalReader); ok {
+			final = s
+			stages = stages[:len(stages)-1]
+		}
 	}
 
 	// Measured here: the PDFs the stages write may be far larger than the ones
@@ -245,6 +248,12 @@ func (p *Processor) run(ctx *api.Context, stages Stages, inputPaths []string, fi
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if final != nil && final.dropsPdf() {
+		ctx.KeepOnly(slices.Concat(read, stageFilePaths)...)
+
+		return read, nil
 	}
 
 	paths := make([]string, len(docs), len(docs)+len(read))

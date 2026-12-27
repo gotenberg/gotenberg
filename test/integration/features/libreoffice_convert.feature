@@ -1551,6 +1551,21 @@ Feature: /forms/libreoffice/convert
 
       """
 
+  @pdf-extract-text
+  Scenario: POST /forms/libreoffice/convert (Markdown, Drop PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.docx                                       | file   |
+      | stages                    | [{"op":"extract-text","format":"markdown","dropPdf":true}] | field  |
+      | Gotenberg-Output-Filename | foo                                                        | header |
+    Then the response status code should be 200
+    Then there should be 0 PDF(s) in the response
+    Then the "foo.md" file should match string:
+      """
+      Page 1
+
+      """
+
   @pdf-merge
   Scenario: POST /forms/libreoffice/convert (Merge)
     Given I have a default Gotenberg container

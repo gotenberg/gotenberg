@@ -2088,6 +2088,18 @@ Feature: /forms/chromium/convert/html
       | *_2.png |
       | *_3.png |
 
+  @pdf-render
+  Scenario: POST /forms/chromium/convert/html (Render, Drop PDF)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/pages-3-html/index.html                      | file   |
+      | stages                    | [{"op":"render","pages":"2","dpi":36,"dropPdf":true}] | field  |
+      | Gotenberg-Output-Filename | foo                                                   | header |
+    Then the response status code should be 200
+    Then the response header "Content-Type" should be "image/png"
+    Then there should be the following file(s) in the response:
+      | foo.png |
+
   # Markdown reads its headings, lists and tables from the structure tree:
   # Gotenberg prints a tagged PDF for it, nativeTaggedPdf left unset.
   @pdf-extract-text

@@ -13,6 +13,7 @@ post {
 body:multipart-form {
   files: @file(../test/integration/testdata/page_1_with_attachment.pdf)
   ~name: embed_1.xml
+  ~dropPdf: true
 }
 
 headers {

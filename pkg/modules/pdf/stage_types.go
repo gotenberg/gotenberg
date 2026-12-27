@@ -35,6 +35,21 @@ type rewriter interface {
 	dropsSignatures() bool
 }
 
+// pdfDrop is the option of the stages that read the final documents and write
+// files next to them: render, extract-attachments and extract-text. DropPdf
+// leaves the documents out of the outputs, which are then those files alone.
+type pdfDrop struct {
+	DropPdf bool `json:"dropPdf"`
+}
+
+func (s pdfDrop) dropsPdf() bool { return s.DropPdf }
+
+// finalReader is a stage that reads the final documents, see [readsFinal].
+type finalReader interface {
+	stage
+	dropsPdf() bool
+}
+
 // mergeStage appends every current document, in order, into one.
 // FileBookmarks, when set, adds one top-level bookmark per document, leading
 // to its first page, with the document's own outline nested under it.
@@ -692,6 +707,8 @@ func (*detachStage) files() []string { return nil }
 // no document.
 type extractAttachmentsStage struct {
 	Name string `json:"name"`
+
+	pdfDrop
 }
 
 func (*extractAttachmentsStage) op() string { return "extract-attachments" }
@@ -716,6 +733,8 @@ type extractTextStage struct {
 	Invisible   bool   `json:"invisible"`
 	Artifacts   bool   `json:"artifacts"`
 	Annotations bool   `json:"annotations"`
+
+	pdfDrop
 }
 
 // The formats extract-text writes.
@@ -1107,6 +1126,8 @@ type renderStage struct {
 	Dpi     *int   `json:"dpi"`
 	Format  string `json:"format"`
 	Quality *int   `json:"quality"`
+
+	pdfDrop
 }
 
 func (*renderStage) op() string { return "render" }
@@ -1163,7 +1184,8 @@ var (
 	_ stage = (*remediateStage)(nil)
 	_ stage = (*signStage)(nil)
 	_ stage = (*timestampStage)(nil)
-	_ stage = (*renderStage)(nil)
-	_ stage = (*extractAttachmentsStage)(nil)
-	_ stage = (*extractTextStage)(nil)
+
+	_ finalReader = (*renderStage)(nil)
+	_ finalReader = (*extractAttachmentsStage)(nil)
+	_ finalReader = (*extractTextStage)(nil)
 )
