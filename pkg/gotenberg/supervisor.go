@@ -616,7 +616,10 @@ func (s *processSupervisor) tracedLaunch(ctx context.Context, reason string, lau
 }
 
 // ensureFresh restarts a [StaleProcess] that reports a changed configuration,
-// so that no task runs with the old one.
+// so that no task runs with the old one. It returns
+// [ErrProcessAlreadyRestarting] if a restart is already in progress, as
+// [processSupervisor.ensureHealthy] does: the task holds a slot that this
+// restart drains, and the process it would run on is about to stop.
 func (s *processSupervisor) ensureFresh(ctx context.Context) error {
 	process, ok := s.process.(StaleProcess)
 	if !ok {
@@ -624,29 +627,20 @@ func (s *processSupervisor) ensureFresh(ctx context.Context) error {
 	}
 
 	// Read before the check: a restart that lands after it replaced the
-	// process this check found stale.
+	// process this check found stale (see [processSupervisor.doRestart]).
 	generation := s.restartsCounter.Load()
 
-	if s.isRestarting.Load() || !process.Stale(s.logger) {
-		return nil
-	}
-
-	// Several tasks may find the process stale at once, each holding a slot
-	// that the restart has to drain. One restarts the process. The others
-	// hand their slot back and queue again, as [processSupervisor.Run] does
-	// on this error.
-	if !s.restartMutex.TryLock() {
+	if s.isRestarting.Load() {
 		return ErrProcessAlreadyRestarting
 	}
-	defer s.restartMutex.Unlock()
 
-	if s.restartsCounter.Load() != generation {
+	if !process.Stale(s.logger) {
 		return nil
 	}
 
-	s.logger.DebugContext(context.Background(), "process is stale, restarting before task...")
+	s.logger.DebugContext(ctx, "process is stale, restarting before task...")
 
-	if err := s.doRestartLocked(ctx, restartReasonStale); err != nil {
+	if err := s.doRestart(ctx, restartReasonStale, generation); err != nil {
 		return fmt.Errorf("process restart before task: %w", err)
 	}
 
