@@ -37,42 +37,60 @@ func ProcessTreeMemory(pid int) (uint64, error) {
 		return 0, err
 	}
 
+	pids, err := descendants(pid)
+	if err != nil {
+		return 0, err
+	}
+
+	total := root
+	for _, descendant := range pids {
+		used, err := anonymousMemory(descendant)
+		if err == nil {
+			total += used
+		}
+	}
+
+	return total, nil
+}
+
+// descendants returns the processes that descend from the process pid and
+// still run: zombies are left out.
+func descendants(pid int) ([]int, error) {
 	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return 0, fmt.Errorf("list processes: %w", err)
+		return nil, fmt.Errorf("list processes: %w", err)
 	}
 
 	children := make(map[int][]int)
+	zombies := make(map[int]bool)
 	for _, entry := range entries {
 		child, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
 
-		parent, err := parentPid(child)
+		state, parent, err := processStat(child)
 		if err != nil {
 			// The process exited while the list was read.
 			continue
 		}
 
 		children[parent] = append(children[parent], child)
+		zombies[child] = state == "Z"
 	}
 
-	total := root
+	var pids []int
 	queue := children[pid]
 	for len(queue) > 0 {
 		next := queue[0]
-		queue = queue[1:]
+		queue = append(queue[1:], children[next]...)
 
-		used, err := anonymousMemory(next)
-		if err == nil {
-			total += used
+		if !zombies[next] {
+			pids = append(pids, next)
 		}
-
-		queue = append(queue, children[next]...)
 	}
 
-	return total, nil
+	return pids, nil
 }
 
 // anonymousMemory returns the RssAnon of the process pid, in bytes.
@@ -107,11 +125,12 @@ func anonymousMemory(pid int) (uint64, error) {
 	return 0, nil
 }
 
-// parentPid returns the parent of the process pid, from its /proc/<pid>/stat.
-func parentPid(pid int) (int, error) {
+// processStat returns the state and the parent of the process pid, from its
+// /proc/<pid>/stat.
+func processStat(pid int) (state string, parent int, err error) {
 	stat, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 
 	// The command name, in parentheses, may hold spaces and parentheses: the
@@ -119,15 +138,20 @@ func parentPid(pid int) (int, error) {
 	// the state, then the parent.
 	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {
-		return 0, errors.New("malformed stat")
+		return "", 0, errors.New("malformed stat")
 	}
 
 	fields := bytes.Fields(stat[end+1:])
 	if len(fields) < 2 {
-		return 0, errors.New("malformed stat")
+		return "", 0, errors.New("malformed stat")
 	}
 
-	return strconv.Atoi(string(fields[1]))
+	parent, err = strconv.Atoi(string(fields[1]))
+	if err != nil {
+		return "", 0, fmt.Errorf("malformed stat: %w", err)
+	}
+
+	return string(fields[0]), parent, nil
 }
 
 // WatchMemory calls exceeded once, with the memory used, when the process tree

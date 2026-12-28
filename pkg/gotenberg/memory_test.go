@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -22,8 +23,13 @@ func fakeProc(t *testing.T, processes map[int]fakeProcess) {
 			t.Fatal(err)
 		}
 
+		state := "S"
+		if p.zombie {
+			state = "Z"
+		}
+
 		// A command name with spaces and parentheses, as Chromium's are.
-		stat := strconv.Itoa(pid) + " (chrome (renderer) x) S " + strconv.Itoa(p.parent) + " 1 1 0 -1"
+		stat := strconv.Itoa(pid) + " (chrome (renderer) x) " + state + " " + strconv.Itoa(p.parent) + " 1 1 0 -1"
 		if err := os.WriteFile(filepath.Join(pidDir, "stat"), []byte(stat), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -75,6 +81,27 @@ func TestProcessTreeMemory(t *testing.T) {
 	_, err = ProcessTreeMemory(99)
 	if err == nil {
 		t.Error("ProcessTreeMemory of a process that is gone succeeded")
+	}
+}
+
+func TestDescendants(t *testing.T) {
+	fakeProc(t, map[int]fakeProcess{
+		1:  {parent: 0},
+		10: {parent: 1},
+		11: {parent: 10},
+		12: {parent: 11},
+		13: {parent: 10, zombie: true},
+		20: {parent: 1},
+	})
+
+	for pid, want := range map[int][]int{10: {11, 12}, 12: nil, 20: nil, 99: nil} {
+		got, err := descendants(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("descendants(%d) = %v, want %v", pid, got, want)
+		}
 	}
 }
 

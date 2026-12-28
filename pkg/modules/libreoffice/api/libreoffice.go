@@ -746,6 +746,13 @@ func (p *libreOfficeProcess) request(ctx context.Context, logger *slog.Logger, r
 		return lokResponse{}, fmt.Errorf("%w: %w", ErrCrashed, err)
 	}
 
+	// LibreOffice needs no other process between two conversions: one that
+	// still runs would last, and hold its memory, until the next restart.
+	// See https://github.com/gotenberg/gotenberg/issues/1789.
+	if left := cmd.KillDescendants(); left > 0 {
+		logger.WarnContext(ctx, fmt.Sprintf("LibreOffice left %d process(es) running after the conversion: killed", left))
+	}
+
 	// lok answers once it has trimmed its memory: what it holds now is what
 	// the next conversion starts from, which a part of a long document
 	// split by pagesPerExport adds to.

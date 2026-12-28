@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Cmd wraps an [exec.Cmd].
@@ -143,8 +144,47 @@ func (cmd *Cmd) pipeOutput() error {
 	return nil
 }
 
-// Kill kills the unix process and all its children without creating orphans.
-// It does nothing if the process has not started.
+// killDescendantsTimeout is how long [Cmd.KillDescendants] goes on with
+// processes that do not die or that start others.
+const killDescendantsTimeout = time.Second
+
+// KillDescendants kills what the process started and still runs, but not the
+// process itself, and returns how many processes it found. It finds those that
+// left the process group too, but one whose parent ended only when the process
+// adopts its orphans (PR_SET_CHILD_SUBREAPER), as lok does. It finds none off
+// Linux.
+func (cmd *Cmd) KillDescendants() int {
+	pid := cmd.Pid()
+	if pid <= 0 {
+		return 0
+	}
+
+	killed := make(map[int]bool)
+	deadline := time.Now().Add(killDescendantsTimeout)
+	for {
+		pids, err := descendants(pid)
+		if err != nil || len(pids) == 0 {
+			return len(killed)
+		}
+
+		for _, descendant := range pids {
+			killed[descendant] = true
+			// A failure shows in the next list.
+			_ = syscall.Kill(descendant, syscall.SIGKILL)
+		}
+
+		if time.Now().After(deadline) {
+			cmd.logger.ErrorContext(context.Background(), fmt.Sprintf("%d process(es) still running after being killed", len(pids)))
+			return len(killed)
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Kill kills the unix process and all its children without creating orphans,
+// those that left its process group included ([Cmd.KillDescendants]). It does
+// nothing if the process has not started.
 //
 // See https://medium.com/@felixge/killing-a-child-process-and-all-of-its-children-in-go-54079af94773.
 func (cmd *Cmd) Kill() error {
@@ -152,7 +192,13 @@ func (cmd *Cmd) Kill() error {
 		return nil
 	}
 
-	err := syscall.Kill(-cmd.process.Process.Pid, syscall.SIGKILL)
+	// Stopped, the process starts no other while its descendants are killed.
+	err := syscall.Kill(-cmd.process.Process.Pid, syscall.SIGSTOP)
+	if err == nil {
+		cmd.KillDescendants()
+	}
+
+	err = syscall.Kill(-cmd.process.Process.Pid, syscall.SIGKILL)
 	if err == nil {
 		cmd.logger.DebugContext(context.Background(), "unix process killed")
 		return nil
