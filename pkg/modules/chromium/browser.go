@@ -589,6 +589,12 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		// its rules. Chromium then sends none, and connects to a TURN server
 		// over TCP, through the proxy.
 		"webrtc-ip-handling-policy": "disable_non_proxied_udp",
+		// The same policy under the name the headless shell reads. Each
+		// browser ignores the switch of the other.
+		"force-webrtc-ip-handling-policy": "disable_non_proxied_udp",
+		// The headless shell has no popup blocker: it refuses every new
+		// window with this switch, which Chromium ignores.
+		"block-new-web-contents": true,
 		// DevTools over file descriptors 3 and 4, and no port: see
 		// [devToolsPipe].
 		"remote-debugging-pipe": true,
