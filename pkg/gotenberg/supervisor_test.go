@@ -1921,9 +1921,61 @@ func TestProcessSupervisor_Healthy_StaleRestart(t *testing.T) {
 	}
 }
 
+// TestProcessSupervisor_ensureFresh_DuringRestart verifies that a task which
+// meets the restart of another gives up its slot, which that restart drains,
+// and does not run on the stale process that is about to stop.
+func TestProcessSupervisor_ensureFresh_DuringRestart(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		restart  func(ps *processSupervisor)
+	}{
+		{scenario: "holding the lock", restart: func(ps *processSupervisor) { ps.restartMutex.Lock() }},
+		{scenario: "draining the slots", restart: func(ps *processSupervisor) {
+			ps.restartMutex.Lock()
+			ps.isRestarting.Store(true)
+		}},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			logger := slog.New(slog.DiscardHandler)
+
+			var starts atomic.Int64
+			process := &staleProcessMock{
+				ProcessMock: &ProcessMock{
+					StartMock: func(_ context.Context, _ *slog.Logger) error {
+						starts.Add(1)
+						return nil
+					},
+					StopMock:    func(_ *slog.Logger) error { return nil },
+					HealthyMock: func(_ *slog.Logger) bool { return true },
+				},
+				StaleMock: func(_ *slog.Logger) bool { return true },
+			}
+			ps := newTestSupervisor(t, logger, process, 0, 0, 2, 0)
+			ps.firstStart.Store(true)
+			tc.restart(ps)
+
+			done := make(chan error, 1)
+			go func() { done <- ps.ensureFresh(context.Background()) }()
+
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrProcessAlreadyRestarting) {
+					t.Fatalf("got %v, want %v", err, ErrProcessAlreadyRestarting)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the task still waits for the restart, with its slot")
+			}
+
+			if got := starts.Load(); got != 0 {
+				t.Fatalf("expected the task to leave the restart to the other one, got %d starts", got)
+			}
+		})
+	}
+}
+
 // TestProcessSupervisor_Run_RestartsStaleProcessOnce verifies that tasks
-// finding the process stale at the same time restart it once, and that none
-// waits on a slot another one holds.
+// finding the process stale at the same time restart it once, that none runs
+// on the stale process, and that none waits on a slot another one holds.
 func TestProcessSupervisor_Run_RestartsStaleProcessOnce(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
@@ -1933,8 +1985,9 @@ func TestProcessSupervisor_Run_RestartsStaleProcessOnce(t *testing.T) {
 	)
 
 	var (
-		starts atomic.Int64
-		stale  atomic.Bool
+		starts     atomic.Int64
+		stale      atomic.Bool
+		ranOnStale atomic.Int64
 	)
 	process := &staleProcessMock{
 		ProcessMock: &ProcessMock{
@@ -1968,7 +2021,11 @@ func TestProcessSupervisor_Run_RestartsStaleProcessOnce(t *testing.T) {
 	for range tasks {
 		go func() {
 			errs <- ps.Run(ctx, logger, func() error {
+				if starts.Load() != 2 {
+					ranOnStale.Add(1)
+				}
 				time.Sleep(time.Millisecond)
+
 				return nil
 			})
 		}()
@@ -1983,5 +2040,9 @@ func TestProcessSupervisor_Run_RestartsStaleProcessOnce(t *testing.T) {
 
 	if got := starts.Load(); got != 2 {
 		t.Fatalf("expected 2 starts, the first one and 1 restart, got %d", got)
+	}
+
+	if got := ranOnStale.Load(); got != 0 {
+		t.Fatalf("expected every task to run after the restart, %d ran on the stale process", got)
 	}
 }
