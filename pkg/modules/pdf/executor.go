@@ -1074,8 +1074,13 @@ const (
 	warningImageReduced      = "image-reduced"
 	warningMissingGlyph      = string(models.WarningMissingGlyph)
 	warningNotTagged         = "not-tagged"
+	warningAttachmentRemoved = "attachment-removed"
 	warningPictureUnreadable = string(models.WarningPictureUnreadable)
 )
+
+// removedAttachment starts the fix of a [models.RemediationReport] that removed
+// a file attached to the document, which the profile forbids.
+const removedAttachment = "removed attached file "
 
 // runOutcome sums what the stages of a run say of its documents.
 type runOutcome struct {
@@ -1143,6 +1148,16 @@ func (o *runOutcome) add(ctx *api.Context, filename string, report *models.Remed
 	o.residual += len(report.Residual)
 	o.rolledBack += len(report.RolledBack)
 	o.mu.Unlock()
+
+	var removed []string
+	for _, fix := range report.Fixed {
+		if strings.HasPrefix(fix, removedAttachment) {
+			removed = append(removed, fix)
+		}
+	}
+	if len(removed) > 0 {
+		o.warn(ctx, ctx.Log(), "remediate", filename, warningAttachmentRemoved, len(removed), fmt.Sprintf("attached files the profile forbids are removed: %s", strings.Join(removed, "; ")))
+	}
 
 	residual := make(map[string][]string)
 	for _, v := range report.ResidualViolations() {

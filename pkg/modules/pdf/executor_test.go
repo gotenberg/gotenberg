@@ -697,6 +697,35 @@ func TestRunRemediationHeaders(t *testing.T) {
 	}
 }
 
+// A profile that forbids the attached files loses them, and the client reads it.
+func TestRunRemediate_AttachmentRemoved(t *testing.T) {
+	for _, tc := range []struct {
+		profile string
+		removed bool
+	}{
+		{profile: "PDF/A-2b", removed: true},
+		{profile: "PDF/A-3b"},
+	} {
+		ctx, paths := testContext(t, "page_1_with_attachment.pdf")
+
+		outputs, err := testProcessor().Run(ctx, mustStages(t, `[{"op":"remediate","profile":"`+tc.profile+`"}]`), []string{paths["page_1_with_attachment.pdf"]}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		attachments, err := openOutput(t, outputs[0]).EmbeddedFiles(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(attachments) == 0) != tc.removed {
+			t.Errorf("%s: %d attached file(s), removed = %v", tc.profile, len(attachments), tc.removed)
+		}
+		if got := strings.Contains(ctx.OutputHeaders()[api.WarningsHeader], warningAttachmentRemoved+": "); got != tc.removed {
+			t.Errorf("%s: header %s = %q, want %s: %v", tc.profile, api.WarningsHeader, ctx.OutputHeaders()[api.WarningsHeader], warningAttachmentRemoved, tc.removed)
+		}
+	}
+}
+
 // TestRunRemediatePair pins that a remediate stage given a pair of profiles
 // writes a PDF that conforms to both, its residual header 0 when it does. PDF/UA
 // asks for a title and a language, which the fixture states neither of.
