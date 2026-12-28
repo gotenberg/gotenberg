@@ -26,6 +26,11 @@ Feature: /forms/convert
       | Flat ODP         | libreoffice-hidden-slides.fodp | 2     |
       | Text             | notes.txt                      | 1     |
       | PNG              | watermark.png                  | 1     |
+      | RTF              | page_1.rtf                     | 1     |
+      | Email            | email.eml                      | 1     |
+      | Outlook Email    | email.msg                      | 1     |
+      | EPUB             | book.epub                      | 2     |
+      | EMF              | drawing.emf                    | 1     |
 
   Scenario: POST /forms/convert (Many Documents)
     Given I have a default Gotenberg container
@@ -249,7 +254,7 @@ Feature: /forms/convert
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Invalid form data: 'singlePage' makes one page of a text document: remove 'pages'
+      Invalid form data: 'singlePage' makes one page of a text document or an email: remove 'pages'
       """
 
   Scenario: POST /forms/convert (Notes)
@@ -608,11 +613,11 @@ Feature: /forms/convert
       no document to convert
       """
     When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
-      | files | testdata/page_1.rtf | file |
+      | files | testdata/bomb.zip | file |
     Then the response status code should be 400
     Then the response body should contain string:
       """
-      this route does not read 'page_1.rtf'
+      this route does not read 'bomb.zip'
       """
     When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
       | files | testdata/page-1-html/index.html | file |
@@ -644,6 +649,30 @@ Feature: /forms/convert
     Then the response body should match string:
       """
       Invalid form data: form field 'nativePages' is unknown to this route; this route takes 'pages'
+      """
+
+  # PDF/A-2b forbids the attached file, PDF/A-3b keeps it.
+  Scenario: POST /forms/convert (Email Attachment & PDF/A)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files  | testdata/email.eml                        | file  |
+      | stages | [{"op":"remediate","profile":"PDF/A-3b"}] | field |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should be "resource-no-network: some pictures of an email or a book are on the network and are left out; loading them would tell the sender of an email that it was opened"
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files  | testdata/email.eml                        | file  |
+      | stages | [{"op":"remediate","profile":"PDF/A-2b"}] | field |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should contain "attachment-removed"
+
+  Scenario: POST /forms/convert (Encrypted Email)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files | testdata/email_encrypted.eml | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      The email 'email_encrypted.eml' is encrypted. Open it in the mail application of its recipient, and send a decrypted copy.
       """
 
   Scenario: POST /forms/convert (Corrupted Document)

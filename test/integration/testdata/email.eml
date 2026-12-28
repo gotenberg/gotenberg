@@ -1,0 +1,36 @@
+Subject: Quarterly report
+From: Ada <ada@example.com>
+To: Grace <grace@example.com>
+Date: Mon, 05 Jan 2026 09:00:00 +0000
+Message-ID: <report@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed"
+
+--mixed
+Content-Type: multipart/alternative; boundary="alternative"
+
+--alternative
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The report is attached.
+
+--alternative
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<p>The <b>report</b> is attached.</p><p><img src=3D"https://example.com/open.=
+png" alt=3D"logo" width=3D"40" height=3D"40"></p>
+
+--alternative--
+
+--mixed
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="report.csv"
+MIME-Version: 1.0
+
+bmFtZSx0b3RhbApKYW51YXJ5LDEyCg==
+
+--mixed--

@@ -45,7 +45,7 @@ func TestContext_AddWarnings(t *testing.T) {
 func TestWarningMessages(t *testing.T) {
 	for _, code := range []models.ConvertWarningCode{
 		models.WarningMissingGlyph, models.WarningFontNotLoaded, models.WarningTextNotLaidOut, models.WarningCSSUnsupported,
-		models.WarningCSSInvalid, models.WarningResourceRefused, models.WarningResourceHTTPStatus, models.WarningResourceFailed,
+		models.WarningCSSInvalid, models.WarningResourceRefused, models.WarningResourceNoNetwork, models.WarningResourceHTTPStatus, models.WarningResourceFailed,
 		models.WarningPictureFormatUnsupported, models.WarningPictureMissing, models.WarningPictureUnreadable, models.WarningChartNoCache,
 		models.WarningPartMalformed, models.WarningFormWidgetOmitted, models.WarningFormFieldOmitted, models.WarningLinkUnresolved,
 		models.WarningValueFormatUnsupported, models.WarningPageSetupUnsupported, models.WarningContentUnsupported, models.WarningLimitReached,
@@ -64,8 +64,8 @@ func TestWarningMessages(t *testing.T) {
 
 	// A code without a message still shows.
 	ctx := new(Context)
-	ctx.AddWarnings("resource-no-network")
-	if got := ctx.OutputHeaders()[WarningsHeader]; got != "resource-no-network" {
+	ctx.AddWarnings("no-message")
+	if got := ctx.OutputHeaders()[WarningsHeader]; got != "no-message" {
 		t.Errorf("got %q", got)
 	}
 }

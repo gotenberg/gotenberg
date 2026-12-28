@@ -1,0 +1,10 @@
+From: Ada <ada@example.com>
+To: Grace <grace@example.com>
+Subject: Secret
+Date: Mon, 05 Jan 2026 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=smime.p7m
+
+MIIBAAYJKoZIhvcNAQcDoIIBADCCAQACAQAxAA==

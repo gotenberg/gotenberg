@@ -278,8 +278,8 @@ var defaultMargins = margins{top: 0.39, right: 0.39, bottom: 0.39, left: 0.39}
 type documentOptions struct {
 	commonOptions
 
-	// margins are the ones of a .txt file, sentMargins the ones of the
-	// documents that state their own.
+	// margins are the ones of a document that states none: a .txt file, an
+	// email or a book. sentMargins are the ones of the others.
 	margins     margins
 	sentMargins sentMargins
 
@@ -326,18 +326,18 @@ var kindFields = []struct {
 	kinds kinds
 	files string
 }{
-	{"singlePage", word | sheet | csv, "spreadsheets and text documents, but not to .txt files"},
-	{"marginTop", word | sheet | csv | text, "text documents and spreadsheets"},
-	{"marginRight", word | sheet | csv | text, "text documents and spreadsheets"},
-	{"marginBottom", word | sheet | csv | text, "text documents and spreadsheets"},
-	{"marginLeft", word | sheet | csv | text, "text documents and spreadsheets"},
+	{"singlePage", word | sheet | csv | email, "spreadsheets, text documents and emails, but not to .txt files"},
+	{"marginTop", word | sheet | csv | text | email | book, "text documents, spreadsheets, emails and books"},
+	{"marginRight", word | sheet | csv | text | email | book, "text documents, spreadsheets, emails and books"},
+	{"marginBottom", word | sheet | csv | text | email | book, "text documents, spreadsheets, emails and books"},
+	{"marginLeft", word | sheet | csv | text | email | book, "text documents, spreadsheets, emails and books"},
 	{"fitToPagesWide", sheet | csv, "spreadsheets"},
 	{"fitToPagesTall", sheet | csv, "spreadsheets"},
 	{"repeatRows", sheet | csv, "spreadsheets"},
 	{"printGridlines", sheet | csv, "spreadsheets"},
 	{"printHeadings", sheet | csv, "spreadsheets"},
 	{"password", office, "Office and OpenDocument files"},
-	{"locale", office | csv | text, "Office, OpenDocument, .csv, .tsv and .txt files"},
+	{"locale", office | csv | text | email, "Office, OpenDocument, .rtf, .csv, .tsv, .txt, .eml and .msg files"},
 	{"exportFormFields", office, "Office and OpenDocument files"},
 	{"exportNotes", office, "Office and OpenDocument files"},
 	{"exportNotesInMargin", word, "text documents, such as .docx and .odt files"},
@@ -515,8 +515,8 @@ func (o *documentOptions) validateFor(all kinds, sent func(field string) string)
 		}
 	}
 
-	if o.singlePage && all&word != 0 && o.pages != "" {
-		return badRequest("Invalid form data: 'singlePage' makes one page of a text document: remove 'pages'")
+	if o.singlePage && all&(word|email) != 0 && o.pages != "" {
+		return badRequest("Invalid form data: 'singlePage' makes one page of a text document or an email: remove 'pages'")
 	}
 
 	if o.singlePage && all&(sheet|csv) != 0 && (o.hasPaper() || o.landscape) {
@@ -539,7 +539,7 @@ func (o *documentOptions) validateFor(all kinds, sent func(field string) string)
 		return badRequest("Invalid form data: 'slidesPerPage' makes handouts, which hold no notes page: remove 'exportNotesPages' and 'exportOnlyNotesPages'")
 	}
 
-	if all&text != 0 {
+	if all&(text|email|book) != 0 {
 		err = o.margins.validate(&o.commonOptions, localePaper(o.locale))
 		if err != nil {
 			return err
@@ -684,6 +684,23 @@ func (o *documentOptions) text() []litho.TextOption {
 	if o.locale != "" {
 		opts = append(opts, litho.WithLocale(models.Locale(o.locale)))
 	}
+
+	return append(opts, o.margins.option())
+}
+
+// email returns the options of an email. litho gets no HTTP client: a picture
+// on the network tells the sender that the email was opened.
+func (o *documentOptions) email() []litho.EmailOption {
+	opts := widen(o.common(), func(opt litho.ConvertOption) litho.EmailOption { return opt })
+	if o.locale != "" {
+		opts = append(opts, litho.WithLocale(models.Locale(o.locale)))
+	}
+
+	return append(opts, o.margins.option(), litho.WithSinglePage(o.singlePage))
+}
+
+func (o *documentOptions) book() []litho.EPUBOption {
+	opts := widen(o.common(), func(opt litho.ConvertOption) litho.EPUBOption { return opt })
 
 	return append(opts, o.margins.option())
 }

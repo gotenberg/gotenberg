@@ -20,6 +20,8 @@ const (
 	csv
 	text
 	picture
+	email
+	book
 
 	office = word | sheet | slides
 )
@@ -40,6 +42,9 @@ var (
 	}}
 	odt = format{"odt", word, func(src io.Reader, o *documentOptions) *litho.Conversion {
 		return litho.FromODT(src, o.word()...)
+	}}
+	rtf = format{"rtf", word, func(src io.Reader, o *documentOptions) *litho.Conversion {
+		return litho.FromRTF(src, append(o.word(), litho.WithDefaultPaper(models.PaperLetter))...)
 	}}
 	xlsx = format{"xlsx", sheet, func(src io.Reader, o *documentOptions) *litho.Conversion {
 		return litho.FromXLSX(src, o.spreadsheet()...)
@@ -70,12 +75,22 @@ var (
 	image = format{"image", picture, func(src io.Reader, o *documentOptions) *litho.Conversion {
 		return litho.FromImage(src, o.image()...)
 	}}
+	eml = format{"eml", email, func(src io.Reader, o *documentOptions) *litho.Conversion {
+		return litho.FromEML(src, o.email()...)
+	}}
+	msg = format{"msg", email, func(src io.Reader, o *documentOptions) *litho.Conversion {
+		return litho.FromMSG(src, o.email()...)
+	}}
+	epub = format{"epub", book, func(src io.Reader, o *documentOptions) *litho.Conversion {
+		return litho.FromEPUB(src, o.book()...)
+	}}
 )
 
 // formats maps the extensions the /forms/convert route reads to their format.
 var formats = map[string]format{
 	".docx": docx, ".docm": docx, ".dotx": docx, ".dotm": docx,
 	".odt": odt, ".ott": odt, ".fodt": odt,
+	".rtf":  rtf,
 	".xlsx": xlsx, ".xlsm": xlsx, ".xltx": xlsx, ".xltm": xlsx,
 	".ods": ods, ".ots": ods, ".fods": ods,
 	".pptx": pptx, ".pptm": pptx, ".potx": pptx, ".potm": pptx, ".ppsx": pptx, ".ppsm": pptx,
@@ -83,7 +98,9 @@ var formats = map[string]format{
 	".csv": csvFile, ".tsv": tsvFile,
 	".txt": textFile,
 	".png": image, ".jpg": image, ".jpeg": image, ".gif": image, ".webp": image, ".bmp": image,
-	".tif": image, ".tiff": image, ".jp2": image, ".ico": image, ".svg": image,
+	".tif": image, ".tiff": image, ".jp2": image, ".ico": image, ".svg": image, ".svgz": image,
+	".emf": image, ".wmf": image, ".emz": image, ".wmz": image,
+	".eml": eml, ".msg": msg, ".epub": epub,
 }
 
 // extensions returns the extensions of formats, sorted.

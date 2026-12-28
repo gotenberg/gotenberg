@@ -36,6 +36,7 @@ var warningMessages = map[string]string{
 	"css-unsupported":            "some CSS rules do not apply on this route; compare with the Chromium routes",
 	"css-invalid":                "some CSS values are not valid and are ignored; the logs of Gotenberg tell which",
 	"resource-refused":           "the page may not read some of its resources; upload them with the page",
+	"resource-no-network":        "some pictures of an email or a book are on the network and are left out; loading them would tell the sender of an email that it was opened",
 	"resource-http-status":       "a server answered some resources with an error status; send failOnResourceLoadingFailed=true to get the first one",
 	"resource-failed":            "some resources do not load; send failOnResourceLoadingFailed=true to get the first one",
 	"script-not-run":             "this route runs no script; use the Chromium routes on an image with Chromium if the page needs them",
@@ -44,6 +45,7 @@ var warningMessages = map[string]string{
 	"picture-unreadable":         "a picture is damaged or too large to decode and is left out; replace it",
 	"image-reduced":              "a large picture is drawn at a lower resolution; send failOnLimitReached=true to refuse it instead",
 	"not-tagged":                 "autotag could not tag a PDF and left it without tags; the logs of Gotenberg tell why",
+	"attachment-removed":         "the PDF/A profile forbids some attached files and they are removed; use PDF/A-3 or PDF/A-4f to keep them",
 	"pictures-downscaled":        "downscaleImagesTo shrank some pictures; raise it to keep more detail",
 	"pictures-not-downscaled":    "downscaleImagesTo could not shrink some pictures and they stay as they are; send failOnLimitReached=true to refuse them instead",
 	"chart-no-cache":             "a chart does not store its values; save the document again in its application",
@@ -55,8 +57,8 @@ var warningMessages = map[string]string{
 	"value-format-unsupported":   "some numbers or dates print in a default format; the logs of Gotenberg tell which",
 	"page-setup-unsupported":     "some page settings do not apply; the logs of Gotenberg tell which",
 	"content-unsupported":        "some content is left out or simplified; compare with the Chromium or LibreOffice route",
-	"encoding-guessed":           "a text file does not name its encoding and is read as Windows-1252; send it as UTF-8 or set locale",
-	"limit-reached":              "content past a limit is left out or simplified; send failOnLimitReached=true to refuse it instead",
+	"encoding-guessed":           "a text file does not name its encoding and is read as Windows-1252; send it as UTF-8 or set locale on /forms/convert",
+	"limit-reached":              "content past a limit is simplified; send failOnLimitReached=true to refuse it instead",
 }
 
 // AddWarnings adds the codes to [WarningsHeader], each once with its message,

@@ -72,9 +72,9 @@ See the [full documentation](https://gotenberg.dev/docs).
 
 ## Converters
 
-- **Gotenberg** itself converts Word, Excel, PowerPoint, OpenDocument, CSV, text, pictures, HTML and Markdown. Pick it for speed and low memory.
+- **Gotenberg** itself converts Word, Excel, PowerPoint, OpenDocument, RTF, CSV, text, pictures, emails, EPUB books, HTML and Markdown. Pick it for speed and low memory.
 - **Chromium** prints URLs, HTML and Markdown. Pick it for pages that need JavaScript, and for screenshots.
-- **LibreOffice** converts 100+ formats. Pick it for older ones, such as `.doc` and `.rtf`, and for sheets of more than a few hundred rows, which it converts faster.
+- **LibreOffice** converts 100+ formats. Pick it for older ones, such as `.doc` and `.xls`, and for sheets of more than a few hundred rows, which it converts faster.
 
 See [Choose a converter](https://gotenberg.dev/docs/convert/choose).
 
