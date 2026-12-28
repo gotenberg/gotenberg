@@ -1217,6 +1217,19 @@ Feature: /forms/libreoffice/convert
       Invalid form data: 'singlePage' prints each sheet on one page: remove it, or remove 'fitToPagesWide' and 'fitToPagesTall'
       """
 
+  # The first document LibreOffice converts sets how it compares the names of the
+  # preparation macro, and the small letter of I is not i in Turkish.
+  Scenario: POST /forms/libreoffice/convert (Turkish First)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/sheet.csv | file  |
+      | locale | tr-TR              | field |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files  | testdata/sheet.csv | file  |
+      | locale | en-US              | field |
+    Then the response status code should be 200
+
   # The locale formats Excel's locale-dependent formats, here a short date, a
   # system long date, a number and a currency, and picks the fallback paper
   # size. A conversion without one follows the system locale, whatever an
