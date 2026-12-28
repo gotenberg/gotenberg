@@ -521,6 +521,21 @@ Feature: /forms/convert
       The document 'missing_font.docx' uses fonts that are not installed: Gotenberg Missing Font. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.
       """
 
+  Scenario: POST /forms/convert (Missing Symbol Font)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files | testdata/wingdings.docx | file |
+    Then the response status code should be 200
+    Then the response header "Gotenberg-Warnings" should contain "missing-fonts"
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files              | testdata/wingdings.docx | file  |
+      | failOnMissingFonts | true                    | field |
+    Then the response status code should be 409
+    Then the response body should match string:
+      """
+      The document 'wingdings.docx' uses fonts that are not installed: Wingdings. Install them on the server, or remove the 'failOnMissingFonts' form field to convert with replacement fonts.
+      """
+
   Scenario: POST /forms/convert (No Warnings)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):

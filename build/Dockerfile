@@ -290,6 +290,9 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium \
+        # Wingdings and Webdings substitute, which LibreOffice brings to the
+        # other images.
+        fonts-opensymbol \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # COPY instructions last to maximize cache reuse.
@@ -402,6 +405,12 @@ LABEL org.opencontainers.image.title="Gotenberg (slim)" \
     org.opencontainers.image.authors="Julien Neuhart <neuhart.julien@gmail.com>" \
     org.opencontainers.image.documentation="https://gotenberg.dev" \
     org.opencontainers.image.source="https://github.com/gotenberg/gotenberg"
+
+# Install the Wingdings and Webdings substitute, which LibreOffice brings to the
+# other images.
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fonts-opensymbol \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Copy the Gotenberg binary (slim variant, no engine modules).
 COPY --link --from=gotenberg-binary-stage /home/gotenberg-slim /usr/bin/gotenberg
