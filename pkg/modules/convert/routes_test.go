@@ -164,6 +164,7 @@ func TestDocumentsRoute_Formats(t *testing.T) {
 	for _, name := range []string{
 		"pages_3.docx", "picture_800x600.odt", "libreoffice-comment.fodt", "locale.xlsx", "sheet.csv",
 		"slideshow.ppsx", "slideshow.ppsm", "libreoffice-hidden-slides.fodp", "notes.txt", "watermark.png",
+		"page_1.rtf", "email.eml", "email.msg", "book.epub", "drawing.emf",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, err := request(t, mod, "/forms/convert", nil, name)
@@ -197,7 +198,7 @@ func TestDocumentsRoute_Refusals(t *testing.T) {
 		want   string
 	}{
 		{name: "no file", status: 400, want: "no document to convert"},
-		{name: "unknown format", files: []string{"page_1.rtf"}, status: 400, want: "does not read 'page_1.rtf'; it reads ."},
+		{name: "unknown format", files: []string{"bomb.zip"}, status: 400, want: "does not read 'bomb.zip'; it reads ."},
 		{name: "html", files: []string{"page-1-html/index.html"}, status: 400, want: "/forms/convert/html"},
 		{name: "corrupted", files: []string{"broken.png"}, status: 400, want: "could not read the document 'broken.png'"},
 		{name: "field of another kind", values: map[string]string{"csvSeparators": ";"}, files: []string{"page_1.docx"}, status: 400, want: "form field 'csvSeparators' applies to .csv and .tsv files, and the request has none"},
@@ -210,8 +211,8 @@ func TestDocumentsRoute_Refusals(t *testing.T) {
 		{name: "margins past the portrait paper alone", values: map[string]string{"marginLeft": "3", "marginRight": "3", "paperSize": "A5"}, files: []string{"page_1.docx"}, status: 400, want: "leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginRight' and 'marginLeft' form fields."},
 		{name: "margins past the portrait paper asked for", values: map[string]string{"marginLeft": "3", "marginRight": "3", "paperSize": "A5", "landscape": "false"}, files: []string{"page_1.docx"}, status: 400, want: "leave no room on a page 5.827 inches wide"},
 		{name: "low paper", values: map[string]string{"paperWidth": "4", "paperHeight": "0.2"}, files: []string{"page_1.docx"}, status: 400, want: "leaves no room for text"},
-		{name: "single page and pages", values: map[string]string{"singlePage": "true", "pages": "1"}, files: []string{"page_1.docx"}, status: 400, want: "'singlePage' makes one page of a text document: remove 'pages'"},
-		{name: "single page of a text file", values: map[string]string{"singlePage": "true"}, files: []string{"notes.txt"}, status: 400, want: "form field 'singlePage' applies to spreadsheets and text documents, but not to .txt files"},
+		{name: "single page and pages", values: map[string]string{"singlePage": "true", "pages": "1"}, files: []string{"page_1.docx"}, status: 400, want: "'singlePage' makes one page of a text document or an email: remove 'pages'"},
+		{name: "single page of a text file", values: map[string]string{"singlePage": "true"}, files: []string{"notes.txt"}, status: 400, want: "form field 'singlePage' applies to spreadsheets, text documents and emails, but not to .txt files"},
 		{name: "single page and repeated rows", values: map[string]string{"singlePage": "true", "repeatRows": "1"}, files: []string{"sheet.csv"}, status: 400, want: "remove 'repeatRows'"},
 		{name: "no repeated row", values: map[string]string{"repeatRows": "0"}, files: []string{"sheet.csv"}, status: 400, want: "form field 'repeatRows' is invalid (got '0'"},
 		{name: "repeated rows of a text document", values: map[string]string{"repeatRows": "1"}, files: []string{"page_1.docx"}, status: 400, want: "form field 'repeatRows' applies to spreadsheets, and the request has none"},
@@ -230,7 +231,7 @@ func TestDocumentsRoute_Refusals(t *testing.T) {
 		{name: "margins past the page of a document", values: map[string]string{"marginTop": "20"}, files: []string{"page_1.docx"}, status: 400, want: "The margins leave no room for the content on a page of the document 'page_1.docx'. Lower the 'marginTop' form field."},
 		{name: "margins past the page of a sheet", values: map[string]string{"marginLeft": "20", "marginRight": "0", "marginTop": "1cm"}, files: []string{"locale.xlsx"}, status: 400, want: "The margins leave no room for the content on a page of the document 'locale.xlsx'. Lower the 'marginTop', 'marginRight' and 'marginLeft' form fields."},
 		{name: "negative margin", values: map[string]string{"marginTop": "-1"}, files: []string{"page_1.docx"}, status: 400, want: "want a length of 0 or more"},
-		{name: "margins of a presentation", values: map[string]string{"marginTop": "1"}, files: []string{"slideshow.ppsx"}, status: 400, want: "form field 'marginTop' applies to text documents and spreadsheets, and the request has none"},
+		{name: "margins of a presentation", values: map[string]string{"marginTop": "1"}, files: []string{"slideshow.ppsx"}, status: 400, want: "form field 'marginTop' applies to text documents, spreadsheets, emails and books, and the request has none"},
 		{name: "fitted text", values: map[string]string{"fitToPagesWide": "1"}, files: []string{"page_1.docx"}, status: 400, want: "form field 'fitToPagesWide' applies to spreadsheets, and the request has none"},
 		{name: "fit to no page", values: map[string]string{"fitToPagesTall": "0"}, files: []string{"locale.xlsx"}, status: 400, want: "form field 'fitToPagesTall' is invalid (got '0'"},
 		{name: "single page and fit", values: map[string]string{"singlePage": "true", "fitToPagesWide": "1"}, files: []string{"locale.xlsx"}, status: 400, want: "remove 'fitToPagesWide' and 'fitToPagesTall'"},
@@ -238,6 +239,9 @@ func TestDocumentsRoute_Refusals(t *testing.T) {
 		{name: "unknown sheet", values: map[string]string{"sheets": `["Nope"]`}, files: []string{"locale.xlsx"}, status: 400, want: `Invalid form data for the document 'locale.xlsx': the workbook has no sheet named "Nope"`},
 		{name: "unknown locale", values: map[string]string{"locale": "xx-YY"}, files: []string{"locale.xlsx"}, status: 400, want: "xx-YY"},
 		{name: "bad separators", values: map[string]string{"csvSeparators": `"`}, files: []string{"sheet.csv"}, status: 400, want: "not a double quote"},
+		{name: "single page of a book", values: map[string]string{"singlePage": "true"}, files: []string{"book.epub"}, status: 400, want: "form field 'singlePage' applies to spreadsheets, text documents and emails"},
+		{name: "book without room", values: map[string]string{"marginLeft": "5", "marginRight": "5"}, files: []string{"book.epub"}, status: 400, want: "leave no room on a page 8.268 inches wide"},
+		{name: "encrypted email", files: []string{"email_encrypted.eml"}, status: 400, want: "The email 'email_encrypted.eml' is encrypted. Open it in the mail application of its recipient"},
 		{name: "no password", files: []string{"protected_page_1.docx"}, status: 400, want: "is password-protected"},
 		{name: "wrong password", values: map[string]string{"password": "bar"}, files: []string{"protected_page_1.docx"}, status: 400, want: "password for the document 'protected_page_1.docx' is incorrect"},
 		{name: "missing font", values: map[string]string{"failOnMissingFonts": "true"}, files: []string{"missing_font.docx"}, status: 409, want: "Gotenberg Missing Font"},
@@ -684,6 +688,61 @@ func TestConvert_Disabled(t *testing.T) {
 	}
 }
 
+// An email never reaches the network, whatever the outbound rules allow: its
+// pictures tell the sender that it was opened.
+func TestDocumentsRoute_Email(t *testing.T) {
+	ctx, err := request(t, provision(t), "/forms/convert", nil, "email.eml")
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if got := ctx.OutputHeaders()[api.WarningsHeader]; !strings.Contains(got, "resource-no-network: ") {
+		t.Errorf("warnings = %q, want the picture on the network", got)
+	}
+}
+
+func TestNewConverter_Limits(t *testing.T) {
+	for _, tc := range []struct {
+		memory        string
+		pages, depth  int
+		input, output int64
+	}{
+		{memory: "512MiB", pages: 10_000, depth: 1024, input: 16 << 20, output: 1 << 30},
+		{memory: "1GiB", pages: 10_000, depth: 1024, input: 16 << 20, output: 1 << 30},
+		{memory: "3GiB", pages: 30_000, depth: 3072, input: 48 << 20, output: 3 << 30},
+		{memory: "64GiB", pages: 100_000, depth: 4096, input: 1 << 30, output: 10_000_000_000},
+	} {
+		got := provision(t, "--shared-max-memory=none", "--convert-max-memory="+tc.memory).converter.limits
+		if got.MaxConvertPages != tc.pages || got.MaxConvertDepth != tc.depth || got.MaxConvertInputBytes != tc.input || got.MaxConvertOutputBytes != tc.output {
+			t.Errorf("%s: limits = %+v, want %+v", tc.memory, got, tc)
+		}
+	}
+}
+
+// Every limit names the flag that raises it.
+func TestDocumentsRoute_RaiseLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "long.txt")
+	err := os.WriteFile(path, []byte(strings.Repeat("a\f", 10_001)), 0o600)
+	if err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+	files := map[string]string{"long.txt": path}
+
+	_, err = requestFiles(t, provision(t), "/forms/convert", nil, files)
+	wantStatus(t, err, http.StatusUnprocessableEntity, "Split it into smaller documents, or raise --convert-max-memory (env CONVERT_MAX_MEMORY), now 1GiB")
+	_, message := api.ParseError(err)
+	if strings.Contains(message, "Limits.") {
+		t.Errorf("message = %q, names a field of litho", message)
+	}
+
+	_, err = requestFiles(t, provision(t, "--convert-max-memory=512MiB"), "/forms/convert", nil, files)
+	wantStatus(t, err, http.StatusUnprocessableEntity, "now 512MiB, above 1GiB")
+
+	_, err = requestFiles(t, provision(t, "--convert-max-memory=2GiB"), "/forms/convert", nil, files)
+	if err != nil {
+		t.Errorf("with twice the memory: %v", err)
+	}
+}
+
 func TestRedacted(t *testing.T) {
 	got := redacted("stylesheet https://user:pass@a.test/x.css?token=1: no answer")
 	if got != "stylesheet https://a.test/x.css: no answer" {
@@ -692,7 +751,7 @@ func TestRedacted(t *testing.T) {
 }
 
 func TestCheckDocuments_LibreOffice(t *testing.T) {
-	err := checkDocuments(map[string]string{"page_1.rtf": "/tmp/a.rtf"}, nil, true)
+	err := checkDocuments(map[string]string{"page_1.pages": "/tmp/a.pages"}, nil, true)
 	if err == nil || !strings.Contains(err.Error(), "send it to /forms/libreoffice/convert") {
 		t.Errorf("error = %v, want one that names the LibreOffice route", err)
 	}

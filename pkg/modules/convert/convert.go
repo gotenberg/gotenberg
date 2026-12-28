@@ -34,6 +34,13 @@ const (
 	// memory: litho's own default.
 	minInputBytes = 16 << 20
 
+	// scalingMemory is the memory past which every other limit of a conversion
+	// grows with the memory it may take, up to the most litho allows.
+	scalingMemory = 1 << 30
+	mostPages     = 100_000
+	mostOutput    = 10_000_000_000
+	mostDepth     = 4096
+
 	// memoryPerConversion is the memory the automatic concurrency counts for
 	// one conversion when the conversions share none.
 	memoryPerConversion = 512 << 20
@@ -60,7 +67,7 @@ func (mod *Convert) Descriptor() gotenberg.ModuleDescriptor {
 			fs := flag.NewFlagSet("convert", flag.ExitOnError)
 			gotenberg.AddLimitFlag(fs, maxConcurrencyFlag, gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "auto", AllowAuto: true, Min: 1}, "Most documents the /forms/convert routes convert at once, all requests together. auto takes one per CPU, at least 2; when "+gotenberg.FlagAndEnvVar("shared-max-memory")+" is none, also at most one per 512MiB of memory of the container")
 			gotenberg.AddLimitFlag(fs, maxQueueSizeFlag, gotenberg.LimitFlag{Unit: gotenberg.CountLimit, Default: "none", AllowNone: true}, "Most documents the /forms/convert routes hold, the ones being converted included. Past it: 429. none sets no limit")
-			gotenberg.AddLimitFlag(fs, maxMemoryFlag, gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "1GiB", Min: leastMemory, Max: largestMemory}, "Most memory one document of the /forms/convert routes may take while it is converted. Past it: 422. Give a size such as 448MiB or 2GiB")
+			gotenberg.AddLimitFlag(fs, maxMemoryFlag, gotenberg.LimitFlag{Unit: gotenberg.SizeLimit, Default: "1GiB", Min: leastMemory, Max: largestMemory}, "Most memory one document of the /forms/convert routes may take while it is converted. Past it: 422. Above 1GiB, the most pages, the source, the PDF and the nesting of a document grow with it. Give a size such as 448MiB or 2GiB")
 
 			return fs
 		}(),
@@ -116,6 +123,7 @@ func (mod *Convert) Provision(ctx *gotenberg.Context) error {
 // newConverter returns the converter whose documents each take memory at most,
 // or what all requests share when it is less.
 func newConverter(queue *gotenberg.Queue, processor *pdf.Processor, outbound gotenberg.OutboundPolicy, memory gotenberg.Limit) *converter {
+	defaults := litho.DefaultLimits()
 	perDocument := memory.Value
 	if shared := processor.SharedMemory(); shared > 0 {
 		perDocument = min(perDocument, shared)
@@ -131,8 +139,21 @@ func newConverter(queue *gotenberg.Queue, processor *pdf.Processor, outbound got
 			MaxImagePixels:        processor.ImagePixelLimit().Value,
 			MaxConvertMemoryBytes: perDocument,
 			MaxConvertInputBytes:  max(minInputBytes, memory.Value/64),
+			MaxConvertPages:       int(scaled(int64(defaults.MaxConvertPages), mostPages, memory.Value)),
+			MaxConvertOutputBytes: scaled(defaults.MaxConvertOutputBytes, mostOutput, memory.Value),
+			MaxConvertDepth:       int(scaled(int64(defaults.MaxConvertDepth), mostDepth, memory.Value)),
 		},
 	}
+}
+
+// scaled returns the limit of a conversion that may take memory: value up to
+// [scalingMemory], then more in proportion, to most.
+func scaled(value, most, memory int64) int64 {
+	if memory <= scalingMemory {
+		return value
+	}
+
+	return int64(min(float64(value)*(float64(memory)/scalingMemory), float64(most)))
 }
 
 // autoMaxConcurrency returns how many documents convert at once when
