@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -45,8 +46,8 @@ const (
 	maxChunkDepth = 3
 
 	// maxChunkBytes bounds what the parts of one document may take on disk,
-	// beside twice its own size, and apart from that what is read of them to
-	// find its chunks. The parts of a small file can overlap, or expand a
+	// beside twice its own size, and apart from that what is read of those that
+	// look like HTML. The parts of a small file can overlap, or expand a
 	// thousand times.
 	maxChunkBytes = 512 << 20
 
@@ -61,6 +62,13 @@ const (
 const emptyPage = "\ufeff<!DOCTYPE html>"
 
 var (
+	// xmlEncodingRegexp matches the encoding an XML declaration names.
+	xmlEncodingRegexp = regexp.MustCompile(`encoding\s*=\s*["']([^"']*)`)
+
+	// asciiEncodingRegexp matches the encodings whose ASCII is written as such,
+	// or with a zero byte beside it.
+	asciiEncodingRegexp = regexp.MustCompile(`(?i)^(utf-?8|utf-?16(le|be)?|(us-)?ascii|iso-8859-\d+|windows-\d+)$`)
+
 	// errChunk reports a chunk that cannot be cleaned, and is emptied.
 	errChunk = errors.New("cannot clean the chunk")
 
@@ -181,8 +189,8 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 type chunkCleaner struct {
 	logger *slog.Logger
 
-	// disk bounds the copies written, and scan the parts read to find the
-	// chunks.
+	// disk bounds the copies written, and scan what is read of the parts that
+	// look like HTML.
 	disk, scan byteBudget
 }
 
@@ -238,18 +246,13 @@ func (c *chunkCleaner) clean(ctx context.Context, src, dst string, depth int) (w
 		}
 	}
 
-	// Most of the parts that look like HTML are not chunks, such as the tables
-	// of a workbook or a picture that starts with a comment: LibreOffice reads
-	// these as what they are, and they must not change.
-	if len(pages) > 0 {
-		isChunk, err := c.chunks(ctx, r.File)
+	for _, f := range pages {
+		names, err := c.namesPicture(ctx, f)
 		if err != nil {
 			return false, err
 		}
-		for _, f := range pages {
-			if isChunk(f) {
-				changes[f] = change{}
-			}
+		if names {
+			changes[f] = change{}
 		}
 	}
 	if len(changes) == 0 {
@@ -465,6 +468,118 @@ func asciiOf(text []byte, low int) string {
 	}
 
 	return string(out)
+}
+
+// namesPicture reports whether f, a part that looks like HTML, may name a
+// picture once LibreOffice reads it as a page. The parts of a package that look
+// like HTML are not all pages: the tables of a workbook and a picture that starts
+// with a comment do too. LibreOffice reads these as what they are, and they must
+// not change, but they name no picture as a page does.
+//
+// It does not look for the parts the document inserts as pages. That would take
+// reading the XML of the document as LibreOffice does, down to its document type
+// and the white space of its attributes, and each difference would leave a page
+// as it is.
+func (c *chunkCleaner) namesPicture(ctx context.Context, f *zip.File) (bool, error) {
+	if declaresOtherEncoding(entryHeader(f)) {
+		return true, nil
+	}
+
+	rc, err := f.Open()
+	if err != nil {
+		return true, nil //nolint:nilerr // [chunkCleaner.cleanPage] cuts a page it cannot read.
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+
+	r := c.scan.reader(ctx, rc)
+	buf := make([]byte, 64<<10)
+	var finder pictureFinder
+	for {
+		n, err := r.Read(buf)
+		if slices.ContainsFunc(buf[:n], finder.found) {
+			return true, nil
+		}
+
+		switch {
+		case errors.Is(err, io.EOF):
+			return false, nil
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		case errors.Is(err, errChunkBudget):
+			return false, err
+		case err != nil:
+			return true, nil
+		}
+	}
+}
+
+// pictureFinder finds, byte after byte, a src attribute, or a meta element, which
+// may declare an encoding that hides one. LibreOffice reads "src" and "=" with
+// anything but a name between them. Base64 text, which holds "src" by chance, has
+// none of that.
+type pictureFinder struct {
+	// src and meta count the bytes of "src" and "<meta" the last ones match.
+	src, meta int
+}
+
+// found takes the next byte and reports whether it ends one of the two.
+func (p *pictureFinder) found(b byte) bool {
+	const src, meta = "src", "<meta"
+
+	// UTF-16 has a zero byte beside each ASCII character.
+	if b == 0 {
+		return false
+	}
+	if 'A' <= b && b <= 'Z' {
+		b += 'a' - 'A'
+	}
+	letter := 'a' <= b && b <= 'z'
+
+	switch {
+	case p.src < len(src) && b == src[p.src]:
+		p.src++
+	case p.src == len(src) && b == '=':
+		return true
+	case p.src == len(src) && !letter && (b < '0' || b > '9') && b != '+' && b != '/':
+	case b == src[0]:
+		p.src = 1
+	default:
+		p.src = 0
+	}
+
+	switch {
+	case p.meta < len(meta) && b == meta[p.meta]:
+		p.meta++
+	case p.meta == len(meta) && !letter:
+		return true
+	case b == meta[0]:
+		p.meta = 1
+	default:
+		p.meta = 0
+	}
+
+	return false
+}
+
+// declaresOtherEncoding reports whether the XML declaration of the part that
+// starts with header names an encoding, such as UTF-7, that could hide what
+// [pictureFinder] looks for, or does not end in header.
+func declaresOtherEncoding(header []byte) bool {
+	text := strings.TrimLeft(decodeHeader(header), " \n\t\r\f")
+	if !strings.HasPrefix(text, "<?") {
+		return false
+	}
+
+	declaration, _, ok := strings.Cut(text, ">")
+	if !ok {
+		return true
+	}
+
+	return slices.ContainsFunc(xmlEncodingRegexp.FindAllStringSubmatch(declaration, -1), func(match []string) bool {
+		return !asciiEncodingRegexp.MatchString(match[1])
+	})
 }
 
 // cleanPage writes the HTML of f to w without its local pictures.

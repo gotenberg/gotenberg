@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -52,6 +53,35 @@ func TestIsHTMLChunk(t *testing.T) {
 	} {
 		if got := isHTMLChunk([]byte(tc.content)); got != tc.expect {
 			t.Errorf("isHTMLChunk(%q) = %t, want %t", tc.content, got, tc.expect)
+		}
+	}
+}
+
+func TestPictureFinder(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		expect  bool
+	}{
+		{content: `<img src="a">`, expect: true},
+		{content: "<IMG SRC\n\t = a>", expect: true},
+		{content: `<img 1src"=a>`, expect: true},
+		{content: "ssrc=", expect: true},
+		{content: "srsrc=", expect: true},
+		{content: "srcsrc=", expect: true},
+		{content: "s\x00r\x00c\x00=\x00", expect: true},
+		{content: "<meta charset=utf-7>", expect: true},
+		{content: "<m<META\n>", expect: true},
+		{content: "srcA==", expect: false},
+		{content: "src/+==", expect: false},
+		{content: "src9=", expect: false},
+		{content: "src: url(a)", expect: false},
+		{content: `<metadata id="metadata5">`, expect: false},
+		{content: "src <p>=", expect: false},
+		{content: "src", expect: false},
+	} {
+		var finder pictureFinder
+		if got := slices.ContainsFunc([]byte(tc.content), finder.found); got != tc.expect {
+			t.Errorf("found in %q = %t, want %t", tc.content, got, tc.expect)
 		}
 	}
 }
@@ -198,20 +228,45 @@ func TestWithoutLocalPictures(t *testing.T) {
 	}
 }
 
-// A document whose chunks cannot be told from its other parts has every part
-// that looks like HTML cleaned.
-func TestWithoutLocalPictures_Unclear(t *testing.T) {
-	part := testEntry{name: "word/chunk.bin", content: []byte("<html>" + localPicture + "</html>")}
+// Every page that names a picture is cleaned, however the document inserts it:
+// LibreOffice does not read XML as Go does.
+func TestWithoutLocalPictures_AnyPage(t *testing.T) {
+	page := "<html>" + localPicture + "</html>"
+	utf7 := `<?xml version="1.0" encoding="UTF-7"?><html><img +AHM-rc="file:///etc/logo.png"></html>`
 
-	for name, entries := range map[string][]testEntry{
-		"UTF-16":             wordPackage(string(utf16Of(`<?xml version="1.0" encoding="UTF-16"?>`+chunkRef)), "chunk.bin", part),
-		"UTF-7":              wordPackage(`<?xml version="1.0" encoding="UTF-7"?><w:alt+AEM-hunk r:id="c1"/>`, "chunk.bin", part),
-		"EBCDIC":             wordPackage("\x4c\x6f\xa7\x94\x93", "chunk.bin", part),
-		"padded declaration": wordPackage(`<?xml version="1.0"`+strings.Repeat(" ", 5000)+`encoding="UTF-7"?>`, "chunk.bin", part),
-		"malformed document": wordPackage(`<w:document><w:altChunk r:id="c1"`, "chunk.bin", part),
-		"escaped target":     wordPackage(chunkRef, "%63hunk.bin", part),
+	for name, tc := range map[string]struct {
+		document, content, expect string
+		rels                      []byte
+	}{
+		"line break in the identifier": {
+			document: `<w:document><w:altChunk r:id="c 1"/></w:document>`,
+			rels:     []byte("<Relationships><Relationship Id=\"c\n1\" Type=\"any\" Target=\"chunk.bin\"/></Relationships>"),
+			content:  page, expect: cleanPicture,
+		},
+		"identifier in the document type": {
+			document: `<!DOCTYPE w:document [<!ATTLIST w:altChunk r:id CDATA "c1">]><w:document><w:altChunk/></w:document>`,
+			content:  page, expect: cleanPicture,
+		},
+		"element in an entity": {
+			document: `<!DOCTYPE w:document [<!ENTITY e "<w:alt&#67;hunk r:id='c1'/>">]><w:document>&e;</w:document>`,
+			content:  page, expect: cleanPicture,
+		},
+		"UTF-7 document":     {document: `<?xml version="1.0" encoding="UTF-7"?><w:alt+AEM-hunk r:id="c1"/>`, content: page, expect: cleanPicture},
+		"malformed document": {document: `<w:document><w:altChunk r:id="c1"`, content: page, expect: cleanPicture},
+		"unused page":        {document: "<w:document/>", content: page, expect: cleanPicture},
+		"UTF-16 page":        {document: chunkRef, content: string(utf16Of(page)), expect: cleanPicture},
+		"UTF-7 page":         {document: chunkRef, content: utf7, expect: emptyPage + `<html><img></html>`},
+		"UTF-7 in a meta":    {document: chunkRef, content: `<html><meta http-equiv="content-type" content="text/html; charset&#61;utf-7"></html>`, expect: emptyPage + `<html></html>`},
+		"after a comment":    {document: chunkRef, content: "<!-- c --><svg></svg>" + localPicture, expect: emptyPage + "<svg></svg><img>"},
+		"after zero bytes":   {document: chunkRef, content: "<html>" + strings.Repeat("\x00", 1<<20) + localPicture + "</html>", expect: emptyPage + "<html>" + strings.Repeat("\x00", 1<<20) + "<img></html>"},
+		"spaced attribute":   {document: chunkRef, content: "<html><img src\n\t = \"file:///etc/logo.png\"></html>", expect: cleanPicture},
 	} {
 		t.Run(name, func(t *testing.T) {
+			entries := wordPackage(tc.document, "chunk.bin", testEntry{name: "word/chunk.bin", content: []byte(tc.content)})
+			if tc.rels != nil {
+				entries[2].content = tc.rels
+			}
+
 			src := testPackage(t, entries)
 			dst, err := withoutLocalPictures(context.Background(), slog.New(slog.DiscardHandler), src)
 			if err != nil || dst == src {
@@ -223,8 +278,8 @@ func TestWithoutLocalPictures_Unclear(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			if got := string(readEntry(t, r.File[3])); got != cleanPicture {
-				t.Errorf("the chunk is %q, want %q", got, cleanPicture)
+			if got := string(readEntry(t, r.File[3])); got != tc.expect {
+				t.Errorf("the page is %q, want %q", got, tc.expect)
 			}
 		})
 	}
@@ -239,7 +294,8 @@ func TestWithoutLocalPictures_None(t *testing.T) {
 		"workbook with a table":                    workbook,
 		"Word document that starts with a comment": wordPackage("<!-- c --><w:document/>", "chunk.bin"),
 		"picture that starts with a comment":       wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/media/image.svg", content: []byte("<!-- c --><svg/>")}),
-		"unused page":                              wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/chunk.bin", content: []byte(localPicture)}),
+		"page without a picture":                   wordPackage(chunkRef, "chunk.bin", testEntry{name: "word/chunk.bin", content: []byte("<html><p>a</p></html>")}),
+		"picture with metadata and inline data":    wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/media/image.svg", content: []byte("<!-- c --><svg><metadata>a</metadata><image href=\"data:image/png;base64,AAsrcAASRC+/A==\"/><style>@font-face{src:url(data:font/ttf;base64,AA==)}</style></svg>")}),
 		"embedded workbook":                        wordPackage("<w:document/>", "chunk.bin", testEntry{name: "word/embeddings/book.xlsx", content: readPackage(t, testPackage(t, workbook))}),
 		"OpenDocument":                             {{name: "content.xml", content: []byte("<!-- c --><office:document-content/>")}},
 	} {
