@@ -57,7 +57,7 @@ curl \
   -o invoice.pdf
 ```
 
-Coming from Gotenberg 8? `gotenberg/gotenberg:8` stays available, and the [upgrade guide](https://gotenberg.dev/docs/getting-started/upgrade) maps every route, field and flag to its Gotenberg 9 counterpart.
+Coming from Gotenberg 8? `gotenberg/gotenberg:8` stays available, and the [upgrade guide](https://gotenberg.dev/docs/upgrade/from-8) maps every route, field and flag to its Gotenberg 9 counterpart.
 
 ## Features
 
