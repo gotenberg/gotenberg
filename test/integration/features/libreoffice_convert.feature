@@ -2474,19 +2474,20 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the "foo.pdf" PDF should have 1 image(s)
 
-  # LibreOffice requests the style sheets an HTML document links: a request the
+  # LibreOffice requests the bullet picture an HTML list links: a request the
   # outbound filters refuse is logged with the request's correlation ID, the URL
   # without its query, and the rule.
-  Scenario: POST /forms/libreoffice/convert (Refused Linked Style Sheet Is Logged)
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Refused List Picture Is Logged)
     Given I have a Gotenberg container with the following environment variable(s):
-      | LIBREOFFICE_DENY_LIST | ^http://styles\\.example\\.com/ |
+      | LIBREOFFICE_DENY_LIST | ^http://pictures\\.example\\.com/ |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | files           | testdata/libreoffice-linked-stylesheet.html | file   |
-      | Gotenberg-Trace | blocked-stylesheet                          | header |
+      | files           | testdata/libreoffice-list-picture.html | file   |
+      | Gotenberg-Trace | blocked-picture                        | header |
     Then the response status code should be 200
     Then the Gotenberg container should log the following entries:
-      | "msg":"outbound request blocked by the LibreOffice filters","log_type":"application","correlation_id":"blocked-stylesheet" |
-      | "url":"http://styles.example.com/style.css","rule":"deny-list"                                                             |
+      | "msg":"outbound request blocked by the LibreOffice filters","log_type":"application","correlation_id":"blocked-picture" |
+      | "url":"http://pictures.example.com/bullet.png","rule":"deny-list"                                                       |
     Then the Gotenberg container should NOT log the following entries:
       | token=secret |
 
@@ -2503,18 +2504,47 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the "foo.pdf" PDF should have 0 image(s)
 
-  # Control for the canary scenarios below: with no filter in the way,
-  # LibreOffice requests the style sheet an HTML document links. Without it,
-  # a canary that stays silent could mean LibreOffice never tried.
+  # Neither the style sheet an HTML document links on another server nor one
+  # uploaded beside it loads. The list picture proves that the server would
+  # have seen a request, and the style sheet in the page that its rule, a page
+  # break, changes the PDF.
   @libreoffice-ssrf
-  Scenario: POST /forms/libreoffice/convert (Canary style sheet loads when no filter refuses it)
+  Scenario: POST /forms/libreoffice/convert (Linked Style Sheet Is Not Loaded)
     Given I have a static server
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
       | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
     Then the response status code should be 200
+    Then the helper server should NOT have received a canary request
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-html/index.html"}] | field |
+    Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
-      | style.css |
+      | bullet.png |
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-stylesheet-beside.html | file   |
+      | files                     | testdata/libreoffice-stylesheet-beside.css  | file   |
+      | Gotenberg-Output-Filename | foo                                         | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-stylesheet-inline.html | file   |
+      | Gotenberg-Output-Filename | foo                                         | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 2 page(s)
+
+  # Control for the canary scenarios below: with no filter in the way,
+  # LibreOffice requests the bullet picture an HTML list links. Without it,
+  # a canary that stays silent could mean LibreOffice never tried.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Canary list picture loads when no filter refuses it)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-html/index.html"}] | field |
+    Then the response status code should be 200
+    Then the helper server should have received the following canary request(s):
+      | bullet.png |
 
   @libreoffice-ssrf
   Scenario: POST /forms/libreoffice/convert (Canary in the deny-list never leaves)
@@ -2522,21 +2552,23 @@ Feature: /forms/libreoffice/convert
     Given I have a Gotenberg container with the following environment variable(s):
       | LIBREOFFICE_DENY_LIST | ^{helper}/canary/ |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | /canary/bullet.png","rule":"deny-list" |
 
   # LibreOffice follows a redirect itself, through the proxy again, so the
   # filters see every hop.
   @libreoffice-ssrf
-  Scenario: POST /forms/libreoffice/convert (Canary style sheet loads through a redirect)
+  Scenario: POST /forms/libreoffice/convert (Canary list picture loads through a redirect)
     Given I have a static server
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-redirect-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-redirect-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
-      | style.css |
+      | bullet.png |
 
   @libreoffice-ssrf
   Scenario: POST /forms/libreoffice/convert (Canary redirect into the deny-list never leaves)
@@ -2544,18 +2576,20 @@ Feature: /forms/libreoffice/convert
     Given I have a Gotenberg container with the following environment variable(s):
       | LIBREOFFICE_DENY_LIST | ^{helper}/canary/ |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-redirect-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-redirect-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | /canary/bullet.png","rule":"deny-list" |
 
   # Control for the HTTPS canary below: with no filter in the way, LibreOffice
-  # opens a tunnel for the HTTPS style sheet an HTML document links.
+  # opens a tunnel for the HTTPS bullet picture an HTML list links.
   @libreoffice-ssrf
   Scenario: POST /forms/libreoffice/convert (HTTPS canary tunnel opens when no filter refuses it)
     Given I have a static server
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-https-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
       | https |
@@ -2568,9 +2602,12 @@ Feature: /forms/libreoffice/convert
     Given I have a Gotenberg container with the following environment variable(s):
       | LIBREOFFICE_DENY_LIST | ^https://host\\.docker\\.internal:[0-9]+/ |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-https-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | "url":"https://host.docker.internal: |
+      | "rule":"deny-list"                   |
 
   # The helper server resolves to a non-public address. An allow-list match
   # would bypass the check: none here.
@@ -2581,9 +2618,11 @@ Feature: /forms/libreoffice/convert
       | LIBREOFFICE_ALLOW_LIST       |      |
       | LIBREOFFICE_DENY_PRIVATE_IPS | true |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | /canary/bullet.png","rule":"private-ip" |
 
   # Validating a document's signature, LibreOffice asks NSS for the issuer
   # certificate the signer certificate names. NSS's own HTTP client ignores
@@ -2599,10 +2638,9 @@ Feature: /forms/libreoffice/convert
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
 
-  # LibreOffice loads the HTML a DOCX embeds (w:altChunk) without the document
-  # as referer, so the profile's untrusted-referer block does not stop the
-  # image it links. A DOCX has no reason to send requests: the proxy refuses
-  # them all.
+  # The profile's untrusted-referer block does not stop the bullet picture that
+  # the HTML of a DOCX (w:altChunk) links. A DOCX has no reason to send
+  # requests: the proxy refuses them all.
   @libreoffice-ssrf
   Scenario: POST /forms/libreoffice/convert (Canary in a DOCX's embedded HTML never leaves)
     Given I have a static server
@@ -2613,7 +2651,20 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
-    # Nor does the picture of the file system the HTML links reach the PDF.
+    Then the Gotenberg container should log the following entries:
+      | /canary/altchunk/bullet.png","rule":"document-type" |
+
+  # The HTML of a DOCX links two pictures of the file system: an image, and a
+  # bullet whose file is missing. LibreOffice opens neither: for the second, it
+  # would draw a placeholder.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Local Pictures in a DOCX's embedded HTML)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-chunk-pictures.docx | file   |
+      | Gotenberg-Output-Filename | foo                                      | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "The list" at page 1
     Then the "foo.pdf" PDF should have 0 image(s)
 
   # The client names the file: LibreOffice reads the DOCX by its content, so the
@@ -2628,6 +2679,8 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then there should be 1 PDF(s) in the response
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | /canary/altchunk/bullet.png","rule":"document-type" |
 
   # Control for the scenarios above: once macros run, a document may send
   # requests, and LibreOffice requests what the embedded HTML links. Without
@@ -2641,7 +2694,7 @@ Feature: /forms/libreoffice/convert
       | downloadFrom | [{"url":"{helper}/canary-altchunk/altchunk.docx"}] | field |
     Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
-      | altchunk/img.png |
+      | altchunk/bullet.png |
 
   # The part of an Excel table starts as an HTML table does. LibreOffice needs it
   # as it is to work out the total, a formula that names a column.
@@ -2804,9 +2857,11 @@ Feature: /forms/libreoffice/convert
     Given I have a Gotenberg container with the following environment variable(s):
       | LIBREOFFICE_OUTBOUND_DENY | private |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | /canary/bullet.png","rule":"outbound-deny" |
 
   # A tunnel exposes its host and port, which is all the outbound rules read.
   @libreoffice-ssrf
@@ -2815,9 +2870,12 @@ Feature: /forms/libreoffice/convert
     Given I have a Gotenberg container with the following environment variable(s):
       | LIBREOFFICE_OUTBOUND_DENY | .docker.internal |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-https-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should NOT have received a canary request
+    Then the Gotenberg container should log the following entries:
+      | "url":"https://host.docker.internal: |
+      | "rule":"outbound-deny"               |
 
   @libreoffice-ssrf
   Scenario: POST /forms/libreoffice/convert (HTTPS canary tunnel opens to an outbound-excepted host)
@@ -2826,7 +2884,7 @@ Feature: /forms/libreoffice/convert
       | LIBREOFFICE_OUTBOUND_DENY        | all                  |
       | LIBREOFFICE_OUTBOUND_DENY_EXCEPT | host.docker.internal |
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
-      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-stylesheet-https-html/index.html"}] | field |
+      | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-list-picture-https-html/index.html"}] | field |
     Then the response status code should be 200
     Then the helper server should have received the following canary request(s):
       | https |
