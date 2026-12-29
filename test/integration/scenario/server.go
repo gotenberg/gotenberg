@@ -281,7 +281,7 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 
 		return c.Blob(http.StatusOK, "application/vnd.oasis.opendocument.text", b)
 	})
-	// A DOCX whose embedded HTML links a canary image and style sheet.
+	// A DOCX whose embedded HTML links canary pictures and a style sheet.
 	// Generated per request, since the helper port changes with every
 	// scenario. downloadFrom takes the filename from the path.
 	srv.GET("/canary-altchunk/*", func(c *echo.Context) error {
