@@ -609,7 +609,7 @@ type Provider interface {
 // outboundScope tells what the LibreOffice outbound filter flags cover. The
 // profile keeps LibreOffice from loading linked content: see
 // [libreOfficeProxy].
-const outboundScope = "LibreOffice requests only the style sheets an HTML document links, and the URLs a document's macros open once --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs them; the images and other content an uploaded document links to never load"
+const outboundScope = "LibreOffice requests only the bullet pictures the lists of an HTML document link, and the URLs a document's macros open once --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs them; the images, the style sheets and other content an uploaded document links to never load"
 
 // Descriptor returns a [Api]'s module descriptor.
 func (a *Api) Descriptor() gotenberg.ModuleDescriptor {
