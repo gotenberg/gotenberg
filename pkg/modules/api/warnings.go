@@ -56,7 +56,7 @@ var warningMessages = map[string]string{
 	"link-unresolved":            "a link leads to a place the document does not have; its text prints alone",
 	"value-format-unsupported":   "some numbers or dates print in a default format; the logs of Gotenberg tell which",
 	"page-setup-unsupported":     "some page settings do not apply; the logs of Gotenberg tell which",
-	"content-unsupported":        "some content is left out or simplified; compare with the Chromium or LibreOffice route",
+	"content-unsupported":        "some content is left out or simplified; compare with the Chromium or LibreOffice route; a file that emailAttachments could not merge stays attached",
 	"encoding-guessed":           "a text file does not name its encoding and is read as Windows-1252; send it as UTF-8 or set locale on /forms/convert",
 	"limit-reached":              "content past a limit is simplified; send failOnLimitReached=true to refuse it instead",
 }

@@ -42,7 +42,7 @@ var engineFields = map[string][]string{
 		"printHeadings", "recalculate", "repeatRows", "sheets",
 	},
 	"only /forms/convert takes it": {
-		"slidesPerPage",
+		"emailAttachments", "slidesPerPage",
 	},
 	"only /forms/convert/html and /forms/convert/markdown take it": {
 		"firstPageNumber", "footerPages", "headerPages",

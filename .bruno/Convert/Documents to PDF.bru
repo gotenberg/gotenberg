@@ -48,6 +48,7 @@ body:multipart-form {
   ~exportNotesInMargin: false
   ~csvSeparators: ;
   ~csvDetectTypes: true
+  ~emailAttachments: embedded
   ~stages: [{"op":"set-metadata","title":"My title"},{"op":"remediate","profile":"PDF/A-2b"},{"op":"render","pages":"1"}]
 }
 
@@ -76,6 +77,7 @@ docs {
   - `exportNotes`: Office and OpenDocument files, comments as annotations
   - `exportNotesInMargin`: text documents, comments in the margin, without `exportNotes`
   - `csvSeparators`, `csvDetectTypes`: `.csv` and `.tsv` files. Without `csvSeparators`, the separator of a `.csv` file is found among the comma, the semicolon, the tab and the bar
+  - `emailAttachments`: `.eml` and `.msg` files. `embedded` attaches the files of the email to the PDF, `listed` leaves them out, `merged` converts them and adds their pages after the email. The first page lists them each time. A file that can't be read stays attached, with a warning; one past a limit answers 422
   - `password`, `exportFormFields`: Office and OpenDocument files
   - `locale`: Office, OpenDocument, `.csv`, `.tsv` and `.txt` files. It also picks the paper of a document that names none, which `paperSize` overrides, and the encoding of a `.csv`, `.tsv` or `.txt` file that is not UTF-8
 }

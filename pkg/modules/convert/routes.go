@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gotenberg/litho/pkg/models"
 	litho "github.com/gotenberg/litho/pkg/pdf"
 	"github.com/labstack/echo/v5"
 
@@ -93,6 +94,9 @@ func documentsRoute(c *converter, processor *pdf.Processor) api.Route {
 						fmt.Errorf("convert to PDF: %w", err),
 						api.NewSentinelHttpError(http.StatusBadRequest, options.sentMargins.tooLarge(filename)),
 					)
+				}
+				if options.emailAttachments == models.EmailAttachmentsMerged && format.kind == email && pastMergeLimit(err) {
+					return fmt.Errorf("convert to PDF: %w", c.mergedTooLarge(err, filename))
 				}
 				if err != nil {
 					return fmt.Errorf("convert to PDF: %w", c.handleError(err, filename, &options.commonOptions, options.password, ""))

@@ -241,6 +241,8 @@ func TestDocumentsRoute_Refusals(t *testing.T) {
 		{name: "bad separators", values: map[string]string{"csvSeparators": `"`}, files: []string{"sheet.csv"}, status: 400, want: "not a double quote"},
 		{name: "single page of a book", values: map[string]string{"singlePage": "true"}, files: []string{"book.epub"}, status: 400, want: "form field 'singlePage' applies to spreadsheets, text documents and emails"},
 		{name: "book without room", values: map[string]string{"marginLeft": "5", "marginRight": "5"}, files: []string{"book.epub"}, status: 400, want: "leave no room on a page 8.268 inches wide"},
+		{name: "unknown email attachments", values: map[string]string{"emailAttachments": "attached"}, files: []string{"email.eml"}, status: 400, want: "form field 'emailAttachments' is invalid (got 'attached', want embedded, listed or merged)"},
+		{name: "email attachments of a document", values: map[string]string{"emailAttachments": "merged"}, files: []string{"page_1.docx"}, status: 400, want: "form field 'emailAttachments' applies to .eml and .msg files, and the request has none"},
 		{name: "encrypted email", files: []string{"email_encrypted.eml"}, status: 400, want: "The email 'email_encrypted.eml' is encrypted. Open it in the mail application of its recipient"},
 		{name: "no password", files: []string{"protected_page_1.docx"}, status: 400, want: "is password-protected"},
 		{name: "wrong password", values: map[string]string{"password": "bar"}, files: []string{"protected_page_1.docx"}, status: 400, want: "password for the document 'protected_page_1.docx' is incorrect"},
@@ -697,6 +699,133 @@ func TestDocumentsRoute_Email(t *testing.T) {
 	}
 	if got := ctx.OutputHeaders()[api.WarningsHeader]; !strings.Contains(got, "resource-no-network: ") {
 		t.Errorf("warnings = %q, want the picture on the network", got)
+	}
+}
+
+// wantPDF fails the test unless the one output has the pages and the attached
+// files wanted.
+func wantPDF(t *testing.T, ctx *api.ContextMock, pages, attached int) {
+	t.Helper()
+
+	r, err := litho.OpenFile(t.Context(), ctx.OutputPaths()[0])
+	if err != nil {
+		t.Fatalf("open PDF: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	got, err := r.PageCount(t.Context())
+	if err != nil || got != pages {
+		t.Errorf("pages = %d, %v, want %d", got, err, pages)
+	}
+	files, err := r.EmbeddedFiles(t.Context())
+	if err != nil || len(files) != attached {
+		t.Errorf("attached files = %v, %v, want %d", files, err, attached)
+	}
+}
+
+func TestDocumentsRoute_EmailAttachments(t *testing.T) {
+	mod := provision(t)
+	for _, tc := range []struct {
+		value           string
+		pages, attached int
+	}{
+		{value: "", pages: 1, attached: 1},
+		{value: "embedded", pages: 1, attached: 1},
+		{value: "listed", pages: 1},
+		{value: "merged", pages: 2},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			ctx, err := request(t, mod, "/forms/convert", map[string]string{"emailAttachments": tc.value}, "email.eml")
+			if err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			wantPDF(t, ctx, tc.pages, tc.attached)
+		})
+	}
+}
+
+// emailOf returns an email that carries count text files of pages pages.
+func emailOf(t *testing.T, name string, count, pages int) map[string]string {
+	t.Helper()
+
+	var b strings.Builder
+	b.WriteString("From: a@example.com\nSubject: Files\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n")
+	b.WriteString("--b\nContent-Type: text/plain\n\nHello\n")
+	for i := range count {
+		fmt.Fprintf(&b, "--b\nContent-Type: text/plain\nContent-Disposition: attachment; filename=\"%d%s\"\n\n%s\n", i, name, strings.Repeat("a\f", pages-1)+"a")
+	}
+	b.WriteString("--b--\n")
+
+	path := filepath.Join(t.TempDir(), "files.eml")
+	err := os.WriteFile(path, []byte(b.String()), 0o600)
+	if err != nil {
+		t.Fatalf("write email: %v", err)
+	}
+
+	return map[string]string{"files.eml": path}
+}
+
+// A client can't split an email: past a limit, the answer tells it to leave
+// the files out of the pages.
+func TestDocumentsRoute_EmailAttachments_Limits(t *testing.T) {
+	mod := provision(t)
+	merged := map[string]string{"emailAttachments": "merged"}
+
+	many := emailOf(t, ".txt", 150, 1)
+	_, err := requestFiles(t, mod, "/forms/convert", merged, many)
+	if err != nil {
+		t.Errorf("150 files: %v", err)
+	}
+
+	long := emailOf(t, ".txt", 1, 10_000)
+	_, err = requestFiles(t, mod, "/forms/convert", merged, long)
+	wantStatus(t, err, http.StatusUnprocessableEntity, "merged: more than 10000 pages. Set the 'emailAttachments' form field to embedded or listed and convert the files on their own, or raise --convert-max-memory (env CONVERT_MAX_MEMORY), now 1GiB")
+
+	_, err = requestFiles(t, mod, "/forms/convert", merged, emailOf(t, ".txt", 1, 9<<20))
+	wantStatus(t, err, http.StatusUnprocessableEntity, "merged: in '0.txt', source exceeds 16777216 bytes. Set")
+
+	small := provision(t, "--convert-max-memory=8MiB", "--shared-max-memory=none")
+	_, err = requestFiles(t, small, "/forms/convert", merged, emailOf(t, ".html", 1, 500_000))
+	wantStatus(t, err, http.StatusUnprocessableEntity, "The email 'files.eml' is past a limit with its attached files merged: in '0.html', too much memory to convert. Set the 'emailAttachments' form field to embedded or listed and convert the files on their own, or give the server more memory: --convert-max-memory (env CONVERT_MAX_MEMORY), now 8MiB")
+
+	_, err = requestFiles(t, small, "/forms/convert", merged, many)
+	wantStatus(t, err, http.StatusUnprocessableEntity, "merged: too much memory to convert. Set")
+
+	_, err = requestFiles(t, mod, "/forms/convert", nil, long)
+	if err != nil {
+		t.Errorf("embedded: %v", err)
+	}
+}
+
+func TestPastMergeLimit(t *testing.T) {
+	for err, want := range map[error]bool{
+		litho.ErrConvertTooManyPages:   true,
+		litho.ErrConvertOutputTooLarge: true,
+		litho.ErrConvertInputTooLarge:  true,
+		litho.ErrConvertMemoryBudget:   true,
+		litho.ErrStreamTooLarge:        true,
+		litho.ErrImageTooLarge:         false,
+		litho.ErrConvertMalformed:      false,
+	} {
+		if got := pastMergeLimit(fmt.Errorf("converting: %w", err)); got != want {
+			t.Errorf("pastMergeLimit(%v) = %t, want %t", err, got, want)
+		}
+	}
+	if pastMergeLimit(nil) {
+		t.Error("pastMergeLimit(nil) = true")
+	}
+}
+
+// A file that does not print is never lost: it stays attached, and the answer
+// says so.
+func TestDocumentsRoute_EmailAttachments_NotMerged(t *testing.T) {
+	ctx, err := requestFiles(t, provision(t), "/forms/convert", map[string]string{"emailAttachments": "merged"}, emailOf(t, ".docx", 1, 1))
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	wantPDF(t, ctx, 1, 1)
+	if got := ctx.OutputHeaders()[api.WarningsHeader]; !strings.Contains(got, "content-unsupported: ") {
+		t.Errorf("warnings = %q, want the file that is not merged", got)
 	}
 }
 

@@ -314,6 +314,7 @@ type documentOptions struct {
 	csvSeparators        []rune
 	csvDetectTypes       bool
 	repeatRows           int
+	emailAttachments     models.EmailAttachments
 
 	// printGridlines and printHeadings are nil for what each sheet asks.
 	printGridlines, printHeadings *bool
@@ -353,6 +354,7 @@ var kindFields = []struct {
 	{"slidesPerPage", slides, "presentations, such as .pptx and .odp files"},
 	{"csvSeparators", csv, ".csv and .tsv files"},
 	{"csvDetectTypes", csv, ".csv and .tsv files"},
+	{"emailAttachments", email, ".eml and .msg files"},
 }
 
 // languagePattern matches a well-formed BCP 47 language tag.
@@ -420,6 +422,20 @@ func (o *documentOptions) bind(form *api.FormData) {
 				return err
 			}
 			o.csvSeparators = separators
+
+			return nil
+		}).
+		Custom("emailAttachments", func(value string) error {
+			switch value {
+			case "", "embedded":
+				o.emailAttachments = models.EmailAttachmentsEmbedded
+			case "listed":
+				o.emailAttachments = models.EmailAttachmentsListed
+			case "merged":
+				o.emailAttachments = models.EmailAttachmentsMerged
+			default:
+				return errors.New("want embedded, listed or merged")
+			}
 
 			return nil
 		})
@@ -696,7 +712,7 @@ func (o *documentOptions) email() []litho.EmailOption {
 		opts = append(opts, litho.WithLocale(models.Locale(o.locale)))
 	}
 
-	return append(opts, o.margins.option(), litho.WithSinglePage(o.singlePage))
+	return append(opts, o.margins.option(), litho.WithSinglePage(o.singlePage), litho.WithEmailAttachments(o.emailAttachments))
 }
 
 func (o *documentOptions) book() []litho.EPUBOption {

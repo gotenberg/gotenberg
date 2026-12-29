@@ -8,17 +8,18 @@ func TestFormData_unknownFieldHint(t *testing.T) {
 	form.String("landscape", new(string)).String("pages", new(string)).String("nativeBookmarks", new(string))
 
 	for field, want := range map[string]string{
-		"files":           "send it as a file, with a filename",
-		"landscpae":       "did you mean 'landscape'?",
-		"nativePages":     "this route takes 'pages'",
-		"bookmarks":       "this route takes 'nativeBookmarks'",
-		"nativePdfa":      "only /forms/libreoffice/convert takes it",
-		"waitForSelector": "only the /forms/chromium routes take it",
-		"csvSeparators":   "only /forms/convert and /forms/libreoffice/convert take it",
-		"slidesPerPage":   "only /forms/convert takes it",
-		"exportNotes":     "only /forms/convert and /forms/libreoffice/convert take it",
-		"native":          "",
-		"foo":             "",
+		"files":            "send it as a file, with a filename",
+		"landscpae":        "did you mean 'landscape'?",
+		"nativePages":      "this route takes 'pages'",
+		"bookmarks":        "this route takes 'nativeBookmarks'",
+		"nativePdfa":       "only /forms/libreoffice/convert takes it",
+		"waitForSelector":  "only the /forms/chromium routes take it",
+		"csvSeparators":    "only /forms/convert and /forms/libreoffice/convert take it",
+		"slidesPerPage":    "only /forms/convert takes it",
+		"emailAttachments": "only /forms/convert takes it",
+		"exportNotes":      "only /forms/convert and /forms/libreoffice/convert take it",
+		"native":           "",
+		"foo":              "",
 	} {
 		if got := form.unknownFieldHint(field); got != want {
 			t.Errorf("unknownFieldHint(%q) = %q, want %q", field, got, want)

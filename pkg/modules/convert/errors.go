@@ -91,6 +91,50 @@ func (c *converter) orRaise(err error) string {
 	return fix
 }
 
+// moreMemory names what gives one document more memory.
+func (c *converter) moreMemory() string {
+	if c.limits.MaxConvertMemoryBytes < c.memory.Value {
+		return fmt.Sprintf("the container's memory limit, or --shared-max-memory (env SHARED_MAX_MEMORY), now %s", gotenberg.FormatMemory(uint64(c.limits.MaxConvertMemoryBytes))) //nolint:gosec // never negative.
+	}
+
+	return raise(maxMemoryFlag, c.memory)
+}
+
+// pastMergeLimit reports whether an email is past a limit with its attached
+// files merged. A picture past its own has an answer that fits an email too.
+func pastMergeLimit(err error) bool {
+	if errors.Is(err, litho.ErrImageTooLarge) {
+		return false
+	}
+
+	return errors.Is(err, litho.ErrConvertTooManyPages) || errors.Is(err, litho.ErrConvertOutputTooLarge) ||
+		errors.Is(err, litho.ErrConvertInputTooLarge) || errors.Is(err, litho.ErrStreamTooLarge) || errors.Is(err, litho.ErrObjectTooLarge)
+}
+
+// mergedFile matches the name of the attached file at fault, in the message of
+// a merged email.
+var mergedFile = regexp.MustCompile(`attachment "((?:[^"\\]|\\.)+)"`)
+
+// mergedTooLarge returns the answer for such an email, which a client can't
+// split.
+func (c *converter) mergedTooLarge(err error, filename string) error {
+	why, fix := reason(err), c.orRaise(err)
+	switch {
+	case errors.Is(err, litho.ErrConvertTooManyPages):
+		why += " pages"
+	case errors.Is(err, litho.ErrConvertMemoryBudget):
+		why, fix = "too much memory to convert", ", or give the server more memory: "+c.moreMemory()
+	}
+	if file := mergedFile.FindStringSubmatch(err.Error()); file != nil {
+		why = fmt.Sprintf("in '%s', %s", file[1], why)
+	}
+
+	return api.WrapError(loggedError{err}, api.NewSentinelHttpError(
+		http.StatusUnprocessableEntity,
+		fmt.Sprintf("The email '%s' is past a limit with its attached files merged: %s. Set the 'emailAttachments' form field to embedded or listed and convert the files on their own%s", filename, why, fix),
+	))
+}
+
 // raise names the flag of a limit, its environment variable and its value.
 func raise(flag string, limit gotenberg.Limit) string {
 	return fmt.Sprintf("--%s (env %s), now %s", flag, gotenberg.EnvVarName(flag), limit)
@@ -129,12 +173,7 @@ func (c *converter) handleError(err error, filename string, o *commonOptions, pa
 	// From here to the malformed document, the document is valid and past a
 	// limit: 422 tells the client not to send it again as is.
 	case errors.Is(err, litho.ErrConvertMemoryBudget):
-		fix := raise(maxMemoryFlag, c.memory)
-		if c.limits.MaxConvertMemoryBytes < c.memory.Value {
-			fix = fmt.Sprintf("the container's memory limit, or --shared-max-memory (env SHARED_MAX_MEMORY), now %s", gotenberg.FormatMemory(uint64(c.limits.MaxConvertMemoryBytes))) //nolint:gosec // never negative.
-		}
-
-		return sentinel(http.StatusUnprocessableEntity, "The document '%s' takes too much memory to convert. Convert a smaller document, reduce its pictures, or give the server more memory: %s", filename, fix)
+		return sentinel(http.StatusUnprocessableEntity, "The document '%s' takes too much memory to convert. Convert a smaller document, reduce its pictures, or give the server more memory: %s", filename, c.moreMemory())
 	case errors.Is(err, litho.ErrConvertTooManyPages):
 		return sentinel(http.StatusUnprocessableEntity, "The document '%s' makes a PDF of too many pages: %s. Split it into smaller documents%s", filename, reason(err), c.orRaise(err))
 	case errors.Is(err, litho.ErrConvertOutputTooLarge):

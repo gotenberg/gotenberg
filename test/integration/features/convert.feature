@@ -665,6 +665,41 @@ Feature: /forms/convert
     Then the response status code should be 200
     Then the response header "Gotenberg-Warnings" should contain "attachment-removed"
 
+  Scenario Outline: POST /forms/convert (Email Attachments)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/<file> | file   |
+      | emailAttachments          | <value>         | field  |
+      | Gotenberg-Output-Filename | foo             | header |
+    Then the response status code should be 200
+    Then there should be 1 PDF(s) in the response
+    Then the "foo.pdf" PDF should have <pages> page(s)
+
+    Examples:
+      | file      | value    | pages |
+      | email.eml | embedded | 1     |
+      | email.eml | listed   | 1     |
+      | email.eml | merged   | 2     |
+
+  Scenario: POST /forms/convert (Bad Email Attachments)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files            | testdata/email.eml | file  |
+      | emailAttachments | attached           | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'emailAttachments' is invalid (got 'attached', want embedded, listed or merged)
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
+      | files            | testdata/page_1.docx | file  |
+      | emailAttachments | merged               | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'emailAttachments' applies to .eml and .msg files, and the request has none
+      """
+
   Scenario: POST /forms/convert (Encrypted Email)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/convert" endpoint with the following form data and header(s):
