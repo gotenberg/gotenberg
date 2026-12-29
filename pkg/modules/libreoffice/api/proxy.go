@@ -20,18 +20,19 @@ import (
 // outbound requests through, so an outbound policy like the one of Chromium and
 // webhook fetches also applies to LibreOffice's own libcurl-driven fetches.
 //
-// The profile ([profileConfigTmpl]) keeps LibreOffice from loading the
-// images and other content an uploaded document links to. What still reaches
-// the proxy: the style sheets an HTML document links (<link
-// rel="stylesheet">), and what a document's macros fetch when
+// The profile ([profileConfigTmpl]) keeps LibreOffice from loading most of the
+// content an uploaded document links to, such as its images. What still reaches
+// the proxy: the bullet pictures the lists of an HTML document link (<ul
+// src="...">), the style sheets it links (<link rel="stylesheet">) before
+// LibreOffice 26.8.4, and what a document's macros fetch when
 // --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs them. Without a
 // filtering proxy in the path those requests would bypass every Go-side SSRF
 // guard, because they originate inside the lok subprocess.
 //
-// The profile is not enough on its own: LibreOffice loads the HTML a DOCX
-// embeds (w:altChunk) without the document as referer, so the images that
-// HTML links load as if a trusted document linked them. The proxy therefore
-// refuses every request of a conversion that has no reason to send one: see
+// The profile does not stop either the bullet pictures of the HTML a DOCX
+// embeds (w:altChunk), nor its images and style sheets before LibreOffice
+// 26.8.4, nor the template an ODF document names. The proxy therefore refuses
+// every request of a conversion that has no reason to send one: see
 // [mayRequest].
 type libreOfficeProxy struct {
 	outbound *gotenberg.OutboundProxy
@@ -124,8 +125,8 @@ func (p *libreOfficeProxy) refuse(string) error {
 }
 
 // mayRequest reports whether converting inputPath may send requests: the
-// style sheets an HTML document links, and what a document's macros open
-// when enableMacros. LibreOffice has nothing else to request.
+// bullet pictures and the style sheets an HTML document links, and what a
+// document's macros open when enableMacros. No other document needs one.
 //
 // The client chooses the extension, and LibreOffice reads a DOCX by its
 // content whatever its name: a zip package is no HTML document.
@@ -205,10 +206,10 @@ func (p *libreOfficeProxy) logRefusal(fallback context.Context, rawURL string, e
 // (file:///etc/...) or any URL is loaded from the per-request temp dir,
 // which is never a trusted location, so LibreOffice drops the linked content
 // instead of resolving it. Embedded content (stored inside the document)
-// is unaffected. The HTML import still requests the style sheets a page links,
-// and a document's macros, once --libreoffice-enable-macros
-// (LIBREOFFICE_ENABLE_MACROS) runs them, may open URLs: those requests go
-// through the proxy.
+// is unaffected. The HTML import still loads the bullet pictures the lists of a
+// page link, and its style sheets before LibreOffice 26.8.4. A document's
+// macros, once --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs
+// them, may open URLs. Those requests go through the proxy.
 //
 // The %s placeholders accept the proxy host and port respectively (host
 // first, port second, repeated for HTTP and HTTPS).

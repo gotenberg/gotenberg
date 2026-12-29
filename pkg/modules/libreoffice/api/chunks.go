@@ -20,10 +20,12 @@ import (
 )
 
 // A DOCX may embed other documents as chunks (w:altChunk), which LibreOffice
-// inserts where they stand. It loads the pictures of an HTML chunk without the
-// document as referer, so BlockUntrustedRefererLinks, see
-// [profileConfigTmpl], does not apply to them: an image element of a chunk
-// would bring a local file into the PDF. The proxy refuses the network ones.
+// inserts where they stand. BlockUntrustedRefererLinks, see
+// [profileConfigTmpl], does not apply to the bullet pictures the lists of an
+// HTML chunk link: LibreOffice opens them, local files included. Before
+// LibreOffice 26.8.4 it does not apply to the images either, and an image
+// element of a chunk would bring a local file into the PDF. The proxy refuses
+// the network ones.
 
 // htmlTags are the names LibreOffice takes for HTML when a chunk starts with
 // one: it detects the format of a chunk by its content alone.
