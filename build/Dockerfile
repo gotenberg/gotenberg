@@ -155,6 +155,10 @@ COPY --link build/fonts/comic-relief/*.ttf /usr/share/fonts/truetype/comic-relie
 COPY --link build/fonts/comic-relief/OFL.txt /usr/share/doc/fonts-comic-relief/OFL.txt
 COPY --link build/fonts/aliases.conf /etc/fonts/conf.d/29-gotenberg-aliases.conf
 
+# Until LibreOffice 27.2, a document that embeds a font makes the documents
+# converted after it lose letters. This rule prevents it.
+COPY --link build/fonts/document-fonts.conf /etc/fonts/conf.d/80-gotenberg-document-fonts.conf
+
 # Gelasio 1.008, the metric-compatible font for Georgia: the same advances,
 # and a line height closer to Georgia's than the fallback's, though not equal.
 # Debian packages no release of it. Debian's fontconfig already pairs Georgia

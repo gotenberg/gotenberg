@@ -1,9 +1,12 @@
 package scenario
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
 	"io"
 	"math"
 	"os"
@@ -178,6 +181,45 @@ func (s *scenario) thePdfShouldHavePages(ctx context.Context, name string, pages
 
 		return nil
 	})
+}
+
+// thePdfsShouldLookTheSame compares the pixels of a page of two PDFs: letters
+// drawn as boxes or blanks still extract as text.
+func (s *scenario) thePdfsShouldLookTheSame(ctx context.Context, first, second, should string, page int) error {
+	a, err := s.drawPdfPage(ctx, first, page)
+	if err != nil {
+		return err
+	}
+
+	b, err := s.drawPdfPage(ctx, second, page)
+	if err != nil {
+		return err
+	}
+
+	same := a.Bounds() == b.Bounds() && bytes.Equal(a.Pix, b.Pix)
+	if want := should == "should"; same != want {
+		return fmt.Errorf("expected page %d of %q and %q to look the same: %t, but actual is %t", page, first, second, want, same)
+	}
+
+	return nil
+}
+
+// drawPdfPage draws a page of the named PDF.
+func (s *scenario) drawPdfPage(ctx context.Context, name string, page int) (*image.RGBA, error) {
+	var drawn *image.RGBA
+
+	err := s.withNamedPdf(ctx, name, func(r *litho.Reader) error {
+		return r.RenderPage(ctx, page, func(img image.Image) error {
+			drawn = image.NewRGBA(img.Bounds())
+			draw.Draw(drawn, drawn.Bounds(), img, img.Bounds().Min, draw.Src)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("draw page %d of %q: %w", page, name, err)
+	}
+
+	return drawn, nil
 }
 
 // pdfImages returns the images of every page of the named PDF.

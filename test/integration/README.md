@@ -104,6 +104,7 @@ Available tags:
 - `the "<name>" PDF (should|should NOT) have a document outline`
 - `the "<name>" PDF should have <N> image(s)`
 - `the "<name>" PDF images should be <width>x<height> pixels` (every image of every page)
+- `the "<name>" and "<name>" PDFs (should|should NOT) look the same at page <N>` (compares the pixels: letters drawn as boxes or blanks still extract as text)
 - `the "<name>" PDF should reuse <N> image XObject(s) across <P> page(s)` (checks image appearances on every page and distinct PDF object IDs)
 - `the Gotenberg container (should|should NOT) log the following entries:` (table of log substrings)
 - `all concurrent response status codes should be <code>`

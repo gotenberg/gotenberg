@@ -151,6 +151,21 @@ Feature: /forms/libreoffice/convert
     Then the response status code should be 200
     Then the response header "Content-Type" should be "application/pdf"
 
+  # See https://github.com/gotenberg/gotenberg/issues/1794. LibreOffice converts
+  # the files in the order of their names. The first and the last have the same
+  # content, in the family the second embeds. The second looks different: it
+  # draws with its own font.
+  Scenario: POST /forms/libreoffice/convert (Embedded Font)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files | testdata/libreoffice-embedded-font-1-before.docx | file |
+      | files | testdata/libreoffice-embedded-font-2-embeds.docx | file |
+      | files | testdata/libreoffice-embedded-font-3-after.docx  | file |
+    Then the response status code should be 200
+    Then there should be 3 PDF(s) in the response
+    Then the "libreoffice-embedded-font-1-before.docx.pdf" and "libreoffice-embedded-font-2-embeds.docx.pdf" PDFs should NOT look the same at page 1
+    Then the "libreoffice-embedded-font-1-before.docx.pdf" and "libreoffice-embedded-font-3-after.docx.pdf" PDFs should look the same at page 1
+
   Scenario: POST /forms/libreoffice/convert (Many Documents)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
