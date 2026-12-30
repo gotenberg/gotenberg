@@ -80,16 +80,17 @@ var (
 )
 
 // withoutLocalPictures returns the path of a copy of inputPath whose HTML
-// chunks link no local picture, or inputPath when it has no such chunk. It
-// returns [ErrLoadFailed] for a damaged zip package: LibreOffice repairs some,
-// whose chunks this function cannot see.
+// chunks link no local picture, or inputPath when it has no such chunk. A page
+// that is a file of its own goes through [withoutLocalBullets]. It returns
+// [ErrLoadFailed] for a damaged zip package: LibreOffice repairs some, whose
+// chunks this function cannot see.
 func withoutLocalPictures(ctx context.Context, logger *slog.Logger, inputPath string) (string, error) {
 	size, isZip, err := zipSize(inputPath)
 	if err != nil {
 		return "", fmt.Errorf("read the document: %w", err)
 	}
 	if !isZip {
-		return inputPath, nil
+		return withoutLocalBullets(ctx, logger, inputPath)
 	}
 
 	dst, err := copyPath(inputPath, "chunks")
@@ -498,11 +499,19 @@ func (c *chunkCleaner) namesPicture(ctx context.Context, f *zip.File) (bool, err
 	r := c.scan.reader(ctx, rc)
 	buf := make([]byte, 64<<10)
 	var finder pictureFinder
-	for {
+	bullets := newBulletScanner(entryHeader(f))
+	for offset := int64(0); ; {
 		n, err := r.Read(buf)
 		if slices.ContainsFunc(buf[:n], finder.found) {
 			return true, nil
 		}
+		// A list may hide the name of its attribute in character references.
+		bullets.scan(buf[:n], offset)
+		if bullets.named {
+			return true, nil
+		}
+		bullets.edits = bullets.edits[:0]
+		offset += int64(n)
 
 		switch {
 		case errors.Is(err, io.EOF):

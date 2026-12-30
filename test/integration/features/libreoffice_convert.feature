@@ -2491,6 +2491,26 @@ Feature: /forms/libreoffice/convert
     Then the Gotenberg container should NOT log the following entries:
       | token=secret |
 
+  # The lists of an HTML page name bullet pictures by path. Only the one uploaded
+  # beside the page is drawn: LibreOffice opens no other local file, and draws no
+  # placeholder for one that is missing.
+  @libreoffice-ssrf
+  Scenario: POST /forms/libreoffice/convert (Local List Pictures)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/libreoffice-list-local-pictures.html | file   |
+      | Gotenberg-Output-Filename | foo                                           | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "The second list" at page 1
+    Then the "foo.pdf" PDF should have 0 image(s)
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files | testdata/libreoffice-list-beside-picture.html | file |
+      | files | testdata/watermark.png                        | file |
+    Then the response status code should be 200
+    Then there should be 2 PDF(s) in the response
+    Then the "libreoffice-list-beside-picture.html.pdf" PDF should have content matching "The second list" at page 1
+    Then the "libreoffice-list-beside-picture.html.pdf" PDF should have 1 image(s)
+
   # An uploaded document always loads from an untrusted location, so LibreOffice
   # refuses to resolve any content it links (absolute file:// path or external
   # URL). Closes the SSRF and local-file-read vector.

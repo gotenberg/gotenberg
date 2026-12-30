@@ -207,7 +207,8 @@ func (p *libreOfficeProxy) logRefusal(fallback context.Context, rawURL string, e
 // which is never a trusted location, so LibreOffice drops the linked content
 // instead of resolving it. Embedded content (stored inside the document)
 // is unaffected. The HTML import still loads the bullet pictures the lists of a
-// page link, and its style sheets before LibreOffice 26.8.4. A document's
+// page link, see [withoutLocalBullets] for those that are local files, and its
+// style sheets before LibreOffice 26.8.4. A document's
 // macros, once --libreoffice-enable-macros (LIBREOFFICE_ENABLE_MACROS) runs
 // them, may open URLs. Those requests go through the proxy.
 //
