@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	litho "github.com/gotenberg/litho/pkg/pdf"
@@ -119,12 +121,49 @@ func raise(name string, limit gotenberg.Limit) string {
 	return text
 }
 
-// lithoFixes words the fix of the litho errors whose message alone leaves the
-// client without one.
-var lithoFixes = []struct {
+// raiseField matches the advice litho ends the message of a limit with, which
+// names a field of its own.
+var raiseField = regexp.MustCompile(`; raise Limits\.\w+`)
+
+// limitFix words the fix of a failure of the stage op on a limit, from the one
+// litho says raises it. It returns "" for another failure, and for a limit no
+// flag sets.
+func limitFix(op string, err error, limits configuredLimits) string {
+	var field string
+	var limit *litho.LimitError
+	switch {
+	case errors.As(err, &limit):
+		field = limit.Field
+	case errors.Is(err, litho.ErrRenderTooLarge):
+		field = "MaxRenderPixels"
+	}
+
+	switch field {
+	case "MaxImagePixels":
+		return "; send a smaller image, or raise " + raise("pdf-max-image-pixels", limits.imagePixels)
+	case "MaxStreamBytes":
+		return "; send a smaller image, or raise " + raise("pdf-max-stream-bytes", limits.stream)
+	case "MaxRenderPixels":
+		fix := "raise " + raise("pdf-max-render-pixels", limits.renderPixels)
+		if op == "render" {
+			fix = "draw at a lower 'dpi', or " + fix
+		}
+
+		return "; " + fix
+	default:
+		return ""
+	}
+}
+
+// lithoFix words the fix of the failures that wrap err.
+type lithoFix struct {
 	err error
 	fix func(message string, limits configuredLimits) string
-}{
+}
+
+// lithoFixes words the fix of the litho errors whose message alone leaves the
+// client without one. [limitFix] does it for the other limits.
+var lithoFixes = []lithoFix{
 	{
 		err: litho.ErrTextNotEncodable,
 		fix: func(string, configuredLimits) string {
@@ -159,12 +198,6 @@ var lithoFixes = []struct {
 		err: litho.ErrNoPageLeft,
 		fix: func(message string, _ configuredLimits) string {
 			return message + "; leave at least one page out of 'pages'"
-		},
-	},
-	{
-		err: litho.ErrRenderTooLarge,
-		fix: func(message string, limits configuredLimits) string {
-			return message + "; draw at a lower 'dpi', or raise " + raise("pdf-max-render-pixels", limits.renderPixels)
 		},
 	},
 	{
@@ -279,11 +312,12 @@ func handleError(err error, dirPath string, limits configuredLimits) error {
 	// client as a 500 by omission.
 	if isInvalidInput(err) {
 		message := strings.ReplaceAll(clientMessage(se.err), dirPath+"/", "")
-		for _, f := range lithoFixes {
-			if errors.Is(err, f.err) {
-				message = f.fix(message, limits)
-				break
-			}
+		message = raiseField.ReplaceAllString(message, "")
+		i := slices.IndexFunc(lithoFixes, func(f lithoFix) bool { return errors.Is(err, f.err) })
+		if i >= 0 {
+			message = lithoFixes[i].fix(message, limits)
+		} else {
+			message += limitFix(se.op, err, limits)
 		}
 
 		return api.WrapError(err, api.NewSentinelHttpError(

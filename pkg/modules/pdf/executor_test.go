@@ -1142,26 +1142,33 @@ func TestRunDropPdf(t *testing.T) {
 	}
 }
 
-// An image past the limits that cannot be read at a lower resolution would be
-// missing from the page: the stage fails, and names the limits.
-func TestRunRender_ImageOverLimit(t *testing.T) {
-	const flags = "--pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels, or --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES)"
+// An image past the limit that cannot be read at a lower resolution would be
+// missing from the page: the stage fails, and names the limit.
+func TestRun_ImageOverLimit(t *testing.T) {
+	const (
+		render  = `[{"op":"render","dpi":36}]`
+		flatten = `[{"op":"stamp-image","image":"watermark.png","opacity":0.5,"position":"center"},{"op":"flatten-transparency"}]`
+		past    = "image exceeds the pixel budget: 400x300 is more than 1000 pixels; send a smaller image, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels"
+	)
 
 	for _, tc := range []struct {
 		name   string
+		stages string
 		pixels int64
 		want   string
 	}{
-		{name: "within", pixels: 400 * 300},
-		{name: "past", pixels: 1000, want: "Stage 'render' failed on 'progressive_jpeg.pdf': page 1 has 1 image(s) too large to draw; send smaller images, or raise " + flags},
+		{name: "render within", stages: render, pixels: 400 * 300},
+		{name: "render past", stages: render, pixels: 1000, want: "Stage 'render' failed on 'progressive_jpeg.pdf': page 1: page render exceeds its budget: " + past},
+		{name: "flatten within", stages: flatten, pixels: 400 * 300},
+		{name: "flatten past", stages: flatten, pixels: 1000, want: "Stage 'flatten-transparency' failed on 'progressive_jpeg.pdf': transparency flattening refused: page 1: compositing at 300 dpi: page render exceeds its budget: " + past},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, paths := testContext(t, "progressive_jpeg.pdf")
+			ctx, paths := testContext(t, "progressive_jpeg.pdf", "watermark.png")
 			p := testProcessor()
 			p.limits.MaxImagePixels = tc.pixels
 			p.configured.imagePixels = gotenberg.NewLimit(gotenberg.PixelLimit, tc.pixels)
 
-			_, err := p.Run(ctx, mustStages(t, `[{"op":"render","dpi":36}]`), []string{paths["progressive_jpeg.pdf"]}, nil)
+			_, err := p.Run(ctx, mustStages(t, tc.stages), []string{paths["progressive_jpeg.pdf"]}, map[string]string{"watermark.png": paths["watermark.png"]})
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("expected no error but got: %v", err)
@@ -1210,11 +1217,12 @@ func TestRunWarnings(t *testing.T) {
 		name   string
 		file   string
 		pixels int64
+		damage bool
 		stages string
 		want   string
 	}{
 		{name: "nothing to say", file: "progressive_jpeg.pdf", stages: `[{"op":"flatten-transparency"}]`},
-		{name: "a picture left out", file: "progressive_jpeg.pdf", pixels: 1000, stages: `[{"op":"flatten-transparency"}]`, want: warningPictureUnreadable},
+		{name: "a damaged picture left out", file: "progressive_jpeg.pdf", damage: true, stages: `[{"op":"flatten-transparency"}]`, want: warningPictureUnreadable},
 		{name: "a picture reduced", file: "page_1.pdf", pixels: 50, stages: `[{"op":"flatten-transparency"}]`, want: warningImageReduced},
 		{name: "a picture reduced in an image", file: "page_1.pdf", pixels: 50, stages: `[{"op":"render","dpi":36}]`, want: warningImageReduced},
 	} {
@@ -1228,6 +1236,14 @@ func TestRunWarnings(t *testing.T) {
 			content, err := os.ReadFile(stamped[0])
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.damage {
+				// The frame of the JPEG is of a kind no reader decodes.
+				content = bytes.Replace(content, []byte("\xff\xc2"), []byte("\xff\xc3"), 1)
+				err = os.WriteFile(stamped[0], content, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			p := testProcessor()

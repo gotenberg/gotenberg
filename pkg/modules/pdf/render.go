@@ -96,10 +96,6 @@ func (p *Processor) renderOne(ctx *api.Context, s *renderStage, d document, pass
 		if err != nil {
 			return nil, inputError(fmt.Sprintf("render page %d", page), err)
 		}
-		if report.ImagesOverBudget > 0 {
-			return nil, &stageInputError{message: fmt.Sprintf("page %d has %d image(s) too large to draw; send smaller images, or raise %s, or %s", page, report.ImagesOverBudget, raise("pdf-max-image-pixels", p.configured.imagePixels), raise("pdf-max-stream-bytes", p.configured.stream))}
-		}
-
 		reduced += report.ReducedImages
 		missing += report.PlaceholderGlyphs
 

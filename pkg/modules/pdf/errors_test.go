@@ -147,6 +147,21 @@ func TestHandleError_LithoFixes(t *testing.T) {
 			want: fmt.Sprintf("Stage 'render' failed on 'doc.pdf': page 1: %s: surface size out of bounds: 5100x6600 exceeds 10000000 pixels; draw at a lower 'dpi', or raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS), now 10000000 pixels", litho.ErrRenderTooLarge),
 		},
 		{
+			op:   "render",
+			err:  inputError("render page 1", fmt.Errorf("%w: form: %w", litho.ErrRenderTooLarge, &litho.LimitError{Field: "MaxStreamBytes"})),
+			want: fmt.Sprintf("Stage 'render' failed on 'doc.pdf': %s: form: limit reached; send a smaller image, or raise --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 2048 bytes", litho.ErrRenderTooLarge),
+		},
+		{
+			op:   "render",
+			err:  inputError("render page 1", fmt.Errorf("%w: forms: %w", litho.ErrRenderTooLarge, &litho.LimitError{Field: "MaxFormDepth"})),
+			want: fmt.Sprintf("Stage 'render' failed on 'doc.pdf': %s: forms: limit reached", litho.ErrRenderTooLarge),
+		},
+		{
+			op:   "flatten-transparency",
+			err:  fmt.Errorf("%w: page 1: %w", litho.ErrTransparencyFlatteningRefused, &litho.LimitError{Field: "MaxRenderPixels"}),
+			want: fmt.Sprintf("Stage 'flatten-transparency' failed on 'doc.pdf': %s: page 1: limit reached; raise --pdf-max-render-pixels (env PDF_MAX_RENDER_PIXELS), now 10000000 pixels", litho.ErrTransparencyFlatteningRefused),
+		},
+		{
 			op:   "extract-images",
 			err:  fmt.Errorf("%w: 9934x14044 is more than 1000 pixels", litho.ErrImageTooLarge),
 			want: fmt.Sprintf("Stage 'extract-images' failed on 'doc.pdf': %s: 9934x14044 is more than 1000 pixels; send a smaller image, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels", litho.ErrImageTooLarge),

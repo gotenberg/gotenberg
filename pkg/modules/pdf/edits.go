@@ -247,7 +247,7 @@ func (s *flattenTransparencyStage) edit(ctx context.Context, w *litho.Writer, en
 	}
 
 	env.outcome.warn(ctx, env.logger, s.op(), env.filename, warningImageReduced, reduced, "images past "+limit+" drawn at the resolution of their page")
-	env.outcome.warn(ctx, env.logger, s.op(), env.filename, warningPictureUnreadable, skipped, "images left out of their page, damaged or past "+limit)
+	env.outcome.warn(ctx, env.logger, s.op(), env.filename, warningPictureUnreadable, skipped, "damaged images left out of their page")
 
 	return nil
 }

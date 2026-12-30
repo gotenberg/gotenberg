@@ -197,5 +197,5 @@ Feature: /forms/pdf/render
     Then the response status code should be 400
     Then the response body should match string:
       """
-      Stage 'render' failed on 'progressive_jpeg.pdf': page 1 has 1 image(s) too large to draw; send smaller images, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels, or --pdf-max-stream-bytes (env PDF_MAX_STREAM_BYTES), now 256MiB
+      Stage 'render' failed on 'progressive_jpeg.pdf': page 1: page render exceeds its budget: image exceeds the pixel budget: 400x300 is more than 1000 pixels; send a smaller image, or raise --pdf-max-image-pixels (env PDF_MAX_IMAGE_PIXELS), now 1000 pixels
       """
