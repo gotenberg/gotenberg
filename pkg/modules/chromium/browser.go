@@ -590,10 +590,10 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 
 		// Gotenberg's own.
 		"no-sandbox": true,
-		// See:
-		// https://github.com/puppeteer/puppeteer/issues/661
-		// https://github.com/puppeteer/puppeteer/issues/2410
-		"font-render-hinting": "none",
+		// The headless shell hints fonts in full by default, which moves letters:
+		// see https://github.com/puppeteer/puppeteer/issues/2410. Chromium
+		// ignores this switch, and hints them slightly, as fontconfig says.
+		"font-render-hinting": "slight",
 		"user-data-dir":       userProfileDirPath,
 		// See https://github.com/gotenberg/gotenberg/issues/831.
 		"disable-pdf-tagging": true,
