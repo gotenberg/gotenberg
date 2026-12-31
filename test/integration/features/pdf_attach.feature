@@ -30,6 +30,31 @@ Feature: /forms/pdf/{attach|detach|attachments}
       }
       """
 
+  # No image has a MIME database, and the Go standard library doesn't know this
+  # extension.
+  Scenario: POST /forms/pdf/{attach|attachments} (Type From Extension)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/attach" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf  | file   |
+      | files                     | testdata/drawing.emf | file   |
+      | file                      | drawing.emf          | field  |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/attachments" endpoint with the following form data and header(s):
+      | files | teststore/foo.pdf | file |
+    Then the response status code should be 200
+    Then the response body should match JSON:
+      """
+      {
+        "foo.pdf": [
+          {
+            "name": "drawing.emf",
+            "mimeType": "image/emf"
+          }
+        ]
+      }
+      """
+
   Scenario: POST /forms/pdf/attach (Name & Relationship)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/attach" endpoint with the following form data and header(s):
