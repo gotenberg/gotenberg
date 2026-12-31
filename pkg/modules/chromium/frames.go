@@ -315,6 +315,15 @@ func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) (killed bo
 		return killed
 	}
 
+	// The end of a session lifts its block, a moment before the page ends: a
+	// frozen page runs no script then.
+	if s.page.Err() == nil {
+		err := page.SetWebLifecycleState(page.SetWebLifecycleStateStateFrozen).Do(cdp.WithExecutor(ctx, chromedp.FromContext(s.page).Target))
+		if err != nil {
+			logger.DebugContext(ctx, fmt.Sprintf("freeze a closing tab: %s", err))
+		}
+	}
+
 	// A request sent just before the block may still be on its way to Chromium.
 	ticker := time.NewTicker(tabSettleDelay)
 	defer ticker.Stop()

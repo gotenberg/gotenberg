@@ -62,7 +62,10 @@ import (
 // DefaultSiteInstanceGroups would give a process of its own to a web page in an
 // iframe of a page loaded from a file:// URL, as the HTML and Markdown routes
 // load theirs. The headless shell prints an iframe of another process blank.
-const chromiumDisableFeatures = "site-per-process,DefaultSiteInstanceGroups,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying,SpareRendererForSitePerProcess"
+//
+// FetchLaterAPI would let a page leave a request for the moment it goes away,
+// when its filters go too.
+const chromiumDisableFeatures = "site-per-process,DefaultSiteInstanceGroups,IsolateSandboxedIframes,FetchLaterAPI,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying,SpareRendererForSitePerProcess"
 
 // chromiumGaiaUrl replaces Chromium's Google sign-in URL with a closed
 // loopback port. No feature switch stops the ListAccounts calls Chromium
