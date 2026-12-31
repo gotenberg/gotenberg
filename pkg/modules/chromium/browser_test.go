@@ -63,7 +63,10 @@ func TestChromiumBrowser_ConcurrentConversionsIsolateCookies(t *testing.T) {
 	b := newChromiumBrowser(browserArguments{
 		binPath:           binPath,
 		hyphenDataDirPath: t.TempDir(),
-		wsUrlReadTimeout:  15 * time.Second,
+		// The first start of the browser reads its binary, hundreds of
+		// megabytes, from the disk: on a CI machine, that often takes 10
+		// seconds, and at times more than 15.
+		wsUrlReadTimeout: time.Minute,
 	}).(*chromiumBrowser)
 	if err := b.Start(context.Background(), logger); err != nil {
 		t.Fatalf("start Chromium: %v", err)
