@@ -20,9 +20,12 @@ import (
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/fetch"
 	cdprotoio "github.com/chromedp/cdproto/io"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
@@ -550,4 +553,83 @@ func TestCheckScreenshotSize(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWithLoadingTemplates(t *testing.T) {
+	printErr := errors.New("Printing failed (-32000)")
+
+	for _, tc := range []struct {
+		scenario string
+		header   string
+		footer   string
+		expect   []string
+	}{
+		{scenario: "no template"},
+		{scenario: "plain", header: "<style>p { color: red }</style><p>linked</p>", footer: `<img src="https://cdn/a.png">`},
+		{scenario: "style sheet", header: `<LINK rel="stylesheet" href="https://cdn/a.css">`, expect: []string{"'header.html'"}},
+		{scenario: "import", footer: `<style>@import url("https://cdn/a.css");</style>`, expect: []string{"'footer.html'"}},
+		{scenario: "font in both", header: `<style>@font-face{}</style>`, footer: `<style>@font-face {}</style>`, expect: []string{"'header.html'", "'footer.html'"}},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			err := withLoadingTemplates(printErr, &page.PrintToPDFParams{HeaderTemplate: tc.header, FooterTemplate: tc.footer})
+			if !errors.Is(err, printErr) {
+				t.Errorf("expected the error of the print, got %v", err)
+			}
+
+			var files []string
+			var loading *loadingTemplateError
+			if errors.As(err, &loading) {
+				files = loading.files
+			}
+			if !slices.Equal(files, tc.expect) {
+				t.Errorf("got %v, want %v", files, tc.expect)
+			}
+		})
+	}
+}
+
+// TestChromiumBrowser_live_templateCrash prints templates that crash the
+// renderer, and checks that each always gets the same answer. A renderer that
+// crashes on its own stays a crash.
+func TestChromiumBrowser_live_templateCrash(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+	logger := slog.New(slog.DiscardHandler)
+
+	run := func(t *testing.T, options PdfOptions, tasks chromedp.Tasks) error {
+		t.Helper()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		return b.do(ctx, logger, "about:blank", options.Options, newNetworkAggregate(), append(chromedp.Tasks{network.Enable(), fetch.Enable()}, tasks...))
+	}
+
+	for _, template := range []string{
+		`<link rel="stylesheet" href="http://localhost:9/a.css"><p>Header</p>`,
+		`<style>@import url("http://localhost:9/a.css");</style><p>Header</p>`,
+		`<style>@font-face { font-family: X; src: url("http://localhost:9/a.woff2") } p { font-family: X }</style><p>Header</p>`,
+	} {
+		t.Run(template, func(t *testing.T) {
+			for range 5 {
+				options := DefaultPdfOptions()
+				options.HeaderTemplate = template
+
+				err := run(t, options, chromedp.Tasks{printToPdfActionFunc(context.Background(), logger, filepath.Join(t.TempDir(), "out.pdf"), options, false)})
+
+				var crash *templateCrashError
+				if !errors.As(err, &crash) {
+					t.Errorf("expected the template to be at fault, got: %v", err)
+				}
+			}
+		})
+	}
+
+	t.Run("a crash of the page", func(t *testing.T) {
+		for range 5 {
+			err := run(t, DefaultPdfOptions(), chromedp.Tasks{page.Crash()})
+			if !errors.Is(err, ErrChromiumCrashed) {
+				t.Errorf("expected a crash, got: %v", err)
+			}
+		}
+	})
 }

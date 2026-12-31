@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -119,13 +120,61 @@ func printParams(options PdfOptions) *page.PrintToPDFParams {
 	return params
 }
 
+// templateLoads matches what loads a style sheet, a font or a link in a header
+// or footer template. Chromium draws the templates in a frame that cannot load:
+// an http:// or https:// address there ends the renderer. Not every match does:
+// Chromium ignores a relative address, for instance.
+var templateLoads = regexp.MustCompile(`(?i)<link\b|@import\b|@font-face\b`)
+
+// loadingTemplateError is the error of a print whose templates match
+// [templateLoads]. It explains a renderer that ended on a failed check, and
+// nothing else: see [conversionFailures.err].
+type loadingTemplateError struct {
+	files []string
+	err   error
+}
+
+func (e *loadingTemplateError) Error() string { return e.err.Error() }
+func (e *loadingTemplateError) Unwrap() error { return e.err }
+
+// withLoadingTemplates names in err, the error of a print with params, the
+// templates that match [templateLoads].
+func withLoadingTemplates(err error, params *page.PrintToPDFParams) error {
+	var files []string
+	if templateLoads.MatchString(params.HeaderTemplate) {
+		files = append(files, "'header.html'")
+	}
+	if templateLoads.MatchString(params.FooterTemplate) {
+		files = append(files, "'footer.html'")
+	}
+	if files == nil {
+		return err
+	}
+
+	return &loadingTemplateError{files: files, err: err}
+}
+
+// templateCrashError happens when what a header or footer template loads
+// crashed the renderer. The same document always does.
+type templateCrashError struct {
+	files []string
+}
+
+func (e *templateCrashError) Error() string {
+	return fmt.Sprintf("chromium crashed on what %s loads", strings.Join(e.files, " or "))
+}
+
+func (e *templateCrashError) message() string {
+	return fmt.Sprintf("Chromium failed to print the PDF: it cannot load the style sheets, fonts or links of %s. Write the styles in a <style> tag, embed the fonts as data URIs, and remove the other <link> tags", strings.Join(e.files, " or "))
+}
+
 // printTo prints the page with params, and writes the PDF to outputPath.
 func printTo(ctx context.Context, logger *slog.Logger, outputPath string, params *page.PrintToPDFParams) error {
 	logger.DebugContext(ctx, fmt.Sprintf("print to PDF with: %+v", params))
 
 	_, stream, err := params.Do(ctx)
 	if err != nil {
-		return fmt.Errorf("print to PDF: %w", err)
+		return fmt.Errorf("print to PDF: %w", withLoadingTemplates(err, params))
 	}
 
 	reader := &streamReader{

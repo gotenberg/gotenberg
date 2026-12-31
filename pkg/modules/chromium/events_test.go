@@ -451,3 +451,26 @@ func TestStatusLine(t *testing.T) {
 		})
 	}
 }
+
+func TestIsTrap(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		code     int64
+		expect   bool
+	}{
+		{scenario: "SIGTRAP", code: 5, expect: true},
+		{scenario: "SIGTRAP with a core dump", code: 5 | 0x80, expect: true},
+		{scenario: "SIGILL", code: 4, expect: true},
+		{scenario: "SIGKILL", code: 9},
+		{scenario: "SIGBUS", code: 7},
+		{scenario: "SIGSEGV", code: 11},
+		{scenario: "an exit", code: 5 << 8},
+		{scenario: "none", code: 0},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			if got := isTrap(tc.code); got != tc.expect {
+				t.Errorf("isTrap(%d) = %t, want %t", tc.code, got, tc.expect)
+			}
+		})
+	}
+}

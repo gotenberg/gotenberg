@@ -1081,11 +1081,19 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 	sessions := &tabSessions{page: tabCtx, sharedContext: sharedContext}
 	b.listen(ctx, tabCtx, taskCtx, taskCancel, logger, options, aggregate, failures, sessions)
 
+	crashedOptions := eventTargetCrashedOptions{failures: failures, cancel: taskCancel}
+	openingCtx, opened := context.WithCancel(taskCtx)
+	defer opened()
+	listenForEventTargetCrashed(openingCtx, logger, crashedOptions)
+
 	// A tab that opens is blank: it may end with the request.
 	keepTab := context.AfterFunc(taskCtx, tabCancel)
 	runErr := chromedp.Run(tabCtx)
 	keepTab()
 	if runErr == nil {
+		listenForTabCrashed(taskCtx, logger, tabTargetID(tabCtx), crashedOptions)
+		opened()
+
 		// Until the tab is closed, Chromium may answer with a screenshot nobody
 		// waits for anymore.
 		defer b.pipe.forgetScreenshot(chromedp.FromContext(tabCtx).Target.SessionID)
@@ -1107,6 +1115,7 @@ func (b *chromiumBrowser) do(ctx context.Context, logger *slog.Logger, url strin
 			}
 		}()
 		runErr = chromedp.Run(taskCtx, tasks...)
+		awaitCrash(taskCtx, runErr)
 	}
 
 	runErr = requestError(ctx, runErr)
@@ -1366,12 +1375,6 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		ignoreResourceLoadingFailedDomains: options.IgnoreResourceLoadingFailedDomains,
 		failures:                           failures,
 		cancelOnMainPageError:              taskCancel,
-	})
-
-	// See https://github.com/gotenberg/gotenberg/issues/1640.
-	listenForEventTargetCrashed(taskCtx, logger, eventTargetCrashedOptions{
-		failures: failures,
-		cancel:   taskCancel,
 	})
 }
 

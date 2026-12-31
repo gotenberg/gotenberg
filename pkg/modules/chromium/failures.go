@@ -1,6 +1,7 @@
 package chromium
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ type conversionFailures struct {
 	mu sync.Mutex
 
 	crashed                       error
+	trapped                       bool
 	webSocketDenied               error
 	mainPageDenied                error
 	headerRefused                 error
@@ -60,11 +62,13 @@ func (r *reports) text(kind string) string {
 	return fmt.Sprintf("%s\n(%d more %s(s) omitted)", text, r.omitted, kind)
 }
 
-// crash records a renderer crash.
-func (f *conversionFailures) crash() {
+// crash records a renderer crash. trapped tells that the renderer ended itself
+// on a failed check, rather than killed or on a memory fault.
+func (f *conversionFailures) crash(trapped bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.crashed = ErrChromiumCrashed
+	f.trapped = trapped
 }
 
 // denyWebSocket records the first WebSocket handshake the policy refuses.
@@ -142,15 +146,21 @@ func (f *conversionFailures) addConsoleMessage(message string) {
 // fails to load fails the conversion.
 //
 // The order matters. A crashed renderer is the root cause of every other
-// failure, and a refused WebSocket, main page or header cancels the
-// conversion, so they come before the cancellation they cause. Event-driven main page failures come
-// before the run error, since canceling the run on them turns it into a less
-// informative context error. See
+// failure, unless a template of the print is what crashes it. A refused
+// WebSocket, main page or header cancels the conversion, so they come before
+// the cancellation they cause. Event-driven main page failures come before the
+// run error, since canceling the run on them turns it into a less informative
+// context error. See
 // https://github.com/gotenberg/gotenberg/issues/1492 and
 // https://github.com/gotenberg/gotenberg/issues/1640.
 func (f *conversionFailures) err(runErr error, browserGone, failOnResourceLoadingFailed bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	var loading *loadingTemplateError
+	if f.trapped && errors.As(runErr, &loading) {
+		return fmt.Errorf("handle tasks: %w", &templateCrashError{files: loading.files})
+	}
 
 	if f.crashed != nil {
 		return fmt.Errorf("handle tasks: %w", f.crashed)
