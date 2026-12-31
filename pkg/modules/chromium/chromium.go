@@ -604,10 +604,23 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 			return errors.New("CERTUTIL_BIN_PATH environment variable is not set; set it to the absolute path of the certutil binary, which hands Chromium the certificates of the managed policies at CHROMIUM_MANAGED_POLICIES_DIR_PATH (it ships in the Gotenberg image)")
 		}
 
-		var err error
-		policies, err = newPolicySource(policiesDirPath)
+		_, err := os.Stat(certutilBinPath)
 		if err != nil {
-			return fmt.Errorf("Chromium managed policies directory at %q is not readable; check the CHROMIUM_MANAGED_POLICIES_DIR_PATH environment variable (the Gotenberg image ships that directory): %w", policiesDirPath, err)
+			return fmt.Errorf("certutil binary at %q is not usable; check the CERTUTIL_BIN_PATH environment variable (it ships in the Gotenberg image): %w", certutilBinPath, err)
+		}
+
+		// Here rather than when Chromium starts: certutil waits for a slow
+		// disk longer than Chromium does.
+		startTimeout := flags.MustDuration("chromium-start-timeout")
+		policiesCtx, cancel := context.WithTimeout(context.Background(), startTimeout)
+		defer cancel()
+
+		policies, err = newPolicySource(policiesCtx, policiesDirPath, certutilBinPath)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = &gotenberg.StartTimeoutError{Engine: "chromium", Limit: startTimeout, Err: err}
+		}
+		if err != nil {
+			return fmt.Errorf("Chromium's managed policies at %q do not apply; check the CHROMIUM_MANAGED_POLICIES_DIR_PATH environment variable (the Gotenberg image ships that directory): %w", policiesDirPath, err)
 		}
 	}
 
@@ -630,7 +643,6 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 		maxMemory:                flags.MustLimit("chromium-max-memory"),
 		hyphenDataDirPath:        hyphenDataDirPath,
 		policies:                 policies,
-		certutilBinPath:          certutilBinPath,
 		debugProtocol:            flags.MustBool("chromium-debug-protocol"),
 
 		outbound:             outbound,
@@ -666,13 +678,8 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 	}
 
 	if policies != nil {
-		for _, warning := range policies.current().warnings() {
+		for _, warning := range policies.policies.warnings() {
 			mod.logger.WarnContext(context.Background(), warning)
-		}
-
-		homeDirPath := homeNSSDatabaseDirPath()
-		if homeDirPath != "" {
-			mod.logger.WarnContext(context.Background(), fmt.Sprintf("Chromium reads the NSS database at %q, as that directory exists, in place of the one Gotenberg fills from the managed policies: the certificates they distrust stay trusted; list your certificates in a policy file at CHROMIUM_MANAGED_POLICIES_DIR_PATH instead", homeDirPath))
 		}
 	}
 
@@ -753,13 +760,6 @@ func (mod *Chromium) Validate() error {
 	_, err = os.Stat(mod.args.hyphenDataDirPath)
 	if os.IsNotExist(err) {
 		return fmt.Errorf("Chromium hyphenation data directory does not exist at %q; check the CHROMIUM_HYPHEN_DATA_DIR_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.hyphenDataDirPath, err)
-	}
-
-	if mod.args.policies != nil {
-		_, err = os.Stat(mod.args.certutilBinPath)
-		if os.IsNotExist(err) {
-			return fmt.Errorf("certutil binary does not exist at %q; check the CERTUTIL_BIN_PATH environment variable (it ships in the Gotenberg image): %w", mod.args.certutilBinPath, err)
-		}
 	}
 
 	return nil

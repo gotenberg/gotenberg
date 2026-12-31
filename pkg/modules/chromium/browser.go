@@ -95,10 +95,8 @@ type browserArguments struct {
 	wsUrlReadTimeout         time.Duration
 	hyphenDataDirPath        string
 	// policies are Chromium's managed policies, nil for none. Every Chromium
-	// gets their certificates in an NSS database that the certutil at
-	// certutilBinPath fills: see [prepareChromiumDataHome].
-	policies        *policySource
-	certutilBinPath string
+	// gets their certificates in an NSS database: see [prepareChromiumHome].
+	policies *policySource
 	// debugProtocol logs every DevTools Protocol message, which carries URLs,
 	// cookies and header values whole.
 	debugProtocol bool
@@ -149,11 +147,11 @@ type chromiumBrowser struct {
 	ctx                context.Context
 	cancelFunc         context.CancelFunc
 	userProfileDirPath string
-	// dataHomeDirPath is the XDG_DATA_HOME of the Chromium that runs, "" when
-	// it keeps the one of Gotenberg. Set by Start.
-	dataHomeDirPath string
-	ctxMu           sync.RWMutex
-	isStarted       atomic.Bool
+	// homeDirPath is the HOME of the Chromium that runs, "" when it keeps the
+	// one of Gotenberg. Set by Start.
+	homeDirPath string
+	ctxMu       sync.RWMutex
+	isStarted   atomic.Bool
 	// lifecycleMu serializes Start and Stop, so that a shutdown never
 	// interleaves with a restart on the shared pinning proxy.
 	// See https://github.com/gotenberg/gotenberg/issues/1599.
@@ -227,7 +225,7 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 			logger.ErrorContext(context.Background(), fmt.Sprintf("remove Chromium's user profile directory after a failed start: %s", rmErr))
 		}
 		b.userProfileDirPath = ""
-		b.dataHomeDirPath = ""
+		b.homeDirPath = ""
 	}()
 
 	err = os.Symlink(b.arguments.hyphenDataDirPath, fmt.Sprintf("%s/hyphen-data", b.userProfileDirPath))
@@ -235,37 +233,15 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 		return fmt.Errorf("create symlink to hyphen-data directory: %w", err)
 	}
 
-	b.dataHomeDirPath = ""
+	// --chromium-start-timeout bounds the start, from the certificates of the
+	// managed policies to the DevTools handshake.
+	// See https://github.com/gotenberg/gotenberg/issues/524.
+	startCtx, cancelStartTimeout := context.WithTimeout(ctx, b.arguments.wsUrlReadTimeout)
+	defer cancelStartTimeout()
 
-	if b.arguments.policies != nil {
-		// Read again at every start: Chromium's headless shell reads the
-		// certificates once, so a policy file that changes applies to the
-		// next Chromium.
-		policies, changed, refreshErr := b.arguments.policies.refresh()
-		if refreshErr != nil {
-			logger.WarnContext(ctx, fmt.Sprintf("read Chromium's managed policies again: %s; Chromium keeps the certificates of the last read; check the directory at CHROMIUM_MANAGED_POLICIES_DIR_PATH", refreshErr))
-		}
-
-		if changed {
-			logger.InfoContext(ctx, "Chromium's managed policies changed")
-
-			for _, warning := range policies.warnings() {
-				logger.WarnContext(ctx, warning)
-			}
-		}
-
-		if len(policies.certificates) != 0 {
-			logger.DebugContext(ctx, fmt.Sprintf("hand Chromium %d certificate(s) of the managed policies", len(policies.certificates)))
-
-			dataHomeDirPath := filepath.Join(b.userProfileDirPath, chromiumDataHomeDirName)
-
-			err = prepareChromiumDataHome(ctx, dataHomeDirPath, b.arguments.certutilBinPath, policies.certificates)
-			if err != nil {
-				return fmt.Errorf("prepare Chromium's data home: %w", err)
-			}
-
-			b.dataHomeDirPath = dataHomeDirPath
-		}
+	err = b.applyPolicies(startCtx, logger)
+	if err != nil {
+		return fmt.Errorf("apply Chromium's managed policies: %w", err)
 	}
 
 	// The pinning proxy starts first, as Chromium's switches name its address.
@@ -288,12 +264,6 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 			}
 		}()
 	}
-
-	// --chromium-start-timeout bounds the start, from the launch to the
-	// DevTools handshake.
-	// See https://github.com/gotenberg/gotenberg/issues/524.
-	startCtx, cancelStartTimeout := context.WithTimeout(ctx, b.arguments.wsUrlReadTimeout)
-	defer cancelStartTimeout()
 
 	process, err := b.launch(logger, debug)
 	if err != nil {
@@ -398,6 +368,49 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 	return nil
 }
 
+// applyPolicies gives the Chromium that starts a home directory with the
+// certificates of the managed policies. It reads the policy files again if they
+// changed: the headless shell reads the certificates once, so a policy file that
+// changes applies to the next Chromium.
+func (b *chromiumBrowser) applyPolicies(ctx context.Context, logger *slog.Logger) error {
+	b.homeDirPath = ""
+
+	source := b.arguments.policies
+	if source == nil {
+		return nil
+	}
+
+	changed, err := source.refresh(ctx)
+	if err != nil {
+		logger.WarnContext(ctx, fmt.Sprintf("read Chromium's managed policies again: %s; Chromium keeps the certificates of the last read; check the directory at CHROMIUM_MANAGED_POLICIES_DIR_PATH", err))
+	}
+
+	if changed {
+		logger.InfoContext(ctx, "Chromium's managed policies changed")
+
+		for _, warning := range source.policies.warnings() {
+			logger.WarnContext(ctx, warning)
+		}
+	}
+
+	if source.database == nil {
+		return nil
+	}
+
+	logger.DebugContext(ctx, fmt.Sprintf("hand Chromium %d certificate(s) of the managed policies", len(source.policies.certificates)))
+
+	homeDirPath := filepath.Join(b.userProfileDirPath, chromiumHomeDirName)
+
+	err = prepareChromiumHome(homeDirPath, source.database)
+	if err != nil {
+		return fmt.Errorf("prepare Chromium's home directory: %w", err)
+	}
+
+	b.homeDirPath = homeDirPath
+
+	return nil
+}
+
 // chromiumProcess is a Chromium process Gotenberg drives over
 // --remote-debugging-pipe.
 type chromiumProcess struct {
@@ -439,10 +452,10 @@ func (b *chromiumBrowser) launch(logger *slog.Logger, debug *debugLogger) (*chro
 	cmd.Stderr = chromiumOutput
 	// The profile directory goes with Chromium, and the dumps with it.
 	cmd.Env = append(os.Environ(), "BREAKPAD_DUMP_LOCATION="+crashDumpsDirPath(b.userProfileDirPath))
-	if b.dataHomeDirPath != "" {
-		// Chromium opens the NSS database of its data home: see
-		// [prepareChromiumDataHome].
-		cmd.Env = append(cmd.Env, "XDG_DATA_HOME="+b.dataHomeDirPath)
+	if b.homeDirPath != "" {
+		// Chromium opens the NSS database of its home directory: see
+		// [prepareChromiumHome].
+		cmd.Env = append(cmd.Env, chromiumHomeEnvironment(b.homeDirPath)...)
 	}
 	setParentDeathSignal(cmd)
 
@@ -819,7 +832,7 @@ func (b *chromiumBrowser) Stop(logger *slog.Logger) error {
 	b.cancelFunc()
 	b.ctx = nil
 	b.userProfileDirPath = ""
-	b.dataHomeDirPath = ""
+	b.homeDirPath = ""
 	b.isStarted.Store(false)
 
 	// Stop the pinning proxy after Chromium shutdown so that any

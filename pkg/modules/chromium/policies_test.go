@@ -1,6 +1,7 @@
 package chromium
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -83,7 +84,7 @@ func writePolicyFiles(t *testing.T, files map[string]string) string {
 func testPolicySource(t *testing.T, settle time.Duration, files map[string]string) *policySource {
 	t.Helper()
 
-	source, err := newPolicySource(writePolicyFiles(t, files))
+	source, err := newPolicySource(context.Background(), writePolicyFiles(t, files), fakeCertutil(t, ""))
 	if err != nil {
 		t.Fatalf("create policy source: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestReadManagedPolicies(t *testing.T) {
 		{
 			scenario: "a distrusted certificate",
 			files:    map[string]string{"policy.json": testPolicy(policyCADistrustedCertificates, first)},
-			expect:   []policyCertificate{{der: first, trust: nssTrustDistrusted}},
+			expect:   []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}},
 		},
 		{
 			scenario: "the three policies, across files",
@@ -128,9 +129,9 @@ func TestReadManagedPolicies(t *testing.T) {
 				"c.json": testPolicy(policyCAHintCertificates, first),
 			},
 			expect: []policyCertificate{
-				{der: first, trust: nssTrustHint},
-				{der: second, trust: nssTrustTrusted},
-				{der: third, trust: nssTrustDistrusted},
+				{name: "certificate 1 of " + policyCADistrustedCertificates, der: third, trust: nssTrustDistrusted},
+				{name: "certificate 1 of " + policyCACertificates, der: second, trust: nssTrustTrusted},
+				{name: "certificate 1 of " + policyCAHintCertificates, der: first, trust: nssTrustHint},
 			},
 		},
 		{
@@ -139,7 +140,7 @@ func TestReadManagedPolicies(t *testing.T) {
 				"a.json": testPolicy(policyCADistrustedCertificates, first),
 				"b.json": testPolicy(policyCADistrustedCertificates, second),
 			},
-			expect: []policyCertificate{{der: second, trust: nssTrustDistrusted}},
+			expect: []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: second, trust: nssTrustDistrusted}},
 		},
 		{
 			scenario: "a certificate of a hint and of a trust policy is trusted",
@@ -147,7 +148,7 @@ func TestReadManagedPolicies(t *testing.T) {
 				"a.json": testPolicy(policyCAHintCertificates, first),
 				"b.json": testPolicy(policyCACertificates, first),
 			},
-			expect: []policyCertificate{{der: first, trust: nssTrustTrusted}},
+			expect: []policyCertificate{{name: "certificate 1 of " + policyCACertificates, der: first, trust: nssTrustTrusted}},
 		},
 		{
 			scenario: "a certificate of every policy is distrusted",
@@ -156,7 +157,7 @@ func TestReadManagedPolicies(t *testing.T) {
 				"b.json": testPolicy(policyCACertificates, first),
 				"c.json": testPolicy(policyCADistrustedCertificates, first),
 			},
-			expect: []policyCertificate{{der: first, trust: nssTrustDistrusted}},
+			expect: []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}},
 		},
 		{
 			scenario: "a trusted certificate that holds a distrusted key is distrusted",
@@ -165,9 +166,9 @@ func TestReadManagedPolicies(t *testing.T) {
 				"b.json": testPolicy(policyCADistrustedCertificates, first),
 			},
 			expect: []policyCertificate{
-				{der: firstCross, trust: nssTrustDistrusted},
-				{der: second, trust: nssTrustTrusted},
-				{der: first, trust: nssTrustDistrusted},
+				{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted},
+				{name: "certificate 1 of " + policyCACertificates, der: firstCross, trust: nssTrustDistrusted},
+				{name: "certificate 2 of " + policyCACertificates, der: second, trust: nssTrustTrusted},
 			},
 		},
 		{
@@ -175,7 +176,7 @@ func TestReadManagedPolicies(t *testing.T) {
 			files: map[string]string{
 				"policy.json": `{"URLBlocklist": ["example.com"], "CADistrustedCertificates": ["` + encoded(first) + `"], "CACertificatesWithConstraints": []}`,
 			},
-			expect:        []policyCertificate{{der: first, trust: nssTrustDistrusted}},
+			expect:        []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}},
 			expectIgnored: []string{"CACertificatesWithConstraints", "URLBlocklist"},
 		},
 		{
@@ -183,7 +184,7 @@ func TestReadManagedPolicies(t *testing.T) {
 			files: map[string]string{
 				"policy.json": "\xef\xbb\xbf// Distrusted, in ISO 8859-1: refus\xe9s.\n{\n  \"CADistrustedCertificates\": [\n    \"" + encoded(first) + "\", /* first */\n  ],\n}\n",
 			},
-			expect: []policyCertificate{{der: first, trust: nssTrustDistrusted}},
+			expect: []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}},
 		},
 		{
 			scenario: "a file that does not parse is skipped, the others apply",
@@ -194,7 +195,7 @@ func TestReadManagedPolicies(t *testing.T) {
 				"d.json": "{\"CACertificates\": [\"\xff\"]}",
 				"e.json": testPolicy(policyCADistrustedCertificates, first),
 			},
-			expect: []policyCertificate{{der: first, trust: nssTrustDistrusted}},
+			expect: []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}},
 			expectSkipped: []string{
 				`file "a.json": not a JSON object`,
 				`file "b.json": not a JSON object`,
@@ -207,7 +208,7 @@ func TestReadManagedPolicies(t *testing.T) {
 			files: map[string]string{
 				"policy.json": `{"CADistrustedCertificates": "` + encoded(first) + `", "CACertificates": ["` + encoded(second) + `"]}`,
 			},
-			expect:        []policyCertificate{{der: second, trust: nssTrustTrusted}},
+			expect:        []policyCertificate{{name: "certificate 1 of " + policyCACertificates, der: second, trust: nssTrustTrusted}},
 			expectSkipped: []string{"policy CADistrustedCertificates: not a list"},
 		},
 		{
@@ -216,8 +217,8 @@ func TestReadManagedPolicies(t *testing.T) {
 				"policy.json": `{"CADistrustedCertificates": ["` + encoded(first) + `", 5, "not Base64", "` + encoded([]byte("not DER")) + `", "` + encoded(second)[:8] + `\n` + encoded(second)[8:] + `", null, "` + encoded(third) + `"]}`,
 			},
 			expect: []policyCertificate{
-				{der: first, trust: nssTrustDistrusted},
-				{der: third, trust: nssTrustDistrusted},
+				{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted},
+				{name: "certificate 7 of " + policyCADistrustedCertificates, der: third, trust: nssTrustDistrusted},
 			},
 			expectSkipped: []string{"policy CADistrustedCertificates: not a DER certificate in Base64 at position 2, 3, 4, 5, 6"},
 		},
@@ -259,12 +260,12 @@ func TestReadManagedPolicies(t *testing.T) {
 	}
 }
 
-// trusts returns the trust flags of certificates, for the message of a
-// failed test.
+// trusts returns the names and trust flags of certificates, for the message of
+// a failed test.
 func trusts(certificates []policyCertificate) []string {
 	flags := make([]string, len(certificates))
 	for i, certificate := range certificates {
-		flags[i] = certificate.trust
+		flags[i] = certificate.name + " " + certificate.trust
 	}
 
 	return flags
@@ -303,7 +304,7 @@ func TestReadManagedPolicies_readsSymlinksAndSkipsDirectories(t *testing.T) {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
-	expect := []policyCertificate{{der: first, trust: nssTrustDistrusted}}
+	expect := []policyCertificate{{name: "certificate 1 of " + policyCADistrustedCertificates, der: first, trust: nssTrustDistrusted}}
 	if !reflect.DeepEqual(policies.certificates, expect) {
 		t.Errorf("expected the certificate behind the symlink, got %d certificate(s)", len(policies.certificates))
 	}
@@ -623,16 +624,16 @@ func TestPolicySource(t *testing.T) {
 	refresh := func(t *testing.T, source *policySource) (int, bool) {
 		t.Helper()
 
-		policies, changed, err := source.refresh()
+		changed, err := source.refresh(context.Background())
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
 
-		return len(policies.certificates), changed
+		return len(source.policies.certificates), changed
 	}
 
 	t.Run("no directory", func(t *testing.T) {
-		_, err := newPolicySource(filepath.Join(t.TempDir(), "none"))
+		_, err := newPolicySource(context.Background(), filepath.Join(t.TempDir(), "none"), fakeCertutil(t, ""))
 		if err == nil {
 			t.Fatal("expected an error, got none")
 		}
@@ -641,7 +642,7 @@ func TestPolicySource(t *testing.T) {
 	t.Run("files that stay", func(t *testing.T) {
 		source := testPolicySource(t, 0, map[string]string{"policy.json": one})
 
-		if got := len(source.current().certificates); got != 1 {
+		if got := len(source.policies.certificates); got != 1 {
 			t.Fatalf("expected 1 certificate, got %d", got)
 		}
 		if count, changed := refresh(t, source); count != 1 || changed {
@@ -657,7 +658,7 @@ func TestPolicySource(t *testing.T) {
 		if count, changed := refresh(t, source); count != 2 || !changed {
 			t.Fatalf("expected 2 new certificates, got %d, new: %t", count, changed)
 		}
-		if got := len(source.current().certificates); got != 2 {
+		if got := len(source.policies.certificates); got != 2 {
 			t.Errorf("expected 2 certificates, got %d", got)
 		}
 		if count, changed := refresh(t, source); count != 2 || changed {
@@ -699,12 +700,37 @@ func TestPolicySource(t *testing.T) {
 			t.Fatalf("remove directory: %v", err)
 		}
 
-		policies, changed, err := source.refresh()
+		changed, err := source.refresh(context.Background())
 		if err == nil {
 			t.Error("expected an error, got none")
 		}
-		if len(policies.certificates) != 1 || changed {
-			t.Errorf("expected the 1 certificate of the first read, got %d, new: %t", len(policies.certificates), changed)
+		if len(source.policies.certificates) != 1 || changed {
+			t.Errorf("expected the 1 certificate of the first read, got %d, new: %t", len(source.policies.certificates), changed)
+		}
+	})
+
+	t.Run("a file that cannot be read", func(t *testing.T) {
+		source := testPolicySource(t, 0, map[string]string{"policy.json": one})
+		path := filepath.Join(source.dirPath, "policy.json")
+
+		err := os.Remove(path)
+		if err != nil {
+			t.Fatalf("remove policy file: %v", err)
+		}
+
+		err = os.Symlink("nowhere", path)
+		if err != nil {
+			t.Fatalf("create symlink: %v", err)
+		}
+
+		for range 2 {
+			changed, err := source.refresh(context.Background())
+			if err == nil {
+				t.Error("expected an error, got none")
+			}
+			if len(source.policies.certificates) != 1 || changed {
+				t.Errorf("expected the 1 certificate of the first read, got %d, new: %t", len(source.policies.certificates), changed)
+			}
 		}
 	})
 }
