@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/inspector"
@@ -853,6 +855,57 @@ type eventTargetCrashedOptions struct {
 	cancel   context.CancelFunc
 }
 
+// listenForTabCrashed listens for the Target.targetCrashed event of tab, which
+// tells how its renderer ended. [listenForEventTargetCrashed] does not, but it
+// covers a tab that opens, whose ID is yet unknown.
+func listenForTabCrashed(ctx context.Context, logger *slog.Logger, tab target.ID, options eventTargetCrashedOptions) {
+	chromedp.ListenBrowser(ctx, func(ev any) {
+		e, ok := ev.(*target.EventTargetCrashed)
+		if !ok || e.TargetID != tab {
+			return
+		}
+
+		logger.DebugContext(ctx, fmt.Sprintf("the renderer ended: %s, code %d", e.Status, e.ErrorCode))
+
+		options.failures.crash(isTrap(e.ErrorCode))
+		options.cancel()
+	})
+}
+
+// isTrap reports whether code, the wait status of a renderer, is the one of a
+// failed check of Chromium: an instruction that raises SIGTRAP, or SIGILL on
+// some architectures. A renderer the kernel kills for its memory ends with
+// SIGKILL.
+func isTrap(code int64) bool {
+	status := syscall.WaitStatus(code) //nolint:gosec // a wait status fits 32 bits.
+
+	return status.Signaled() && (status.Signal() == syscall.SIGTRAP || status.Signal() == syscall.SIGILL)
+}
+
+// crashReportTimeout bounds how long [awaitCrash] waits.
+const crashReportTimeout = 5 * time.Second
+
+// awaitCrash returns once Chromium reported the crash that made it answer a
+// command with runErr, if there is one. Chromium fails the commands of a tab as
+// soon as it loses the renderer, and reports the crash around the same time:
+// without this wait, the same document would fail as a crash or as the command
+// by chance. ctx ends with the crash.
+func awaitCrash(ctx context.Context, runErr error) {
+	var cdpErr *cdproto.Error
+	if !errors.As(runErr, &cdpErr) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, crashReportTimeout)
+	defer cancel()
+
+	// The renderer answers this command, so a page that crashed does not.
+	err := cdp.Execute(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target), page.CommandGetLayoutMetrics, nil, nil)
+	if err != nil {
+		<-ctx.Done()
+	}
+}
+
 // listenForEventTargetCrashed listens for the Inspector.targetCrashed event,
 // which Chromium sends when the renderer serving the conversion's tab
 // crashes. chromedp enables the Inspector domain on every target but does
@@ -860,13 +913,14 @@ type eventTargetCrashedOptions struct {
 // receives a response and the conversion blocks until the request deadline.
 // Record the crash and cancel the task context so the conversion fails fast
 // instead.
+// It listens while the tab opens, [listenForTabCrashed] from then on.
 // See https://github.com/gotenberg/gotenberg/issues/1640.
 func listenForEventTargetCrashed(ctx context.Context, logger *slog.Logger, options eventTargetCrashedOptions) {
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if _, ok := ev.(*inspector.EventTargetCrashed); ok {
 			logger.DebugContext(ctx, "event EventTargetCrashed fired")
 
-			options.failures.crash()
+			options.failures.crash(false)
 
 			// Cancel the task context so the in-flight CDP command aborts
 			// immediately instead of waiting for a response the crashed

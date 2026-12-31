@@ -812,6 +812,10 @@ Feature: /forms/chromium/convert/html
       | files        | testdata/page-1-html/index.html                                                     | file  |
       | downloadFrom | [{"url":"{helper}/canary-page/testdata/canary-header-stylesheet-html/header.html"}] | field |
     Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Chromium failed to print the PDF: it cannot load the style sheets, fonts or links of 'header.html'. Write the styles in a <style> tag, embed the fonts as data URIs, and remove the other <link> tags
+      """
     Then the helper server should NOT have received a canary request
 
   # Chromium's headless shell reads no policy file. Gotenberg hands it the

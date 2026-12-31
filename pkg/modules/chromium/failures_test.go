@@ -1,6 +1,7 @@
 package chromium
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto"
+	"github.com/chromedp/cdproto/page"
 
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 	"github.com/gotenberg/gotenberg/v9/pkg/modules/api"
@@ -20,7 +22,7 @@ func TestConversionFailures_err(t *testing.T) {
 	// that take priority over the expected one.
 	all := func() *conversionFailures {
 		f := new(conversionFailures)
-		f.crash()
+		f.crash(false)
 		f.denyWebSocket(errWebSocketDenied)
 		f.denyMainPage(errMainPageDenied)
 		f.failMainPageStatus(errors.New("500: Internal Server Error"))
@@ -161,6 +163,63 @@ func TestConversionFailures_err(t *testing.T) {
 			}
 			if !errors.Is(err, tc.expect) {
 				t.Fatalf("expected %v, got %v", tc.expect, err)
+			}
+		})
+	}
+}
+
+// TestConversionFailures_err_templateCrash checks that a print blames its
+// header or footer only for a renderer that ended on a failed check: killed, or
+// failing for another reason, the same request may succeed once retried.
+func TestConversionFailures_err_templateCrash(t *testing.T) {
+	canceled := fmt.Errorf("print to PDF: %w", context.Canceled)
+	template := fmt.Errorf("print to PDF: %w", withLoadingTemplates(context.Canceled, &page.PrintToPDFParams{HeaderTemplate: `<link rel="stylesheet" href="https://cdn/a.css">`}))
+	late := fmt.Errorf("%w: %w", context.DeadlineExceeded, template)
+
+	for _, tc := range []struct {
+		scenario       string
+		crashed        bool
+		trapped        bool
+		runErr         error
+		expectTemplate bool
+		expect         error
+	}{
+		{scenario: "a failed check with such a template", crashed: true, trapped: true, runErr: template, expectTemplate: true},
+		{scenario: "a failed check without one", crashed: true, trapped: true, runErr: canceled, expect: ErrChromiumCrashed},
+		{scenario: "a killed renderer with one", crashed: true, runErr: template, expect: ErrChromiumCrashed},
+		{scenario: "a deadline with one", runErr: late, expect: context.DeadlineExceeded},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			f := new(conversionFailures)
+			if tc.crashed {
+				f.crash(tc.trapped)
+			}
+
+			err := f.err(tc.runErr, false, false)
+
+			if tc.expect != nil && !errors.Is(err, tc.expect) {
+				t.Errorf("expected %v, got %v", tc.expect, err)
+			}
+
+			var crash *templateCrashError
+			if got := errors.As(err, &crash); got != tc.expectTemplate {
+				t.Fatalf("template crash = %t, want %t: %v", got, tc.expectTemplate, err)
+			}
+			if !tc.expectTemplate {
+				return
+			}
+
+			if got := chromiumErrorType(err); got != gotenberg.ErrorTypeInvalidInput {
+				t.Errorf("error type = %q, want %q", got, gotenberg.ErrorTypeInvalidInput)
+			}
+
+			var httpErr api.HttpError
+			if !errors.As(handleChromiumError(err, Options{}, 30*time.Second), &httpErr) {
+				t.Fatalf("no HTTP error for %v", err)
+			}
+			status, message := httpErr.HttpError()
+			if status != http.StatusBadRequest || !strings.Contains(message, "'header.html'") || strings.Contains(message, "'footer.html'") {
+				t.Errorf("got %d %q, want a 400 that names header.html alone", status, message)
 			}
 		})
 	}

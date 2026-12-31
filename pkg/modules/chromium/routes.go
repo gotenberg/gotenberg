@@ -1083,6 +1083,14 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		)
 	}
 
+	var templateCrash *templateCrashError
+	if errors.As(err, &templateCrash) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, templateCrash.message()),
+		)
+	}
+
 	if errors.Is(err, ErrChromiumCrashed) {
 		return api.WrapError(
 			err,

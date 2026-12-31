@@ -1072,12 +1072,14 @@ func chromiumErrorType(err error) string {
 	var headerRefused *headerRefusedError
 	var fieldRefused *fieldRefusedError
 	var missingFonts *missingFontsError
+	var templateCrash *templateCrashError
 
 	switch {
 	case errors.As(err, &cookieRefused),
 		errors.As(err, &headerRefused),
 		errors.As(err, &fieldRefused),
-		errors.As(err, &missingFonts):
+		errors.As(err, &missingFonts),
+		errors.As(err, &templateCrash):
 		return gotenberg.ErrorTypeInvalidInput
 	case errors.Is(err, ErrWaitTimeout):
 		return gotenberg.ErrorTypeTimeout
