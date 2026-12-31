@@ -256,9 +256,11 @@ COPY --link build/licenses/chromium-hyphen-data /usr/share/doc/chromium-hyphen-d
 # See https://emudhra.we-have-a-problem.com.
 COPY --link build/chromium-policies /etc/chromium/policies/managed
 
-# Debian's /usr/bin/chromium-headless-shell is a shell script that does not
-# exec the binary, which would leave a shell between Gotenberg and Chromium.
-ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
+# Debian's /usr/bin/chromium-headless-shell does not exec the binary, which
+# would leave a shell between Gotenberg and Chromium. This one does.
+COPY --link --chmod=755 build/chromium-headless-shell.sh /opt/gotenberg/chromium-headless-shell
+
+ENV CHROMIUM_BIN_PATH=/opt/gotenberg/chromium-headless-shell
 ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
 ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
@@ -268,8 +270,8 @@ ENV LOK_BIN_PATH=/usr/bin/lok
 # The headless shell looks for its hyphenation dictionaries next to its binary.
 # They sit in a directory named after their version: test fails the build if
 # the link leads to none.
-RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data" \
-    && test -f "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data/manifest.json"
+RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ /usr/lib/chromium/hyphen-data \
+    && test -f /usr/lib/chromium/hyphen-data/manifest.json
 
 # Capture Chromium, LibreOffice and lok versions now that they are installed.
 RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" chromium "$CHROMIUM_BIN_PATH" --version \
@@ -278,6 +280,14 @@ RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" chromi
 
 USER gotenberg
 WORKDIR /home/gotenberg
+
+# Print a page, so that no image ships a Chromium that starts but converts
+# nothing: Chromium exits with 0 even then, hence the test. --no-sandbox and
+# --no-zygote are Gotenberg's own switches.
+RUN dir="$(mktemp -d)" \
+    && HOME="$dir" timeout 300 "$CHROMIUM_BIN_PATH" --no-sandbox --no-zygote --disable-dev-shm-usage --user-data-dir="$dir" --print-to-pdf="$dir/check.pdf" "data:text/html,check" \
+    && test -s "$dir/check.pdf" \
+    && rm -rf "$dir"
 
 # Default API port.
 EXPOSE 3000
@@ -340,9 +350,11 @@ COPY --link build/licenses/chromium-hyphen-data /usr/share/doc/chromium-hyphen-d
 # See https://emudhra.we-have-a-problem.com.
 COPY --link build/chromium-policies /etc/chromium/policies/managed
 
-# Debian's /usr/bin/chromium-headless-shell is a shell script that does not
-# exec the binary, which would leave a shell between Gotenberg and Chromium.
-ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
+# Debian's /usr/bin/chromium-headless-shell does not exec the binary, which
+# would leave a shell between Gotenberg and Chromium. This one does.
+COPY --link --chmod=755 build/chromium-headless-shell.sh /opt/gotenberg/chromium-headless-shell
+
+ENV CHROMIUM_BIN_PATH=/opt/gotenberg/chromium-headless-shell
 ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
 ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
@@ -350,14 +362,22 @@ ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 # The headless shell looks for its hyphenation dictionaries next to its binary.
 # They sit in a directory named after their version: test fails the build if
 # the link leads to none.
-RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data" \
-    && test -f "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data/manifest.json"
+RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ /usr/lib/chromium/hyphen-data \
+    && test -f /usr/lib/chromium/hyphen-data/manifest.json
 
 # Capture the Chromium version now that it is installed.
 RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" chromium "$CHROMIUM_BIN_PATH" --version
 
 USER gotenberg
 WORKDIR /home/gotenberg
+
+# Print a page, so that no image ships a Chromium that starts but converts
+# nothing: Chromium exits with 0 even then, hence the test. --no-sandbox and
+# --no-zygote are Gotenberg's own switches.
+RUN dir="$(mktemp -d)" \
+    && HOME="$dir" timeout 300 "$CHROMIUM_BIN_PATH" --no-sandbox --no-zygote --disable-dev-shm-usage --user-data-dir="$dir" --print-to-pdf="$dir/check.pdf" "data:text/html,check" \
+    && test -s "$dir/check.pdf" \
+    && rm -rf "$dir"
 
 # Default API port.
 EXPOSE 3000
