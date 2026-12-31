@@ -125,7 +125,9 @@ func applyDefaultEnv(env map[string]string) map[string]string {
 // host-side webhook and static file server through the host.docker.internal
 // alias below, so a per-scenario network would carry no traffic while still
 // consuming one of Docker's predefined subnets.
-func startGotenbergContainer(ctx context.Context, env map[string]string) (testcontainers.Container, error) {
+//
+// files are copied into the container before it starts.
+func startGotenbergContainer(ctx context.Context, env map[string]string, files ...testcontainers.ContainerFile) (testcontainers.Container, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -153,6 +155,7 @@ func startGotenbergContainer(ctx context.Context, env map[string]string) (testco
 		},
 		WaitingFor: wait.ForHTTP(healthPath),
 		Env:        env,
+		Files:      files,
 	}
 
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{

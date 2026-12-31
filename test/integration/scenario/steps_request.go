@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cucumber/godog"
+	"github.com/testcontainers/testcontainers-go"
 )
 
 func (s *scenario) iHaveADefaultGotenbergContainer(ctx context.Context) error {
@@ -50,6 +52,30 @@ func (s *scenario) iHaveAGotenbergContainerWithTheFollowingEnvironmentVariables(
 	return nil
 }
 
+// iHaveAGotenbergContainerWithTheFollowingManagedPolicyFiles starts a
+// container with Chromium policy files next to the one of the image: rows of
+// name and content.
+func (s *scenario) iHaveAGotenbergContainerWithTheFollowingManagedPolicyFiles(ctx context.Context, filesTable *godog.Table) error {
+	var files []testcontainers.ContainerFile
+	for _, row := range filesTable.Rows {
+		content, err := s.expand(row.Cells[1].Value)
+		if err != nil {
+			return err
+		}
+		files = append(files, testcontainers.ContainerFile{
+			Reader:            strings.NewReader(content),
+			ContainerFilePath: "/etc/chromium/policies/managed/" + row.Cells[0].Value,
+			FileMode:          0o644,
+		})
+	}
+	c, err := startGotenbergContainer(ctx, nil, files...)
+	if err != nil {
+		return fmt.Errorf("create Gotenberg container: %s", err)
+	}
+	s.gotenbergContainer = c
+	return nil
+}
+
 func (s *scenario) iHaveAServer(ctx context.Context) error {
 	// One server serves every request of a scenario. Starting another would
 	// leak the first one's listener and goroutines.
@@ -71,8 +97,9 @@ func (s *scenario) iHaveAServer(ctx context.Context) error {
 }
 
 // expand replaces the helper server tokens of a table cell: {helper} with the
-// URL Gotenberg reaches the helper server at, and {helper-host} with its host
-// and port. A cell with a token needs the helper server started first, which
+// URL Gotenberg reaches the helper server at, {helper-host} with its host and
+// port, {helper-tls} with its URL over HTTPS, and {helper-ca} with the
+// certificate authority of that URL, DER in Base64. A cell with a token needs the helper server started first, which
 // for an environment variable means before the Gotenberg container.
 func (s *scenario) expand(value string) (string, error) {
 	if !strings.Contains(value, "{helper") {
@@ -83,9 +110,11 @@ func (s *scenario) expand(value string) (string, error) {
 		return "", fmt.Errorf("%q needs the helper server: add \"I have a webhook server\" before this step", value)
 	}
 
-	host := fmt.Sprintf("host.docker.internal:%d", s.hostPort)
+	host := fmt.Sprintf("%s:%d", helperHost, s.hostPort)
 	value = strings.ReplaceAll(value, "{helper-host}", host)
 	value = strings.ReplaceAll(value, "{helper}", "http://"+host)
+	value = strings.ReplaceAll(value, "{helper-tls}", fmt.Sprintf("https://%s:%d", helperHost, s.server.tlsPort))
+	value = strings.ReplaceAll(value, "{helper-ca}", base64.StdEncoding.EncodeToString(s.server.ca))
 
 	return value, nil
 }

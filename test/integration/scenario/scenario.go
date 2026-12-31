@@ -124,6 +124,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	})
 	ctx.Given(`^I have a default Gotenberg container$`, s.iHaveADefaultGotenbergContainer)
 	ctx.Given(`^I have a Gotenberg container with the following environment variable\(s\):$`, s.iHaveAGotenbergContainerWithTheFollowingEnvironmentVariables)
+	ctx.Given(`^I have a Gotenberg container with the following managed policy file\(s\):$`, s.iHaveAGotenbergContainerWithTheFollowingManagedPolicyFiles)
 	ctx.Given(`^I have a (webhook|static) server$`, s.iHaveAServer)
 	ctx.When(`^I make a "(GET|HEAD)" request to Gotenberg at the "([^"]*)" endpoint$`, s.iMakeARequestToGotenberg)
 	ctx.When(`^I make a "(GET|HEAD)" request to Gotenberg at the "([^"]*)" endpoint with the following header\(s\):$`, s.iMakeARequestToGotenbergWithTheFollowingHeaders)

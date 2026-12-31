@@ -820,7 +820,7 @@ Feature: /forms/chromium/convert/html
 
   # Chromium's headless shell reads no policy file. Gotenberg hands it the
   # certificates of the managed policies the image ships, through an NSS
-  # database that certutil fills: a failure there fails the conversion.
+  # database that certutil fills: a failure there stops the startup.
   Scenario: POST /forms/chromium/convert/html (Managed policies)
     Given I have a Gotenberg container with the following environment variable(s):
       | LOG_LEVEL | debug |

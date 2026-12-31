@@ -509,6 +509,47 @@ Feature: /forms/chromium/convert/url
     Then the Gotenberg container should log the following entries:
       | "url":"http://127.0.0.1:9999/redirected","rule":"allow-list" |
 
+  # Control for the managed policy scenarios below: Chromium refuses the
+  # certificate authority of the helper server unless a policy lists it.
+  Scenario: POST /forms/chromium/convert/url (Unknown certificate authority)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper-tls}/html/testdata/page-1-html/index.html | field |
+    Then the response status code should be 400
+    Then the response body should contain string:
+      """
+      net::ERR_CERT_AUTHORITY_INVALID
+      """
+
+  Scenario: POST /forms/chromium/convert/url (Certificate authority of a managed policy)
+    Given I have a static server
+    Given I have a Gotenberg container with the following managed policy file(s):
+      | corporate.json | {"CACertificates": ["{helper-ca}"]} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                       | {helper-tls}/html/testdata/page-1-html/index.html | field  |
+      | Gotenberg-Output-Filename | foo                                               | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Page 1
+      """
+
+  # The last file that sets a policy wins: this one comes after the file of the
+  # image.
+  Scenario: POST /forms/chromium/convert/url (Distrusted certificate authority of a managed policy)
+    Given I have a static server
+    Given I have a Gotenberg container with the following managed policy file(s):
+      | corporate.json | {"CACertificates": ["{helper-ca}"]}           |
+      | refused.json   | {"CADistrustedCertificates": ["{helper-ca}"]} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper-tls}/html/testdata/page-1-html/index.html | field |
+    Then the response status code should be 400
+    Then the response body should contain string:
+      """
+      net::ERR_CERT_AUTHORITY_INVALID
+      """
+
   # Control for the canary scenarios below: with no filter in the way, the
   # canary page's resources reach the helper server. Without it, a canary
   # that stays silent could mean a broken page, not a working filter.
