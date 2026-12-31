@@ -58,7 +58,11 @@ import (
 // IsolateSandboxedIframes would give a sandboxed srcdoc iframe a process of its
 // own, which Chromium does not start paused: it would run before its filters,
 // see [filterFrame].
-const chromiumDisableFeatures = "site-per-process,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying,SpareRendererForSitePerProcess"
+//
+// DefaultSiteInstanceGroups would give a process of its own to a web page in an
+// iframe of a page loaded from a file:// URL, as the HTML and Markdown routes
+// load theirs. The headless shell prints an iframe of another process blank.
+const chromiumDisableFeatures = "site-per-process,DefaultSiteInstanceGroups,IsolateSandboxedIframes,Translate,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup,OptimizationHints,OptimizationTargetPrediction,NetworkTimeServiceQuerying,SpareRendererForSitePerProcess"
 
 // chromiumGaiaUrl replaces Chromium's Google sign-in URL with a closed
 // loopback port. No feature switch stops the ListAccounts calls Chromium

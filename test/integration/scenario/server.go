@@ -194,6 +194,16 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 		s.recordRequest(&s.page, c.Request())
 		return c.HTML(http.StatusOK, `<html><body><p>Framed</p><iframe src="/missing"></iframe></body></html>`)
 	})
+	// Asked for through the proxy of Gotenberg, any host leads here: the iframe
+	// is a web page of another site.
+	srv.GET("/framed", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		return c.HTML(http.StatusOK, "<html><body><p>Remote frame</p></body></html>")
+	})
+	srv.GET("/iframe-remote", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		return c.HTML(http.StatusOK, `<html><body><p>Page</p><iframe src="http://192.0.2.2:8080/framed"></iframe></body></html>`)
+	})
 	// An iframe whose page refuses framing is a resource: Chromium blocks it
 	// with net::ERR_BLOCKED_BY_RESPONSE and leaves it blank.
 	srv.GET("/refuses-framing", func(c *echo.Context) error {

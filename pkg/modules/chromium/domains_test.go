@@ -92,7 +92,7 @@ func TestChromiumBrowser_live_chattyPage(t *testing.T) {
 			page:     `<iframe srcdoc='` + chatter + `'></iframe>`,
 		},
 		{
-			scenario: "console messages of an iframe with a process of its own",
+			scenario: "console messages of a web page in an iframe",
 			page:     `<iframe src="` + server.URL + `"></iframe>`,
 		},
 		{

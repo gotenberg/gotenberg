@@ -1095,6 +1095,20 @@ Feature: /forms/chromium/convert/html
       | inline     |
       | cross-site |
 
+  # The headless shell prints an iframe of another process blank.
+  Scenario: POST /forms/chromium/convert/html (Remote Iframe)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/remote-frame-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Remote frame
+      """
+
   # A script leads the page to a refused address: Chromium would print its own
   # error page.
   @chromium-ssrf

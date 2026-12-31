@@ -705,6 +705,20 @@ Feature: /forms/chromium/convert/url
       Chromium returned net::ERR_UNSAFE_PORT: loading failed
       """
 
+  # The helper server stands for the proxy: the iframe is a page of another site.
+  Scenario: POST /forms/chromium/convert/url (Remote Iframe)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                       | http://192.0.2.1:8080/iframe-remote | field  |
+      | Gotenberg-Output-Filename | foo                                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      Remote frame
+      """
+
   # An iframe whose page refuses framing is a resource too: the conversion
   # leaves it blank, as Chrome does, unless resource loading failures fail it.
   Scenario: POST /forms/chromium/convert/url (Iframe Refusing Framing)
