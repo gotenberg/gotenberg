@@ -2,7 +2,10 @@
 <html>
   <body>
     <script>
-      fetch("{canary}/" + location.search.slice(1)).catch(() => {});
+      // With keepalive, the request outlives an iframe the page removes.
+      fetch("{canary}/" + location.search.slice(1), { keepalive: true }).catch(
+        () => {},
+      );
       parent.postMessage(location.search, "*");
       addEventListener("pagehide", () =>
         fetch("{canary}/closing-frame", { keepalive: true }),
