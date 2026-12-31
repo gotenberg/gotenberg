@@ -1115,6 +1115,14 @@ func handleChromiumError(err error, options Options, limit time.Duration) error 
 		)
 	}
 
+	// Only the URL routes navigate to a file that is not a page.
+	if errors.Is(err, errMainPageDownload) {
+		return api.WrapError(
+			err,
+			api.NewSentinelHttpError(http.StatusBadRequest, "Invalid form data: form field 'url' is invalid: the address leads to a file to download, not to a page. For a PDF, send the address in the form field 'downloadFrom' of a /forms/pdf route"),
+		)
+	}
+
 	var cookieRefused *cookieRefusedError
 	if errors.As(err, &cookieRefused) {
 		return api.WrapError(

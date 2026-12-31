@@ -784,6 +784,10 @@ func emulateLocaleActionFunc(logger *slog.Logger, locale string) chromedp.Action
 // 	}
 // }
 
+// errMainPageDownload happens when the main page is a file Chromium downloads
+// rather than shows, such as an archive or a PDF.
+var errMainPageDownload = errors.New("the main page is a download")
+
 func navigateActionFunc(logger *slog.Logger, url string, skipNetworkIdleEvent, skipNetworkAlmostIdleEvent bool) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		logger.DebugContext(ctx, fmt.Sprintf("navigate to '%s'", gotenberg.RedactURL(url)))
@@ -813,9 +817,14 @@ func navigateActionFunc(logger *slog.Logger, url string, skipNetworkIdleEvent, s
 			logger.DebugContext(ctx, "skipping network almost idle event")
 		}
 
-		_, _, _, _, err := page.Navigate(url).Do(ctx)
+		_, _, _, isDownload, err := page.Navigate(url).Do(ctx)
 		if err != nil {
 			return fmt.Errorf("navigate to '%s': %w", gotenberg.RedactURL(url), err)
+		}
+
+		// The tab stays blank, and none of the events below ever fires.
+		if isDownload {
+			return fmt.Errorf("navigate to '%s': %w", gotenberg.RedactURL(url), errMainPageDownload)
 		}
 
 		err = runBatch(
