@@ -112,3 +112,24 @@ func TestExtraHttpHeaderSelector_Select(t *testing.T) {
 		t.Errorf("without time left: headers = %q", got)
 	}
 }
+
+func TestParseExtraHttpHeader_EmptyScope(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{name: "single empty scope", value: "Bearer tok; scope="},
+		{name: "empty scope after valid scope", value: "Bearer tok; scope=^https://a.test/; scope="},
+		{name: "bare scope key after valid scope", value: "Bearer tok; scope=^https://a.test/; scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseExtraHttpHeader("Authorization", tc.value)
+			if err == nil {
+				t.Fatal("expected an error, got none")
+			}
+			if strings.Contains(err.Error(), "^https://a.test/") {
+				t.Fatalf("error blames the earlier valid scope: %v", err)
+			}
+		})
+	}
+}

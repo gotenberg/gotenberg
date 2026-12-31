@@ -244,7 +244,7 @@ func parseExtraHttpHeader(name, value string) (ExtraHttpHeader, error) {
 
 		_, pattern, _ := strings.Cut(strings.Join(strings.Fields(token), ""), "=")
 		if pattern == "" {
-			return ExtraHttpHeader{}, fmt.Errorf("invalid scope '%s' for header '%s'", scope, name)
+			return ExtraHttpHeader{}, fmt.Errorf("invalid scope '%s' for header '%s': provide a regex pattern after 'scope='", strings.TrimSpace(token), name)
 		}
 		scope = pattern
 	}
