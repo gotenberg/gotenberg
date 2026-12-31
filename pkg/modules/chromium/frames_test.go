@@ -160,8 +160,15 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 			err = b.do(ctx, logger, url, options, newNetworkAggregate(), chromedp.Tasks{
 				network.Enable(),
 				fetch.Enable(),
+				// As in a conversion: with the DOM domain on, chromedp asks a
+				// page that loops for its document, and holds the conversion
+				// until the tab's own deadline.
+				disableUnusedDomains(false),
 				chromedp.Navigate(url),
-				chromedp.WaitVisible("#never"),
+				chromedp.ActionFunc(func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}),
 			})
 			late := time.Since(deadline)
 
