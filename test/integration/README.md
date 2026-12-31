@@ -51,7 +51,8 @@ Available tags:
 
 - `I have a default Gotenberg container`
 - `I have a Gotenberg container with the following environment variable(s):` (table: key | value)
-- `I have a (webhook|static) server`: one helper server per scenario, whichever word is used; a second step reuses it. Besides the webhook and file routes, it answers RFC 3161 timestamp requests at `{helper}/tsa`, and never answers `{helper}/slow`, for timeouts. Its canary routes check that a filter refuses a request before it leaves: `{helper}/canary/<anything>` records every request it receives, whatever its method, `{helper}/canary-redirect/<anything>` redirects to `{helper}/canary/<anything>`, and `{helper}/canary-page/testdata/<path>` serves a fixture with each `{canary}` token replaced by `{helper}/canary`, as Gotenberg reaches it (fixtures cannot hold the helper URL, whose port changes with every scenario)
+- `I have a Gotenberg container with the following managed policy file(s):` (table: filename | content, next to the policy file of the image; `{helper-ca}` stands for the certificate authority of `{helper-tls}`)
+- `I have a (webhook|static) server`: one helper server per scenario, whichever word is used; a second step reuses it. Besides the webhook and file routes, it answers RFC 3161 timestamp requests at `{helper}/tsa`, and never answers `{helper}/slow`, for timeouts. Its canary routes check that a filter refuses a request before it leaves: `{helper}/canary/<anything>` records every request it receives, whatever its method, `{helper}/canary-redirect/<anything>` redirects to `{helper}/canary/<anything>`, and `{helper}/canary-page/testdata/<path>` serves a fixture with each `{canary}` token replaced by `{helper}/canary`, as Gotenberg reaches it (fixtures cannot hold the helper URL, whose port changes with every scenario). It answers the same routes over HTTPS at `{helper-tls}`, with a certificate of an authority no browser knows
 
 ### When (action)
 

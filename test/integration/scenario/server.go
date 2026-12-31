@@ -2,9 +2,11 @@ package scenario
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"mime"
 	"net"
@@ -63,6 +65,11 @@ type server struct {
 	// one through a tunnel the filters let open, and the TLS handshake that
 	// follows fails, as the converter does not trust the helper.
 	httpsPort int
+
+	// tlsPort is where the routes answer over HTTPS too, set by start, with a
+	// certificate that ca, the DER of a certificate authority, issued.
+	tlsPort int
+	ca      []byte
 
 	shutdown context.CancelFunc
 	done     chan struct{}
@@ -439,6 +446,23 @@ func (s *server) start(ctx context.Context) (int, error) {
 	s.httpsPort = httpsLn.Addr().(*net.TCPAddr).Port
 	s.mu.Unlock()
 
+	tlsLn, err := listenOutsideEphemeralRange()
+	if err != nil {
+		_ = ln.Close()
+		_ = httpsLn.Close()
+		return 0, err
+	}
+
+	ca, certificate, err := newHelperCertificate()
+	if err != nil {
+		_ = ln.Close()
+		_ = httpsLn.Close()
+		_ = tlsLn.Close()
+		return 0, err
+	}
+	s.tlsPort = tlsLn.Addr().(*net.TCPAddr).Port
+	s.ca = ca
+
 	startConfig := echo.StartConfig{
 		Listener:   ln,
 		HideBanner: true,
@@ -450,6 +474,7 @@ func (s *server) start(ctx context.Context) (int, error) {
 	s.done = make(chan struct{})
 
 	go s.serveHTTPSCanary(serveCtx, httpsLn)
+	go s.serveTLS(serveCtx, tlsLn, certificate)
 
 	go func() {
 		defer close(s.done)
@@ -461,6 +486,26 @@ func (s *server) start(ctx context.Context) (int, error) {
 	}()
 
 	return port, nil
+}
+
+// serveTLS answers the routes over HTTPS on ln, with certificate, until ctx
+// ends.
+func (s *server) serveTLS(ctx context.Context, ln net.Listener, certificate tls.Certificate) {
+	srv := &http.Server{
+		Handler:           s.srv,
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
+		ReadHeaderTimeout: 30 * time.Second,
+		// A browser that refuses the certificate is what some scenarios want.
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+
+	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
+	defer stop()
+
+	err := srv.ServeTLS(ln, "", "")
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		godog.Log(ctx, err.Error())
+	}
 }
 
 // serveHTTPSCanary records each connection ln accepts as a canary request,
