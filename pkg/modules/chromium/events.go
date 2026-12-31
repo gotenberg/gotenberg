@@ -874,12 +874,12 @@ func listenForTabCrashed(ctx context.Context, logger *slog.Logger, tab target.ID
 
 // isTrap reports whether code, the wait status of a renderer, is the one of a
 // failed check of Chromium: an instruction that raises SIGTRAP, or SIGILL on
-// some architectures. A renderer the kernel kills for its memory ends with
-// SIGKILL.
+// some architectures, or SIGABRT in Debian's build for arm/v7. A renderer the
+// kernel kills for its memory ends with SIGKILL.
 func isTrap(code int64) bool {
 	status := syscall.WaitStatus(code) //nolint:gosec // a wait status fits 32 bits.
 
-	return status.Signaled() && (status.Signal() == syscall.SIGTRAP || status.Signal() == syscall.SIGILL)
+	return status.Signaled() && slices.Contains([]syscall.Signal{syscall.SIGTRAP, syscall.SIGILL, syscall.SIGABRT}, status.Signal())
 }
 
 // crashReportTimeout bounds how long [awaitCrash] waits.
