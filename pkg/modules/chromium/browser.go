@@ -231,8 +231,9 @@ func (b *chromiumBrowser) Start(ctx context.Context, logger *slog.Logger) (err e
 	b.dataHomeDirPath = ""
 
 	if b.arguments.policies != nil {
-		// Read again at every start: Chromium follows its policy files as
-		// they change, see [chromiumBrowser.Stale].
+		// Read again at every start: Chromium's headless shell reads the
+		// certificates once, so a policy file that changes applies to the
+		// next Chromium.
 		policies, changed, refreshErr := b.arguments.policies.refresh()
 		if refreshErr != nil {
 			logger.WarnContext(ctx, fmt.Sprintf("read Chromium's managed policies again: %s; Chromium keeps the certificates of the last read; check the directory at CHROMIUM_MANAGED_POLICIES_DIR_PATH", refreshErr))
@@ -824,24 +825,6 @@ func (b *chromiumBrowser) stopPinningProxy() error {
 	defer cancel()
 
 	return b.pinningProxy.Stop(ctx)
-}
-
-// Stale reports whether Chromium's managed policy files changed since
-// Chromium started. Chromium applies such a change as it runs. Its headless
-// shell reads the certificates of the policies once, so the supervisor
-// restarts it before the next conversion: see [gotenberg.StaleProcess].
-func (b *chromiumBrowser) Stale(logger *slog.Logger) bool {
-	if b.arguments.policies == nil || !b.isStarted.Load() {
-		return false
-	}
-
-	if !b.arguments.policies.stale() {
-		return false
-	}
-
-	logger.DebugContext(context.Background(), "Chromium's managed policy files changed since Chromium started")
-
-	return true
 }
 
 func (b *chromiumBrowser) Healthy(logger *slog.Logger) bool {

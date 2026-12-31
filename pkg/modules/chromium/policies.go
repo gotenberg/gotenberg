@@ -47,11 +47,6 @@ const (
 // Chromium waits as long.
 const policyFilesSettleInterval = 5 * time.Second
 
-// policyFilesCheckInterval is how long Gotenberg trusts its last look at the
-// policy files. A look is a directory listing, before every conversion, and
-// a directory may sit on a slow filesystem.
-const policyFilesCheckInterval = time.Second
-
 // policyCertificate is a certificate a managed policy lists, with the NSS
 // trust flags that stand for that policy.
 type policyCertificate struct {
@@ -498,33 +493,19 @@ func policyFilesStamp(dirPath string) (string, time.Time, error) {
 	return stamp.String(), modifiedAt, nil
 }
 
-// policySource hands out Chromium's managed policies, and follows the policy
-// files as they change.
-//
-// Chromium applies a changed policy file as it runs. Its headless shell reads
-// its NSS database once, so Gotenberg restarts it instead: [policySource.stale]
-// tells when, and [policySource.refresh] reads the files for the Chromium that
-// starts.
+// policySource hands out Chromium's managed policies. A policy file that
+// changes applies to the next Chromium that starts: the headless shell reads
+// its NSS database once.
 type policySource struct {
 	dirPath string
-	// settle is [policyFilesSettleInterval] and checkInterval
-	// [policyFilesCheckInterval], but in tests.
-	settle        time.Duration
-	checkInterval time.Duration
+	// settle is [policyFilesSettleInterval], but in tests.
+	settle time.Duration
 
 	mu sync.Mutex
 	// policies are the policies of the last read, and stamp the state of the
 	// files at that time.
 	policies managedPolicies
 	stamp    string
-	// pendingStamp is the last state of the files that differs from stamp,
-	// first seen at pendingSince.
-	pendingStamp string
-	pendingSince time.Time
-	// checkedAt is the time of the last look of [policySource.stale] at the
-	// files, and isStale what it found.
-	checkedAt time.Time
-	isStale   bool
 }
 
 // newPolicySource reads the policy files of dirPath for the first time. It
@@ -541,11 +522,10 @@ func newPolicySource(dirPath string) (*policySource, error) {
 	}
 
 	return &policySource{
-		dirPath:       dirPath,
-		settle:        policyFilesSettleInterval,
-		checkInterval: policyFilesCheckInterval,
-		policies:      policies,
-		stamp:         stamp,
+		dirPath:  dirPath,
+		settle:   policyFilesSettleInterval,
+		policies: policies,
+		stamp:    stamp,
 	}, nil
 }
 
@@ -559,16 +539,12 @@ func (source *policySource) current() managedPolicies {
 
 // refresh reads the policy files again if they changed since the last read
 // and have settled, and returns the policies to apply. It reports whether
-// they are new. When the directory cannot be read, the policies of the last
-// read stay, with an error: the certificates they distrust stay distrusted.
+// they are new. Files that have not settled wait for the next start. When the
+// directory cannot be read, the policies of the last read stay, with an error:
+// the certificates they distrust stay distrusted.
 func (source *policySource) refresh() (managedPolicies, bool, error) {
 	source.mu.Lock()
 	defer source.mu.Unlock()
-
-	// What stale found holds for the Chromium that ran, not for the one that
-	// starts.
-	source.checkedAt = time.Time{}
-	source.isStale = false
 
 	// Before the read: a file that changes during it has a new stamp next
 	// time.
@@ -577,65 +553,24 @@ func (source *policySource) refresh() (managedPolicies, bool, error) {
 		return source.policies, false, err
 	}
 
-	if stamp == source.stamp || !source.settled(stamp, modifiedAt, time.Now()) {
+	if stamp == source.stamp {
 		return source.policies, false, nil
 	}
 
-	source.stamp = stamp
-	source.pendingStamp = ""
+	// A modification time ahead of the clock never settles, so it does not
+	// count.
+	age := time.Since(modifiedAt)
+	if age >= 0 && age < source.settle {
+		return source.policies, false, nil
+	}
 
 	policies, err := readManagedPolicies(source.dirPath)
 	if err != nil {
 		return source.policies, false, err
 	}
 
+	source.stamp = stamp
 	source.policies = policies
 
 	return source.policies, true, nil
-}
-
-// stale reports whether the policy files changed since the last read, and
-// have settled: [policySource.refresh] then reads them. It looks at the files
-// once per check interval, and repeats what it found in between.
-func (source *policySource) stale() bool {
-	source.mu.Lock()
-	defer source.mu.Unlock()
-
-	now := time.Now()
-	if !source.checkedAt.IsZero() && now.Sub(source.checkedAt) < source.checkInterval {
-		return source.isStale
-	}
-
-	source.checkedAt = now
-	source.isStale = false
-
-	stamp, modifiedAt, err := policyFilesStamp(source.dirPath)
-	if err != nil || stamp == source.stamp {
-		// Unreadable is not changed: the policies of the last read stay.
-		source.pendingStamp = ""
-		return false
-	}
-
-	source.isStale = source.settled(stamp, modifiedAt, now)
-
-	return source.isStale
-}
-
-// settled reports whether the policy files, in the state of stamp, have been
-// left alone for the settle interval. The caller holds the lock.
-func (source *policySource) settled(stamp string, modifiedAt, now time.Time) bool {
-	if now.Sub(modifiedAt) >= source.settle {
-		return true
-	}
-
-	// A change of this instant, or a modification time ahead of the clock:
-	// count from the moment the change shows.
-	if stamp != source.pendingStamp {
-		source.pendingStamp = stamp
-		source.pendingSince = now
-
-		return false
-	}
-
-	return now.Sub(source.pendingSince) >= source.settle
 }

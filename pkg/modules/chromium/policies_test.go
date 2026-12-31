@@ -79,8 +79,7 @@ func writePolicyFiles(t *testing.T, files map[string]string) string {
 }
 
 // testPolicySource returns the policy source of a new directory that holds
-// files, with settle as its settle interval. It looks at the files every
-// time.
+// files, with settle as its settle interval.
 func testPolicySource(t *testing.T, settle time.Duration, files map[string]string) *policySource {
 	t.Helper()
 
@@ -89,7 +88,6 @@ func testPolicySource(t *testing.T, settle time.Duration, files map[string]strin
 		t.Fatalf("create policy source: %v", err)
 	}
 	source.settle = settle
-	source.checkInterval = 0
 
 	return source
 }
@@ -639,9 +637,6 @@ func TestPolicySource(t *testing.T) {
 		if got := len(source.current().certificates); got != 1 {
 			t.Fatalf("expected 1 certificate, got %d", got)
 		}
-		if source.stale() {
-			t.Error("expected files that stay not to be stale")
-		}
 		if count, changed := refresh(t, source); count != 1 || changed {
 			t.Errorf("expected the 1 certificate of the first read, got %d, new: %t", count, changed)
 		}
@@ -652,17 +647,11 @@ func TestPolicySource(t *testing.T) {
 
 		write(t, source, two, time.Now().Add(-time.Hour))
 
-		if !source.stale() {
-			t.Fatal("expected changed files to be stale")
-		}
 		if count, changed := refresh(t, source); count != 2 || !changed {
 			t.Fatalf("expected 2 new certificates, got %d, new: %t", count, changed)
 		}
 		if got := len(source.current().certificates); got != 2 {
 			t.Errorf("expected 2 certificates, got %d", got)
-		}
-		if source.stale() {
-			t.Error("expected files that were read not to be stale")
 		}
 		if count, changed := refresh(t, source); count != 2 || changed {
 			t.Errorf("expected the 2 certificates of the last read, got %d, new: %t", count, changed)
@@ -674,72 +663,24 @@ func TestPolicySource(t *testing.T) {
 
 		write(t, source, two, time.Now())
 
-		if source.stale() {
-			t.Error("expected files that just changed not to be stale yet")
-		}
 		if count, changed := refresh(t, source); count != 1 || changed {
 			t.Errorf("expected the 1 certificate of the first read, got %d, new: %t", count, changed)
 		}
 
 		write(t, source, two, time.Now().Add(-2*time.Hour))
 
-		if !source.stale() {
-			t.Error("expected files left alone for the settle interval to be stale")
+		if count, changed := refresh(t, source); count != 2 || !changed {
+			t.Errorf("expected 2 new certificates once the settle interval passed, got %d, new: %t", count, changed)
 		}
 	})
 
 	t.Run("a modification time ahead of the clock", func(t *testing.T) {
-		source := testPolicySource(t, 50*time.Millisecond, map[string]string{"policy.json": one})
+		source := testPolicySource(t, time.Hour, map[string]string{"policy.json": one})
 
 		write(t, source, two, time.Now().Add(time.Hour))
 
-		if source.stale() {
-			t.Error("expected files that just changed not to be stale yet")
-		}
-
-		time.Sleep(100 * time.Millisecond)
-
-		if !source.stale() {
-			t.Fatal("expected the files to be stale once the settle interval passed")
-		}
 		if count, changed := refresh(t, source); count != 2 || !changed {
 			t.Errorf("expected 2 new certificates, got %d, new: %t", count, changed)
-		}
-	})
-
-	t.Run("one look per check interval", func(t *testing.T) {
-		source := testPolicySource(t, 0, map[string]string{"policy.json": one})
-		source.checkInterval = time.Hour
-
-		if source.stale() {
-			t.Fatal("expected files that stay not to be stale")
-		}
-
-		write(t, source, two, time.Now().Add(-time.Hour))
-
-		if source.stale() {
-			t.Error("expected no second look at the files within the check interval")
-		}
-
-		// A start reads the files, whatever the last look found.
-		if count, changed := refresh(t, source); count != 2 || !changed {
-			t.Fatalf("expected 2 new certificates, got %d, new: %t", count, changed)
-		}
-
-		write(t, source, one, time.Now().Add(-2*time.Hour))
-
-		if !source.stale() {
-			t.Fatal("expected a look at the files after a start")
-		}
-
-		write(t, source, two, time.Now().Add(-3*time.Hour))
-		_, _, err := source.refresh()
-		if err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-
-		if source.stale() {
-			t.Error("expected files that were read not to be stale")
 		}
 	})
 
@@ -749,10 +690,6 @@ func TestPolicySource(t *testing.T) {
 		err := os.RemoveAll(source.dirPath)
 		if err != nil {
 			t.Fatalf("remove directory: %v", err)
-		}
-
-		if source.stale() {
-			t.Error("expected an unreadable directory not to be stale")
 		}
 
 		policies, changed, err := source.refresh()
