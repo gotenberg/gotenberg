@@ -69,7 +69,7 @@ func lockBrowserWorkers(ctx, browserCtx context.Context, logger *slog.Logger) er
 
 	chromedp.ListenBrowser(browserCtx, func(ev any) {
 		if e, ok := ev.(*target.EventAttachedToTarget); ok && isPausedWorker(e) {
-			go lockWorker(browserCtx, logger, e.TargetInfo)
+			go lockWorker(browserCtx, logger, e.TargetInfo, nil)
 		}
 	})
 
@@ -82,11 +82,11 @@ func lockBrowserWorkers(ctx, browserCtx context.Context, logger *slog.Logger) er
 }
 
 // listenForWorkers locks with [lockWorker] every worker the target of ctx
-// starts paused, see [pauseChildrenOnStart].
-func listenForWorkers(ctx context.Context, logger *slog.Logger) {
+// starts paused, see [pauseChildrenOnStart]. sessions holds each one.
+func listenForWorkers(ctx context.Context, logger *slog.Logger, sessions *tabSessions) {
 	chromedp.ListenTarget(ctx, func(ev any) {
 		if e, ok := ev.(*target.EventAttachedToTarget); ok && isPausedWorker(e) {
-			go lockWorker(ctx, logger, e.TargetInfo)
+			go lockWorker(ctx, logger, e.TargetInfo, sessions)
 		}
 	})
 }
@@ -110,8 +110,9 @@ func isPausedWorker(ev *target.EventAttachedToTarget) bool {
 // lockWorker blocks file:// URLs on the paused worker info names, makes its
 // own dedicated workers start paused, and then lets it run. The worker's
 // context derives from parent, and ends with the worker or with parent. If a
-// step fails, the worker stays paused: it never runs unlocked.
-func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) {
+// step fails, the worker stays paused: it never runs unlocked. sessions, nil
+// for a worker no page owns, holds the worker until its tab closes.
+func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info, sessions *tabSessions) {
 	workerCtx, cancel := chromedp.NewContext(parent, chromedp.WithTargetID(info.TargetID))
 
 	chromedp.ListenBrowser(workerCtx, func(ev any) {
@@ -120,7 +121,7 @@ func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) 
 			go cancel()
 		}
 	})
-	listenForWorkers(workerCtx, logger)
+	listenForWorkers(workerCtx, logger, sessions)
 
 	err := chromedp.Run(workerCtx,
 		enableNetwork(),
@@ -130,8 +131,14 @@ func lockWorker(parent context.Context, logger *slog.Logger, info *target.Info) 
 		log.Disable(),
 		runtime.Disable(),
 		pauseChildrenOnStart(),
-		runtime.RunIfWaitingForDebugger(),
 	)
+	if err == nil && sessions != nil && !sessions.addWorker(workerCtx) {
+		// The tab is closing.
+		return
+	}
+	if err == nil {
+		err = chromedp.Run(workerCtx, runtime.RunIfWaitingForDebugger())
+	}
 	if err != nil {
 		if parent.Err() == nil {
 			logger.ErrorContext(parent, fmt.Sprintf("lock %s '%s', it stays paused: %s", info.Type, gotenberg.RedactURL(info.URL), err))

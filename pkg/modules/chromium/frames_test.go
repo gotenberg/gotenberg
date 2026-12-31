@@ -69,6 +69,19 @@ func TestTabSessions_block(t *testing.T) {
 		}
 	})
 
+	t.Run("no worker runs once blocked", func(t *testing.T) {
+		sessions := &tabSessions{page: ended}
+		if !sessions.addWorker(ended) {
+			t.Fatal("expected a worker to run before the tab closes")
+		}
+
+		sessions.block(context.Background(), logger)
+
+		if sessions.addWorker(ended) {
+			t.Error("expected no worker to run once the tab closes")
+		}
+	})
+
 	t.Run("waits for the paused requests", func(t *testing.T) {
 		sessions := &tabSessions{page: ended}
 		sessions.paused.Add(1)
@@ -162,9 +175,9 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 	}
 }
 
-// TestChromiumBrowser_live_filteredUntilTheEnd converts pages that send
-// requests the policy refuses until the tab closes, or from iframes they remove.
-// None may reach the server: with a proxy of the operator, no pinning
+// TestChromiumBrowser_live_filteredUntilTheEnd converts pages whose iframes and
+// workers send requests the policy refuses, and go away or run until the tab
+// closes. None may reach the server: with a proxy of the operator, no pinning
 // proxy sees them.
 func TestChromiumBrowser_live_filteredUntilTheEnd(t *testing.T) {
 	const send = `for (let i = 0; i < 5; i++) fetch("{server}/refused", {mode: "no-cors", keepalive: i % 2 == 0}).catch(() => {});`
@@ -210,6 +223,10 @@ for (let i = 0; i < 10; i++) {
 		{scenario: "timer", page: `<script>
 setInterval(() => fetch("{server}/refused", {mode: "no-cors"}).catch(() => {}), 2);
 document.title = "done";
+</script>`},
+		{scenario: "worker", page: `<script>
+const worker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => fetch("{server}/refused", {mode: "no-cors"}).catch(() => {}), 2);postMessage(1)'])));
+worker.onmessage = () => { document.title = "done" };
 </script>`},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
