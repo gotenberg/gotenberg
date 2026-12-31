@@ -1626,6 +1626,18 @@ Feature: /forms/chromium/convert/html
       Invalid form data: form field 'waitDelay' is invalid (got '10s', must be shorter than the API timeout of 5s: raise --api-timeout (API_TIMEOUT) or lower the delay)
       """
 
+  # A script sizes its chart to the window: another size reflows the PDF.
+  Scenario: POST /forms/chromium/convert/html (Window at Load)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/screenshot-viewport-at-load-html/index.html | file   |
+      | Gotenberg-Output-Filename | foo                                                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have the following content at page 1:
+      """
+      viewport: 780x437
+      """
+
   Scenario: POST /forms/chromium/convert/html (Timezone, Locale and Device Scale Factor)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):

@@ -434,6 +434,14 @@ func disableDOMActionFunc() chromedp.ActionFunc {
 	}
 }
 
+// The size of the window a page loads in before it prints: the one Chromium
+// gives it. The headless shell gives 800x600, and a page whose script sizes a
+// chart to the window would then print smaller, as it fits the paper.
+const (
+	pdfWindowWidth  = 780
+	pdfWindowHeight = 437
+)
+
 func setDeviceMetricsOverride(logger *slog.Logger, width, height int, deviceScaleFactor float64) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		logger.DebugContext(ctx, "set device metrics override")
@@ -444,19 +452,6 @@ func setDeviceMetricsOverride(logger *slog.Logger, width, height int, deviceScal
 		}
 
 		return fmt.Errorf("set device metrics override: %w", err)
-	}
-}
-
-// setDeviceScaleFactorActionFunc sets the device scale factor of a page that
-// keeps the size of the window.
-func setDeviceScaleFactorActionFunc(logger *slog.Logger, deviceScaleFactor float64) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
-		if deviceScaleFactor == 0 {
-			logger.DebugContext(ctx, "no device scale factor")
-			return nil
-		}
-
-		return setDeviceMetricsOverride(logger, 0, 0, deviceScaleFactor).Do(ctx)
 	}
 }
 

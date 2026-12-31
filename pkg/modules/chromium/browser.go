@@ -912,7 +912,7 @@ func (b *chromiumBrowser) pdf(ctx context.Context, logger *slog.Logger, url, out
 		emulateTimezoneActionFunc(logger, options.Timezone),
 		emulateLocaleActionFunc(logger, options.Locale),
 		emulateMediaFeaturesActionFunc(logger, options.EmulatedMediaFeatures),
-		setDeviceScaleFactorActionFunc(logger, options.DeviceScaleFactor),
+		setDeviceMetricsOverride(logger, pdfWindowWidth, pdfWindowHeight, options.DeviceScaleFactor),
 		setFontFamiliesActionFunc(logger),
 		navigateActionFunc(logger, url, options.SkipNetworkIdleEvent, options.SkipNetworkAlmostIdleEvent),
 		hideDefaultWhiteBackgroundActionFunc(logger, options.OmitBackground, options.PrintBackground),
