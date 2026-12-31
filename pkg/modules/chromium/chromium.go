@@ -604,7 +604,7 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 			return errors.New("CERTUTIL_BIN_PATH environment variable is not set; set it to the absolute path of the certutil binary, which hands Chromium the certificates of the managed policies at CHROMIUM_MANAGED_POLICIES_DIR_PATH (it ships in the Gotenberg image)")
 		}
 
-		_, err := os.Stat(certutilBinPath)
+		_, err := os.Stat(certutilBinPath) //nolint:gosec
 		if err != nil {
 			return fmt.Errorf("certutil binary at %q is not usable; check the CERTUTIL_BIN_PATH environment variable (it ships in the Gotenberg image): %w", certutilBinPath, err)
 		}
@@ -620,7 +620,7 @@ func (mod *Chromium) Provision(ctx *gotenberg.Context) error {
 			err = &gotenberg.StartTimeoutError{Engine: "chromium", Limit: startTimeout, Err: err}
 		}
 		if err != nil {
-			return fmt.Errorf("Chromium's managed policies at %q do not apply; check the CHROMIUM_MANAGED_POLICIES_DIR_PATH environment variable (the Gotenberg image ships that directory): %w", policiesDirPath, err)
+			return fmt.Errorf("managed policies of Chromium at %q do not apply; check the CHROMIUM_MANAGED_POLICIES_DIR_PATH environment variable (the Gotenberg image ships that directory): %w", policiesDirPath, err)
 		}
 	}
 

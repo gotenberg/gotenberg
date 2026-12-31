@@ -365,11 +365,11 @@ func appendStandardString(standard *[]byte, content []byte, start int) (int, err
 	for i := start + 1; i < len(content); {
 		c := content[i]
 
-		switch {
-		case c == '"':
+		switch c {
+		case '"':
 			*standard = append(*standard, c)
 			return i + 1, nil
-		case c == '\\':
+		case '\\':
 			if i+1 >= len(content) {
 				return 0, errors.New("string without an end")
 			}
@@ -388,7 +388,7 @@ func appendStandardString(standard *[]byte, content []byte, start int) (int, err
 			*standard = append(*standard, `\u00`...)
 			*standard = append(*standard, content[i+2], content[i+3])
 			i += 4
-		case c == '\n' || c == '\r':
+		case '\n', '\r':
 			*standard = fmt.Appendf(*standard, `\u%04x`, c)
 			i++
 		default:
