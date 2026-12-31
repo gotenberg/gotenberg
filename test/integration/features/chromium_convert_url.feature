@@ -115,6 +115,25 @@ Feature: /forms/chromium/convert/url
     Then the server request header "X-Scoped-Header-1" should be ""
     Then the server request header "X-Scoped-Header-2" should be "baz"
 
+  # The headless shell sends no Accept-Language header of its own.
+  Scenario: POST /forms/chromium/convert/url (Accept-Language)
+    Given I have a default Gotenberg container
+    Given I have a static server
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url | {helper}/html/testdata/page-1-html/index.html | field |
+    Then the response status code should be 200
+    Then the server request header "Accept-Language" should be "en-US,en"
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url    | {helper}/html/testdata/page-1-html/index.html | field |
+      | locale | de-DE                                         | field |
+    Then the response status code should be 200
+    Then the server request header "Accept-Language" should contain "de-DE,de"
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url              | {helper}/html/testdata/page-1-html/index.html | field |
+      | extraHttpHeaders | {"Accept-Language":"es"}                      | field |
+    Then the response status code should be 200
+    Then the server request header "Accept-Language" should be "es"
+
   Scenario: POST /forms/chromium/convert/url (Custom HTTP Header Value Starting With Scope)
     Given I have a default Gotenberg container
     Given I have a static server
