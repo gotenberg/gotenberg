@@ -119,7 +119,7 @@ func createNSSDatabase(ctx context.Context, certutilBinPath, dirPath string) (st
 	// Without its keys file: certutil would ask for its password.
 	content, homeErr := os.ReadFile(homePath) //nolint:gosec
 	if homeErr == nil {
-		err := os.WriteFile(path, content, 0o600)
+		err := os.WriteFile(path, content, 0o600) //nolint:gosec
 		if err != nil {
 			return "", fmt.Errorf("copy the NSS database of the home directory: %w", err)
 		}
