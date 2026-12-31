@@ -2,6 +2,7 @@ package chromium
 
 import (
 	"bytes"
+	"context"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -21,7 +21,7 @@ import (
 // The managed policies of Chromium that Gotenberg applies in its place, since
 // Chromium's headless shell reads no policy file. Each lists certificates,
 // DER in Base64, which reach Chromium through its NSS database: see
-// [prepareChromiumDataHome].
+// [buildNSSDatabase].
 const (
 	policyCACertificates           = "CACertificates"
 	policyCAHintCertificates       = "CAHintCertificates"
@@ -50,6 +50,8 @@ const policyFilesSettleInterval = 5 * time.Second
 // policyCertificate is a certificate a managed policy lists, with the NSS
 // trust flags that stand for that policy.
 type policyCertificate struct {
+	// name tells the policy and the position of the certificate in it.
+	name  string
 	der   []byte
 	trust string
 }
@@ -64,6 +66,12 @@ type managedPolicies struct {
 	// ignored are the names of the other policies, sorted. Nothing applies
 	// them.
 	ignored []string
+	// unreadable is the error of the last file Gotenberg could not read, which
+	// may hold any policy. It counts as skipped too.
+	unreadable error
+	// refused holds a warning for each certificate certutil refuses, and for
+	// the NSS database of the home directory when Gotenberg cannot read it.
+	refused []string
 }
 
 // warnings returns what an operator has to know about the policies: what
@@ -79,7 +87,7 @@ func (policies managedPolicies) warnings() []string {
 		warnings = append(warnings, fmt.Sprintf("Chromium's headless shell reads no managed policy, and Gotenberg applies %s, %s and %s alone: the files at CHROMIUM_MANAGED_POLICIES_DIR_PATH also set %s, which nothing applies", policyCACertificates, policyCAHintCertificates, policyCADistrustedCertificates, strings.Join(policies.ignored, ", ")))
 	}
 
-	return warnings
+	return append(warnings, policies.refused...)
 }
 
 // readManagedPolicies reads the policy files of dirPath as Chromium does.
@@ -108,6 +116,7 @@ func readManagedPolicies(dirPath string) (managedPolicies, error) {
 		// symlinks to its files.
 		info, err := os.Stat(path) //nolint:gosec
 		if err != nil {
+			result.unreadable = err
 			result.skipped = append(result.skipped, fmt.Sprintf("file %q: %s", entry.Name(), err))
 			continue
 		}
@@ -117,6 +126,7 @@ func readManagedPolicies(dirPath string) (managedPolicies, error) {
 
 		content, err := os.ReadFile(path) //nolint:gosec
 		if err != nil {
+			result.unreadable = err
 			result.skipped = append(result.skipped, fmt.Sprintf("file %q: %s", entry.Name(), err))
 			continue
 		}
@@ -130,25 +140,20 @@ func readManagedPolicies(dirPath string) (managedPolicies, error) {
 		maps.Copy(policies, file)
 	}
 
-	type certificate struct {
-		der       []byte
-		publicKey string
-		trust     string
-	}
-
-	var certificates []certificate
-	indexes := make(map[string]int)
+	seen := make(map[string]struct{})
 	distrustedKeys := make(map[string]struct{})
 
-	// From the weakest policy to the strongest: a certificate that several
-	// policies list ends up distrusted, as in Chromium.
+	// From the strongest policy to the weakest: a certificate that several
+	// policies list ends up distrusted, as in Chromium. The distrusted ones
+	// come first in the result too, as an NSS database keeps the first of two
+	// certificates with the same issuer and serial number.
 	for _, policy := range []struct {
 		name  string
 		trust string
 	}{
-		{name: policyCAHintCertificates, trust: nssTrustHint},
-		{name: policyCACertificates, trust: nssTrustTrusted},
 		{name: policyCADistrustedCertificates, trust: nssTrustDistrusted},
+		{name: policyCACertificates, trust: nssTrustTrusted},
+		{name: policyCAHintCertificates, trust: nssTrustHint},
 	} {
 		value, ok := policies[policy.name]
 		if !ok {
@@ -176,30 +181,24 @@ func readManagedPolicies(dirPath string) (managedPolicies, error) {
 				distrustedKeys[string(publicKey)] = struct{}{}
 			}
 
-			index, ok := indexes[string(der)]
+			_, ok := seen[string(der)]
 			if ok {
-				certificates[index].trust = policy.trust
 				continue
 			}
+			seen[string(der)] = struct{}{}
 
-			indexes[string(der)] = len(certificates)
-			certificates = append(certificates, certificate{der: der, publicKey: string(publicKey), trust: policy.trust})
+			trust := policy.trust
+			_, ok = distrustedKeys[string(publicKey)]
+			if ok {
+				trust = nssTrustDistrusted
+			}
+
+			result.certificates = append(result.certificates, policyCertificate{name: fmt.Sprintf("certificate %d of %s", i+1, policy.name), der: der, trust: trust})
 		}
 
 		if len(invalid) != 0 {
 			result.skipped = append(result.skipped, fmt.Sprintf("policy %s: not a DER certificate in Base64 at position %s", policy.name, strings.Join(invalid, ", ")))
 		}
-	}
-
-	for _, certificate := range certificates {
-		trust := certificate.trust
-
-		_, distrusted := distrustedKeys[certificate.publicKey]
-		if distrusted {
-			trust = nssTrustDistrusted
-		}
-
-		result.certificates = append(result.certificates, policyCertificate{der: certificate.der, trust: trust})
 	}
 
 	for name := range policies {
@@ -495,21 +494,31 @@ func policyFilesStamp(dirPath string) (string, time.Time, error) {
 // policySource hands out Chromium's managed policies. A policy file that
 // changes applies to the next Chromium that starts: the headless shell reads
 // its NSS database once.
+//
+// It is not safe for concurrent use.
 type policySource struct {
-	dirPath string
+	dirPath         string
+	certutilBinPath string
 	// settle is [policyFilesSettleInterval], but in tests.
 	settle time.Duration
 
-	mu sync.Mutex
-	// policies are the policies of the last read, and stamp the state of the
-	// files at that time.
+	// policies are the policies of the last read, database their certificates,
+	// nil without any, and stamp the state of the files at that time.
 	policies managedPolicies
+	database nssDatabase
 	stamp    string
 }
 
 // newPolicySource reads the policy files of dirPath for the first time. It
-// fails when it cannot read the directory.
-func newPolicySource(dirPath string) (*policySource, error) {
+// fails when it cannot read the directory, or make a database of the
+// certificates.
+func newPolicySource(ctx context.Context, dirPath, certutilBinPath string) (*policySource, error) {
+	source := &policySource{
+		dirPath:         dirPath,
+		certutilBinPath: certutilBinPath,
+		settle:          policyFilesSettleInterval,
+	}
+
 	stamp, _, err := policyFilesStamp(dirPath)
 	if err != nil {
 		return nil, err
@@ -520,56 +529,75 @@ func newPolicySource(dirPath string) (*policySource, error) {
 		return nil, err
 	}
 
-	return &policySource{
-		dirPath:  dirPath,
-		settle:   policyFilesSettleInterval,
-		policies: policies,
-		stamp:    stamp,
-	}, nil
+	if policies.unreadable != nil {
+		// Read again at the next start, whether the files look the same or not.
+		stamp = ""
+	}
+
+	err = source.set(ctx, policies, stamp)
+	if err != nil {
+		return nil, err
+	}
+
+	return source, nil
 }
 
-// current returns the policies of the last read.
-func (source *policySource) current() managedPolicies {
-	source.mu.Lock()
-	defer source.mu.Unlock()
+// set makes the database of the certificates of policies, and replaces the
+// policies of the last read once it is complete.
+func (source *policySource) set(ctx context.Context, policies managedPolicies, stamp string) error {
+	var database nssDatabase
 
-	return source.policies
+	if len(policies.certificates) != 0 {
+		var err error
+		database, policies.refused, err = buildNSSDatabase(ctx, source.certutilBinPath, policies.certificates)
+		if err != nil {
+			return err
+		}
+	}
+
+	source.policies = policies
+	source.database = database
+	source.stamp = stamp
+
+	return nil
 }
 
-// refresh reads the policy files again if they changed since the last read
-// and have settled, and returns the policies to apply. It reports whether
-// they are new. Files that have not settled wait for the next start. When the
-// directory cannot be read, the policies of the last read stay, with an error:
-// the certificates they distrust stay distrusted.
-func (source *policySource) refresh() (managedPolicies, bool, error) {
-	source.mu.Lock()
-	defer source.mu.Unlock()
-
+// refresh reads the policy files again if they changed since the last read and
+// have settled, and reports whether the policies are new. Files that have not
+// settled wait for the next start. On an error, such as a file that cannot be
+// read, the policies of the last read stay: the certificates they distrust stay
+// distrusted.
+func (source *policySource) refresh(ctx context.Context) (bool, error) {
 	// Before the read: a file that changes during it has a new stamp next
 	// time.
 	stamp, modifiedAt, err := policyFilesStamp(source.dirPath)
 	if err != nil {
-		return source.policies, false, err
+		return false, err
 	}
 
 	if stamp == source.stamp {
-		return source.policies, false, nil
+		return false, nil
 	}
 
 	// A modification time ahead of the clock never settles, so it does not
 	// count.
 	age := time.Since(modifiedAt)
 	if age >= 0 && age < source.settle {
-		return source.policies, false, nil
+		return false, nil
 	}
 
 	policies, err := readManagedPolicies(source.dirPath)
 	if err != nil {
-		return source.policies, false, err
+		return false, err
+	}
+	if policies.unreadable != nil {
+		return false, policies.unreadable
 	}
 
-	source.stamp = stamp
-	source.policies = policies
+	err = source.set(ctx, policies, stamp)
+	if err != nil {
+		return false, err
+	}
 
-	return source.policies, true, nil
+	return true, nil
 }
