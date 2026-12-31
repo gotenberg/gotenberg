@@ -202,14 +202,11 @@ LABEL org.opencontainers.image.title="Gotenberg" \
 # Install Chromium's headless shell: the browser of Chromium's old headless
 # mode, built from the same source as Chromium, without the browser UI. It
 # converts with less CPU and memory than Chromium.
-# It looks for its hyphenation dictionaries next to its binary, hence the
-# link to the ones copied below.
-# It reads no policy file either: Gotenberg hands it the certificates of the
-# managed policies with certutil, from libnss3-tools.
+# It reads no policy file: Gotenberg hands it the certificates of the managed
+# policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
-    && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install LibreOffice.
@@ -268,6 +265,12 @@ ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
 ENV LIBREOFFICE_BIN_PATH=/usr/lib/libreoffice/program/soffice.bin
 ENV LOK_BIN_PATH=/usr/bin/lok
 
+# The headless shell looks for its hyphenation dictionaries next to its binary.
+# They sit in a directory named after their version: test fails the build if
+# the link leads to none.
+RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data" \
+    && test -f "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data/manifest.json"
+
 # Capture Chromium, LibreOffice and lok versions now that they are installed.
 RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" chromium "$CHROMIUM_BIN_PATH" --version \
     && bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" libreoffice-api "$LIBREOFFICE_BIN_PATH" --version \
@@ -301,10 +304,8 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
 # Install Chromium's headless shell: the browser of Chromium's old headless
 # mode, built from the same source as Chromium, without the browser UI. It
 # converts with less CPU and memory than Chromium.
-# It looks for its hyphenation dictionaries next to its binary, hence the
-# link to the ones copied below.
-# It reads no policy file either: Gotenberg hands it the certificates of the
-# managed policies with certutil, from libnss3-tools.
+# It reads no policy file: Gotenberg hands it the certificates of the managed
+# policies with certutil, from libnss3-tools.
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
@@ -314,7 +315,6 @@ RUN apt-get update -qq \
         # Wingdings and Webdings substitute, which LibreOffice brings to the
         # other images.
         fonts-opensymbol \
-    && ln -s /opt/gotenberg/chromium-hyphen-data/120.0.6050.0 /usr/lib/chromium/hyphen-data \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # COPY instructions last to maximize cache reuse.
@@ -346,6 +346,12 @@ ENV CHROMIUM_BIN_PATH=/usr/lib/chromium/chromium-headless-shell
 ENV CHROMIUM_MANAGED_POLICIES_DIR_PATH=/etc/chromium/policies/managed
 ENV CERTUTIL_BIN_PATH=/usr/bin/certutil
 ENV CHROMIUM_HYPHEN_DATA_DIR_PATH=/opt/gotenberg/chromium-hyphen-data
+
+# The headless shell looks for its hyphenation dictionaries next to its binary.
+# They sit in a directory named after their version: test fails the build if
+# the link leads to none.
+RUN ln -s "$CHROMIUM_HYPHEN_DATA_DIR_PATH"/*/ "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data" \
+    && test -f "$(dirname "$CHROMIUM_BIN_PATH")/hyphen-data/manifest.json"
 
 # Capture the Chromium version now that it is installed.
 RUN bash /opt/gotenberg/capture-version.sh "$GOTENBERG_VERSIONS_DIR_PATH" chromium "$CHROMIUM_BIN_PATH" --version
