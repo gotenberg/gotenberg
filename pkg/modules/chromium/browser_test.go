@@ -333,6 +333,8 @@ func TestChromiumDisableFeatures(t *testing.T) {
 		"IsolateSandboxedIframes",
 		// The headless shell prints an iframe of another process blank.
 		"DefaultSiteInstanceGroups",
+		// A request sent once the page is gone.
+		"FetchLaterAPI",
 		"Translate",
 		"BlinkGenPropertyTrees",
 		// The address-bar popup WebUI, built even in headless.

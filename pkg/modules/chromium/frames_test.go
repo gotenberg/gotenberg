@@ -162,8 +162,9 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 	}
 }
 
-// TestChromiumBrowser_live_filteredUntilTheEnd converts pages that remove
-// iframes whose requests the policy refuses. None may reach the server: with a proxy of the operator, no pinning
+// TestChromiumBrowser_live_filteredUntilTheEnd converts pages that send
+// requests the policy refuses until the tab closes, or from iframes they remove.
+// None may reach the server: with a proxy of the operator, no pinning
 // proxy sees them.
 func TestChromiumBrowser_live_filteredUntilTheEnd(t *testing.T) {
 	const send = `for (let i = 0; i < 5; i++) fetch("{server}/refused", {mode: "no-cors", keepalive: i % 2 == 0}).catch(() => {});`
@@ -206,6 +207,10 @@ for (let i = 0; i < 10; i++) {
 		{scenario: "web page with Origin-Agent-Cluster", page: removed(`"{server}/frame?header=Origin-Agent-Cluster&value=?1"`)},
 		{scenario: "web page with Document-Isolation-Policy", page: removed(`"{server}/frame?header=Document-Isolation-Policy&value=isolate-and-credentialless"`)},
 		{scenario: "blob page", page: removed(`URL.createObjectURL(new Blob([send], {type: "text/html"}))`)},
+		{scenario: "timer", page: `<script>
+setInterval(() => fetch("{server}/refused", {mode: "no-cors"}).catch(() => {}), 2);
+document.title = "done";
+</script>`},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			b := startLiveBrowser(t, browserArguments{
