@@ -308,6 +308,9 @@ LABEL org.opencontainers.image.title="Gotenberg (Chromium)" \
 RUN apt-get update -qq \
     && apt-get upgrade -yqq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-headless-shell libnss3-tools \
+        # fc-cache and fc-list, for an image that adds fonts to this one.
+        # LibreOffice brings them to the full image.
+        fontconfig \
         # Wingdings and Webdings substitute, which LibreOffice brings to the
         # other images.
         fonts-opensymbol \
