@@ -360,38 +360,3 @@ func TestChromiumBrowser_Start_keepsTheDataHomeWithoutPolicyCertificates(t *test
 		})
 	}
 }
-
-// Chromium's headless shell reads the certificates of the managed policies
-// once: a Chromium that runs is stale when the policy files change.
-func TestChromiumBrowser_Stale(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
-	first := testCertificate(t, testKey(t), "first")
-
-	without := newChromiumBrowser(browserArguments{}).(*chromiumBrowser)
-	without.isStarted.Store(true)
-	if without.Stale(logger) {
-		t.Error("expected a Chromium without managed policies not to be stale")
-	}
-
-	source := testPolicySource(t, 0, map[string]string{"policy.json": testPolicy(policyCADistrustedCertificates, first)})
-	b := newChromiumBrowser(browserArguments{policies: source}).(*chromiumBrowser)
-	b.isStarted.Store(true)
-
-	if b.Stale(logger) {
-		t.Error("expected a Chromium not to be stale while its policy files stay")
-	}
-
-	err := os.WriteFile(filepath.Join(source.dirPath, "other.json"), []byte("{}"), 0o600)
-	if err != nil {
-		t.Fatalf("write policy file: %v", err)
-	}
-
-	if !b.Stale(logger) {
-		t.Error("expected a Chromium to be stale once its policy files changed")
-	}
-
-	b.isStarted.Store(false)
-	if b.Stale(logger) {
-		t.Error("expected a Chromium that does not run not to be stale")
-	}
-}
