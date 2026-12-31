@@ -600,6 +600,10 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		// The headless shell has no popup blocker: it refuses every new
 		// window with this switch, which Chromium ignores.
 		"block-new-web-contents": true,
+		// The languages Chromium asks for by default. The headless shell has
+		// none: it sends no Accept-Language header without this switch. The
+		// locale form field and the extra HTTP headers still win.
+		"accept-lang": "en-US,en",
 		// DevTools over file descriptors 3 and 4, and no port: see
 		// [devToolsPipe].
 		"remote-debugging-pipe": true,
