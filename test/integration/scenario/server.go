@@ -129,6 +129,16 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 		return c.String(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	})
 
+	// A webhook URL that moved, to one that answers 200 to any request.
+	srv.POST("/moved-webhook", func(c *echo.Context) error {
+		_, err := io.Copy(io.Discard, c.Request().Body)
+		if err != nil {
+			return c.String(http.StatusInternalServerError, err.Error())
+		}
+
+		return c.Redirect(http.StatusMovedPermanently, "/canary/moved-webhook")
+	})
+
 	tsa, err := newTimestampAuthority()
 	if err != nil {
 		return nil, fmt.Errorf("create timestamp authority: %w", err)

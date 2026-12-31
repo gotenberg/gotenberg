@@ -180,6 +180,30 @@ Feature: Webhook
       }
       """
 
+  # A 301 or a 302 is followed without the file: the upload fails, even when the
+  # URL it leads to answers 200.
+  Scenario: Webhook URL Answering A Redirect
+    Given I have a default Gotenberg container
+    Given I have a webhook server
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/flatten-form" endpoint with the following form data and header(s):
+      | files                        | testdata/page_1.pdf     | file   |
+      | Gotenberg-Webhook-Url        | {helper}/moved-webhook  | header |
+      | Gotenberg-Webhook-Events-Url | {helper}/webhook/events | header |
+    Then the response status code should be 204
+    Then the webhook event should match JSON:
+      """
+      {
+        "event": "webhook.error",
+        "correlationId": "ignore",
+        "timestamp": "ignore",
+        "error": {
+          "status": 500,
+          "message": "The webhook URL answered 301 Moved Permanently, a redirect that drops the file: use the final URL, or make this one answer 2xx, 307 or 308"
+        }
+      }
+      """
+    Then the helper server should NOT have received a canary request
+
   # A failed conversion in sync mode still answers 204: the outcome goes to the
   # events URL, as in async mode.
   Scenario: Webhook Events URL (Synchronous Error)

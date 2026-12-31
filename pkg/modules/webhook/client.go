@@ -142,8 +142,8 @@ func (c client) send(ctx context.Context, body retryablehttp.ReaderFunc, headers
 
 	// A status the client does not retry, such as a 4xx, comes back as a
 	// response. The attempts before it are not known here.
-	if resp.StatusCode >= http.StatusBadRequest {
-		return deliveryFailure(fmt.Errorf("send '%s' request to '%s': %w", method, redactedURL, &deliveryError{status: resp.Status}))
+	if resp.StatusCode >= http.StatusBadRequest || redirectRefused(resp) {
+		return deliveryFailure(fmt.Errorf("send '%s' request to '%s': %w", method, redactedURL, &deliveryError{status: resp.Status, redirect: redirectRefused(resp)}))
 	}
 
 	// Last piece for calculating the latency.
@@ -170,12 +170,16 @@ type deliveryError struct {
 	// status is the last response's status, such as "500 Internal Server
 	// Error", or empty when the URL could not be reached.
 	status string
+	// redirect tells that status is a redirect [checkRedirect] refused.
+	redirect bool
 	// err is the last transport error, when the URL could not be reached.
 	err error
 }
 
 func (e *deliveryError) Error() string {
 	switch {
+	case e.redirect:
+		return fmt.Sprintf("got status '%s', a redirect that drops the body of the request; use the final URL, or make this one answer 2xx, 307 or 308", e.status)
 	case e.status != "" && e.attempts == 0:
 		return fmt.Sprintf("got status '%s'", e.status)
 	case e.status != "":
@@ -198,6 +202,10 @@ func (e *deliveryError) message() string {
 		after = " after 1 attempt"
 	case e.attempts > 1:
 		after = fmt.Sprintf(" after %d attempts", e.attempts)
+	}
+
+	if e.redirect {
+		return fmt.Sprintf("The webhook URL answered %s, a redirect that drops the file: use the final URL, or make this one answer 2xx, 307 or 308", e.status)
 	}
 
 	if e.status != "" {
@@ -242,6 +250,37 @@ func unreachableReason(err error) string {
 		return "the request timed out"
 	default:
 		return ""
+	}
+}
+
+// checkRedirect is the CheckRedirect of the webhook client. The http package
+// follows a 301 or a 302 with a GET that has no body: the page it leads to may
+// answer 200 while the output is lost. The client then gets the redirect itself
+// (see [redirectRefused]). A 307 and a 308 send the body again, and a 303 says
+// that the request was handled (RFC 9110, section 15.4.4).
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	// The limit and the message of the http package, which
+	// [retryablehttp.DefaultRetryPolicy] matches to not retry.
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+
+	if req.Method != via[len(via)-1].Method && req.Response.StatusCode != http.StatusSeeOther {
+		return http.ErrUseLastResponse
+	}
+
+	return nil
+}
+
+// redirectRefused reports whether resp is a redirect [checkRedirect] refused.
+// The http package also returns a redirect without a Location, which leads
+// nowhere: the URL got the body.
+func redirectRefused(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound:
+		return resp.Header.Get(echo.HeaderLocation) != ""
+	default:
+		return false
 	}
 }
 
@@ -320,10 +359,10 @@ func (c client) sendEvent(ctx context.Context, correlationIdHeader, correlationI
 		}
 	}()
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		err := fmt.Errorf("webhook event: got status '%s'", resp.Status)
+	if resp.StatusCode >= http.StatusBadRequest || redirectRefused(resp) {
+		err := fmt.Errorf("webhook event: %w", &deliveryError{status: resp.Status, redirect: redirectRefused(resp)})
 		_ = gotenberg.SetSpanStatus(span, err, gotenberg.ClassifyError(err))
-		c.logger.ErrorContext(ctx, fmt.Sprintf("send webhook event to '%s': got status '%s'", eventsURL, resp.Status))
+		c.logger.ErrorContext(ctx, fmt.Sprintf("send webhook event to '%s': %s", eventsURL, errors.Unwrap(err)))
 		return
 	}
 
