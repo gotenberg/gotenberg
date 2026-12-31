@@ -606,6 +606,69 @@ func acceptLanguage(locale string) string {
 	return locale + "," + language
 }
 
+// The fonts of the CSS generic families, for every script and for those with
+// their own: the defaults of Chromium on Linux. The headless shell has others:
+// it draws "monospace" with Courier New, and every script with the same fonts.
+//
+// A name after a comma is an alternative: the page takes the first installed.
+var (
+	fontFamilies = &page.FontFamilies{
+		Standard:  "Times New Roman",
+		Fixed:     "Monospace",
+		Serif:     "Times New Roman",
+		SansSerif: "Arial",
+		Cursive:   "Comic Sans MS",
+		Fantasy:   "Impact",
+		Math:      "Latin Modern Math",
+	}
+
+	scriptFontFamilies = []*page.ScriptFontFamilies{
+		{Script: "Jpan", FontFamilies: &page.FontFamilies{
+			Standard:  ",Noto Sans JP,Noto Sans CJK JP,Times New Roman",
+			Fixed:     "Noto Sans Mono CJK JP",
+			Serif:     ",Noto Serif JP,Noto Serif CJK JP,Times New Roman",
+			SansSerif: ",Noto Sans JP,Noto Sans CJK JP,Arial",
+		}},
+		{Script: "Hang", FontFamilies: &page.FontFamilies{
+			Standard:  ",Noto Sans KR,Noto Sans CJK KR,Times New Roman",
+			Serif:     ",Noto Serif KR,Noto Serif CJK KR,Times New Roman",
+			SansSerif: ",Noto Sans KR,Noto Sans CJK KR,Arial",
+		}},
+		{Script: "Hans", FontFamilies: &page.FontFamilies{
+			Standard:  ",Noto Sans SC,Noto Sans CJK SC,Times New Roman",
+			Serif:     ",Noto Serif SC,Noto Serif CJK SC,Times New Roman",
+			SansSerif: ",Noto Sans SC,Noto Sans CJK SC,Arial",
+		}},
+		{Script: "Hant", FontFamilies: &page.FontFamilies{
+			Standard:  ",Noto Sans TC,Noto Sans CJK TC,Times New Roman",
+			Serif:     ",Noto Serif TC,Noto Serif CJK TC,Times New Roman",
+			SansSerif: ",Noto Sans TC,Noto Sans CJK TC,Arial",
+		}},
+		{Script: "Deva", FontFamilies: &page.FontFamilies{
+			Standard:  "Noto Sans Devanagari",
+			Fixed:     "Noto Sans Mono",
+			Serif:     "Noto Serif Devanagari",
+			SansSerif: "Noto Sans Devanagari",
+		}},
+	}
+)
+
+// setFontFamiliesActionFunc sets the fonts of the CSS generic families for a
+// PDF. A screenshot would not keep them: Chromium puts its own back when it
+// captures beyond the viewport, and takes them once per page.
+func setFontFamiliesActionFunc(logger *slog.Logger) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		logger.DebugContext(ctx, "set the fonts of the generic families")
+
+		err := page.SetFontFamilies(fontFamilies).WithForScripts(scriptFontFamilies).Do(ctx)
+		if err != nil {
+			return fmt.Errorf("set font families: %w", err)
+		}
+
+		return nil
+	}
+}
+
 // emulateTimezoneActionFunc sets the time zone of the page.
 func emulateTimezoneActionFunc(logger *slog.Logger, timezone string) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
