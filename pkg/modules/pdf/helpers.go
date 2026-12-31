@@ -238,10 +238,18 @@ func validatePDFDate(field, value string) error {
 		}
 	}
 
-	// The minutes of the offset come after its hours.
+	// Per ISO 32000-1, 7.9.4, timezone offset hours are 00 to 23 and minutes
+	// only follow +HH or -HH, never Z.
+	if m[7] != "" && m[7] != "Z" {
+		hours, err := strconv.Atoi(m[7][1:])
+		if err != nil || hours > 23 {
+			return invalid
+		}
+	}
+
 	if m[8] != "" {
 		n, err := strconv.Atoi(m[8])
-		if m[7] == "" || err != nil || n > 59 {
+		if m[7] == "" || m[7] == "Z" || err != nil || n > 59 {
 			return invalid
 		}
 	}
