@@ -21,13 +21,13 @@ import (
 	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
-// Chromium gives some iframes a process of their own: any web page in a page
-// loaded from a file:// URL, as the HTML and Markdown routes load theirs, and
-// some pages from another site. Such an iframe is a target, and the
-// Fetch domain of the page does not see its requests: the outbound filters, the
-// file:// prefixes, the extra HTTP headers, the user agent and the switch that
-// turns JavaScript off would not apply to it. Gotenberg starts each one paused,
-// sets it up as the page, and only then lets it run.
+// Chromium may give an iframe a process of its own, such as a page from another
+// site. [chromiumDisableFeatures] turns off what does so by default, and an iframe
+// that gets one all the same is a target: the Fetch domain of the page does not see
+// its requests, and the outbound filters, the file:// prefixes, the extra HTTP
+// headers, the user agent and the switch that turns JavaScript off would not
+// apply to it. Gotenberg starts each one paused, sets it up as the page, and only
+// then lets it run.
 
 // frameFilter is what [filterFrame] does to an iframe.
 type frameFilter struct {

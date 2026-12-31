@@ -331,6 +331,8 @@ func TestChromiumDisableFeatures(t *testing.T) {
 		// A sandboxed srcdoc iframe with a process of its own runs before its
 		// filters.
 		"IsolateSandboxedIframes",
+		// The headless shell prints an iframe of another process blank.
+		"DefaultSiteInstanceGroups",
 		"Translate",
 		"BlinkGenPropertyTrees",
 		// The address-bar popup WebUI, built even in headless.
