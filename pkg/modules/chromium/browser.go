@@ -1325,7 +1325,7 @@ func (b *chromiumBrowser) listen(requestCtx, tabCtx, taskCtx context.Context, ta
 		// Workers load what they want out of reach of the listeners above.
 		// They start paused, see pauseChildrenActionFunc, and stay locked out
 		// of file:// URLs.
-		listenForWorkers(ctx, logger)
+		listenForWorkers(ctx, logger, sessions)
 
 		listenForFrames(ctx, logger, filter)
 	}

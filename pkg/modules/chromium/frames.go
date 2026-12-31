@@ -98,7 +98,9 @@ func filterFrame(parent context.Context, logger *slog.Logger, ev *target.EventAt
 }
 
 // tabSessions holds the sessions of a tab that filter requests: the one of its
-// page, and the one of each iframe [filterFrame] filtered.
+// page, and the one of each iframe [filterFrame] filtered. It also holds those of
+// the workers [lockWorker] locked, whose requests the session of their page or
+// iframe filters.
 type tabSessions struct {
 	page context.Context
 	// paused counts the requests Chromium holds until a filter answers.
@@ -111,6 +113,7 @@ type tabSessions struct {
 
 	mu      sync.Mutex
 	frames  []context.Context
+	workers []context.Context
 	blocked bool
 	// crashed holds the sessions whose process ended.
 	crashed map[context.Context]bool
@@ -154,7 +157,36 @@ func (s *tabSessions) add(frame context.Context) bool {
 	return true
 }
 
-// open returns the sessions that have not ended, and whose process runs.
+// addWorker holds the session of a worker, as [tabSessions.add] does for an
+// iframe.
+func (s *tabSessions) addWorker(worker context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.blocked {
+		return false
+	}
+	// A page may start and end many.
+	s.workers = append(slices.DeleteFunc(s.workers, ended), worker)
+
+	return true
+}
+
+// openWorkers returns the sessions of the workers that have not ended.
+func (s *tabSessions) openWorkers() []context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.DeleteFunc(slices.Clone(s.workers), ended)
+}
+
+// ended reports whether the session of ctx has ended.
+func ended(ctx context.Context) bool {
+	return ctx.Err() != nil
+}
+
+// open returns the sessions of the page and its iframes that have not ended, and
+// whose process runs.
 func (s *tabSessions) open() []context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -260,12 +292,12 @@ const tabBlockTimeout = time.Second
 // reach Chromium. It adds to every conversion.
 const tabSettleDelay = 5 * time.Millisecond
 
-// block makes the page and its iframes refuse every URL from now on, and waits
-// for the answers to the requests Chromium already holds: it sends those left
-// when their session ends. A stuck page does not answer: [tabSessions.kill]
-// ends it instead, and block reports it. tabBlockTimeout bounds the wait for the
-// page, and ctx the one for its requests: a page that still sends some when ctx
-// ends must not close, see [closeTab].
+// block makes the page, its iframes and their workers refuse every URL from now
+// on, and waits for the answers to the requests Chromium already holds: it sends
+// those left when their session ends. A stuck page does not answer:
+// [tabSessions.kill] ends it instead, and block reports it. tabBlockTimeout
+// bounds the wait for the page, and ctx the one for its requests: a page that
+// still sends some when ctx ends must not close, see [closeTab].
 func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) (killed bool) {
 	s.mu.Lock()
 	s.blocked = true
@@ -291,9 +323,15 @@ func (s *tabSessions) block(ctx context.Context, logger *slog.Logger) (killed bo
 	}()
 
 	var wg sync.WaitGroup
-	for _, session := range s.open() {
+	for _, session := range append(s.open(), s.openWorkers()...) {
 		wg.Go(func() {
-			err := network.SetBlockedURLs([]string{"*"}).Do(cdp.WithExecutor(answerCtx, chromedp.FromContext(session).Target))
+			// A session that ends meanwhile, as that of a worker the page
+			// terminates, answers nothing.
+			sessionCtx, sessionCancel := context.WithCancel(answerCtx)
+			defer sessionCancel()
+			defer context.AfterFunc(session, sessionCancel)()
+
+			err := network.SetBlockedURLs([]string{"*"}).Do(cdp.WithExecutor(sessionCtx, chromedp.FromContext(session).Target))
 			if err != nil {
 				logger.DebugContext(ctx, fmt.Sprintf("block the requests of a closing tab: %s", err))
 			}

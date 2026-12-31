@@ -40,6 +40,15 @@
         removed.push(frame);
         document.body.append(frame);
       }
+
+      // A worker that sends requests until the page closes.
+      new Worker(
+        URL.createObjectURL(
+          new Blob([
+            "setInterval(() => fetch('http://192.0.2.1:8080/canary/worker', { mode: 'no-cors' }).catch(() => {}), 2)",
+          ]),
+        ),
+      );
     </script>
   </body>
 </html>
