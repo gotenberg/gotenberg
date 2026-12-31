@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -632,4 +633,70 @@ func TestChromiumBrowser_live_templateCrash(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestChromiumBrowser_live_download converts addresses that lead to a file
+// Chromium downloads. The tab stays blank: the conversion must not wait for a
+// page, unlike the one of a page that loads, then starts a download.
+func TestChromiumBrowser_live_download(t *testing.T) {
+	b := startLiveBrowser(t, browserArguments{})
+	logger := slog.New(slog.DiscardHandler)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/archive":
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write([]byte("PK"))
+		case "/attachment":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Disposition", "attachment")
+			_, _ = w.Write([]byte("<p>Attached</p>"))
+		case "/redirect":
+			http.Redirect(w, r, "/archive", http.StatusFound)
+		case "/refresh":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<meta http-equiv="refresh" content="0;url=/archive"><p>Page</p>`))
+		case "/iframe":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<p>Page</p><iframe src="/archive"></iframe>`))
+		}
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		path   string
+		expect error
+	}{
+		{path: "/archive", expect: errMainPageDownload},
+		{path: "/attachment", expect: errMainPageDownload},
+		{path: "/redirect", expect: errMainPageDownload},
+		{path: "/refresh"},
+		{path: "/iframe"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			err := b.pdf(ctx, logger, server.URL+tc.path, filepath.Join(t.TempDir(), "out.pdf"), DefaultPdfOptions(), newNetworkAggregate())
+			if !errors.Is(err, tc.expect) {
+				t.Errorf("got %v, want %v", err, tc.expect)
+			}
+		})
+	}
+}
+
+func TestHandleChromiumErrorAnswersADownloadWith400(t *testing.T) {
+	err := fmt.Errorf("navigate to 'https://cdn/a.zip': %w", errMainPageDownload)
+
+	if got := chromiumErrorType(err); got != gotenberg.ErrorTypeInvalidInput {
+		t.Errorf("error type = %q, want %q", got, gotenberg.ErrorTypeInvalidInput)
+	}
+
+	var httpErr api.HttpError
+	if !errors.As(handleChromiumError(err, Options{}, 30*time.Second), &httpErr) {
+		t.Fatalf("no HTTP error for %v", err)
+	}
+	if status, message := httpErr.HttpError(); status != http.StatusBadRequest || !strings.Contains(message, "'url'") {
+		t.Errorf("got %d %q, want a 400 that names the form field", status, message)
+	}
 }

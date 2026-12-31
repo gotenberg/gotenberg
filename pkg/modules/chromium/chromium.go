@@ -1093,6 +1093,7 @@ func chromiumErrorType(err error) string {
 		errors.Is(err, ErrInvalidSelectorQuery),
 		errors.Is(err, ErrScreenshotSelectorNotFound),
 		errors.Is(err, ErrOmitBackgroundWithoutPrintBackground),
+		errors.Is(err, errMainPageDownload),
 		errors.Is(err, ErrPrintingFailed),
 		errors.Is(err, ErrScreenshotFailed),
 		errors.Is(err, ErrInvalidPrinterSettings),

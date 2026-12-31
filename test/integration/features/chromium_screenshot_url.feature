@@ -149,6 +149,22 @@ Feature: /forms/chromium/screenshot/url
       | url | {helper}/html/testdata/page-1-html/index.html | field |
     Then the response status code should be 401
 
+  # Chromium downloads what it cannot show, and leaves the tab blank. Without an
+  # answer of its own, the request would wait for a page until its timeout.
+  Scenario: POST /forms/chromium/screenshot/url (Main URL Is A Download)
+    Given I have a static server
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/url" endpoint with the following form data and header(s):
+      | url | {helper}/raw/testdata/page_1.pdf | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: form field 'url' is invalid: the address leads to a file to download, not to a page. For a PDF, send the address in the form field 'downloadFrom' of a /forms/pdf route
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/screenshot/url" endpoint with the following form data and header(s):
+      | url | {helper}/static/testdata/page-1-html/index.html | field |
+    Then the response status code should be 400
+
   Scenario: POST /foo/forms/chromium/screenshot/url (Root Path)
     Given I have a Gotenberg container with the following environment variable(s):
       | API_ENABLE_DEBUG_ROUTE | true  |
