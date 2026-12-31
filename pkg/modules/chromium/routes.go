@@ -2,6 +2,7 @@ package chromium
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	_ "time/tzdata" // The time zones ICU knows, and the system may not, such as US/Eastern.
 
 	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/ast"
+	"github.com/gomarkdown/markdown/parser"
 	"github.com/labstack/echo/v5"
 	"github.com/microcosm-cc/bluemonday"
 
@@ -873,6 +876,7 @@ func writeMarkdownPage(ctx *api.Context, path string, parts []markdownPagePart) 
 
 	w := bufio.NewWriter(f)
 	policy := bluemonday.UGCPolicy()
+	policy.AllowAttrs("start").Matching(bluemonday.Integer).OnElements("ol")
 
 	for _, part := range parts {
 		err = ctx.Err()
@@ -895,7 +899,7 @@ func writeMarkdownPage(ctx *api.Context, path string, parts []markdownPagePart) 
 			return fmt.Errorf("read markdown file '%s': %w", ctx.OriginalFilename(part.markdownPath), err)
 		}
 
-		unsafe := markdown.ToHTML(b, nil, nil)
+		unsafe := markdown.ToHTML(b, newMarkdownParser(), nil)
 
 		_, err = w.Write(policy.SanitizeBytes(unsafe))
 		if err != nil {
@@ -909,6 +913,40 @@ func writeMarkdownPage(ctx *api.Context, path string, parts []markdownPagePart) 
 	}
 
 	return nil
+}
+
+// newMarkdownParser returns a parser with the common extensions, whose ordered
+// lists keep their first number and whose dollar signs open a formula only
+// where [inlineMath] tells one.
+func newMarkdownParser() *parser.Parser {
+	p := parser.NewWithExtensions(parser.CommonExtensions | parser.OrderedListStart)
+	p.RegisterInline('$', inlineMath)
+
+	return p
+}
+
+// inlineMath reads the formula between two dollar signs at offset, for a
+// template that loads a script such as MathJax to draw it. As in Pandoc, no
+// space follows the first sign or precedes the second one, and no digit follows
+// the second one: "$5 and $6" holds two prices, not a formula.
+func inlineMath(_ *parser.Parser, data []byte, offset int) (int, ast.Node) {
+	data = data[offset+1:]
+
+	end := bytes.IndexByte(data, '$')
+	if end <= 0 {
+		return 0, nil
+	}
+
+	formula, after := data[:end], data[end+1:]
+	if len(bytes.TrimSpace(formula[:1])) == 0 || len(bytes.TrimSpace(formula[end-1:])) == 0 {
+		return 0, nil
+	}
+
+	if len(after) > 0 && after[0] >= '0' && after[0] <= '9' {
+		return 0, nil
+	}
+
+	return end + 2, &ast.Math{Leaf: ast.Leaf{Literal: formula}}
 }
 
 // convertUrl prints url to PDF with Chromium and runs stages on the result.

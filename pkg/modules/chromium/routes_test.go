@@ -680,6 +680,52 @@ func TestMarkdownToHtml(t *testing.T) {
 	}
 }
 
+// TestMarkdownToHtml_ListsAndDollars pins that an ordered list keeps its first
+// number through the sanitizer, that prices print as written, and that a formula
+// keeps the delimiters a script such as MathJax reads.
+func TestMarkdownToHtml_ListsAndDollars(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		markdown string
+		want     string
+	}{
+		{scenario: "list from 5", markdown: "5. five\n6. six\n", want: "<ol start=\"5\">\n<li>five</li>\n<li>six</li>\n</ol>\n"},
+		{scenario: "list from 1", markdown: "1. one\n2. two\n", want: "<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n"},
+		{scenario: "start of an HTML list that is no number", markdown: "<ol start=\"x\"><li>a</li></ol>\n", want: "<ol><li>a</li></ol>\n"},
+		{scenario: "two prices", markdown: "$5 and $6\n", want: "<p>$5 and $6</p>\n"},
+		{scenario: "a range of prices", markdown: "$5-$6\n", want: "<p>$5-$6</p>\n"},
+		{scenario: "prices around formatted text", markdown: "$5 and *more* than $6\n", want: "<p>$5 and <em>more</em> than $6</p>\n"},
+		{scenario: "one price", markdown: "only $5\n", want: "<p>only $5</p>\n"},
+		{scenario: "a sign at the end", markdown: "in $\n", want: "<p>in $</p>\n"},
+		{scenario: "two signs together", markdown: "a $$ b\n", want: "<p>a $$ b</p>\n"},
+		{scenario: "formula", markdown: "so $E = mc^2$ holds\n", want: "<p>so <span>\\(E = mc^2\\)</span> holds</p>\n"},
+		{scenario: "formula of one letter", markdown: "$x$\n", want: "<p><span>\\(x\\)</span></p>\n"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			ctx, inputPath, markdownPaths := newMarkdownPage(t, context.Background(), `{{ toHTML "a.md" }}`)
+
+			err := os.WriteFile(markdownPaths[0], []byte(tc.markdown), 0o600)
+			if err != nil {
+				t.Fatalf("write a.md: %v", err)
+			}
+
+			url, err := markdownToHtml(ctx, inputPath, markdownPaths)
+			if err != nil {
+				t.Fatalf("markdownToHtml() error = %v", err)
+			}
+
+			got, err := os.ReadFile(strings.TrimPrefix(url, "file://"))
+			if err != nil {
+				t.Fatalf("read result: %v", err)
+			}
+
+			if string(got) != tc.want {
+				t.Errorf("result = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestMarkdownToHtml_Rejects pins that an index.html holding anything but
 // text, comments and {{ toHTML "<file>" }} actions, or naming a Markdown file
 // twice or one the request lacks, answers 400 without writing a page. The page
