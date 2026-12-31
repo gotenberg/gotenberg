@@ -181,7 +181,7 @@ func TestReadManagedPolicies(t *testing.T) {
 		{
 			scenario: "the JSON dialect of Chromium",
 			files: map[string]string{
-				"policy.json": "\xef\xbb\xbf// Distrusted.\n{\n  \"CADistrustedCertificates\": [\n    \"" + encoded(first) + "\", /* first */\n  ],\n}\n",
+				"policy.json": "\xef\xbb\xbf// Distrusted, in ISO 8859-1: refus\xe9s.\n{\n  \"CADistrustedCertificates\": [\n    \"" + encoded(first) + "\", /* first */\n  ],\n}\n",
 			},
 			expect: []policyCertificate{{der: first, trust: nssTrustDistrusted}},
 		},
@@ -191,7 +191,7 @@ func TestReadManagedPolicies(t *testing.T) {
 				"a.json": `{"CADistrustedCertificates": [`,
 				"b.json": `["CADistrustedCertificates"]`,
 				"c.json": `null`,
-				"d.json": "{\"CACertificates\": []}\xff",
+				"d.json": "{\"CACertificates\": [\"\xff\"]}",
 				"e.json": testPolicy(policyCADistrustedCertificates, first),
 			},
 			expect: []policyCertificate{{der: first, trust: nssTrustDistrusted}},
@@ -450,14 +450,19 @@ func TestStandardJSON(t *testing.T) {
 			expect:   `{"a": ",]", "b": ",}"}`,
 		},
 		{
-			scenario: "control characters in a string",
-			content:  "{\"a\": \"b\tc\nd\x00e\"}",
-			expect:   `{"a": "b\tc\nd\u0000e"}`,
+			scenario: "a comment without a middle",
+			content:  `{/*/ "a": 1 /**/}`,
+			expect:   `{"a": 1}`,
 		},
 		{
-			scenario: "the escapes of Chromium",
-			content:  `{"a": "b\vc\x41\xe9\\x41\\"}`,
-			expect:   `{"a": "b\u000bcA\u00e9\\x41\\"}`,
+			scenario: "line breaks in a string",
+			content:  "{\"a\": \"b\nc\r\nd\"}",
+			expect:   `{"a": "b\nc\r\nd"}`,
+		},
+		{
+			scenario: "the escape of Chromium",
+			content:  `{"a": "b\x41\xe9\\x41\\"}`,
+			expect:   `{"a": "bA\u00e9\\x41\\"}`,
 		},
 		{scenario: "a comma alone in a list", content: `[,]`},
 		{scenario: "a comma alone in an object", content: `{,}`},
@@ -469,6 +474,8 @@ func TestStandardJSON(t *testing.T) {
 		{scenario: "a backslash without an end", content: `{"a": "b\`},
 		{scenario: "an \\x escape of one digit", content: `{"a": "\x4"}`},
 		{scenario: "an \\x escape of no digit", content: `{"a": "\xzz"}`},
+		{scenario: "a \\v escape", content: `{"a": "\v"}`},
+		{scenario: "a tab in a string", content: "{\"a\": \"\t\"}"},
 		{scenario: "a slash", content: `{"a": 1}/`},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {

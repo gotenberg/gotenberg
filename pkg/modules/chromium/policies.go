@@ -213,13 +213,14 @@ func readManagedPolicies(dirPath string) (managedPolicies, error) {
 // parsePolicyFile parses the content of a policy file: a JSON object of
 // policies by name.
 func parsePolicyFile(content []byte) (map[string]json.RawMessage, error) {
-	if !utf8.Valid(content) {
-		return nil, errors.New("not UTF-8")
-	}
-
 	standard, err := standardJSON(content)
 	if err != nil {
 		return nil, fmt.Errorf("not JSON: %w", err)
+	}
+
+	// Without the comments, which may be in any encoding.
+	if !utf8.Valid(standard) {
+		return nil, errors.New("not UTF-8")
 	}
 
 	var file map[string]json.RawMessage
@@ -297,8 +298,8 @@ func certificatePublicKey(der []byte) ([]byte, error) {
 
 // standardJSON rewrites the JSON dialect of Chromium's policy files as
 // standard JSON. Chromium allows a byte order mark, comments, a comma after
-// the last item of a list or of an object, control characters in a string,
-// and the \v and \xNN escapes.
+// the last item of a list or of an object, line breaks in a string, and the
+// \xNN escape.
 func standardJSON(content []byte) ([]byte, error) {
 	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
 	standard := make([]byte, 0, len(content))
@@ -374,24 +375,21 @@ func appendStandardString(standard *[]byte, content []byte, start int) (int, err
 				return 0, errors.New("string without an end")
 			}
 
-			switch content[i+1] {
-			case 'v':
-				*standard = append(*standard, `\u000b`...)
-				i += 2
-			case 'x':
-				if i+3 >= len(content) || !isHexDigit(content[i+2]) || !isHexDigit(content[i+3]) {
-					return 0, errors.New(`\x escape without two hexadecimal digits`)
-				}
-
-				// The two digits are a code point, not a byte.
-				*standard = append(*standard, `\u00`...)
-				*standard = append(*standard, content[i+2], content[i+3])
-				i += 4
-			default:
+			if content[i+1] != 'x' {
 				*standard = append(*standard, c, content[i+1])
 				i += 2
+				continue
 			}
-		case c < 0x20:
+
+			if i+3 >= len(content) || !isHexDigit(content[i+2]) || !isHexDigit(content[i+3]) {
+				return 0, errors.New(`\x escape without two hexadecimal digits`)
+			}
+
+			// The two digits are a code point, not a byte.
+			*standard = append(*standard, `\u00`...)
+			*standard = append(*standard, content[i+2], content[i+3])
+			i += 4
+		case c == '\n' || c == '\r':
 			*standard = fmt.Appendf(*standard, `\u%04x`, c)
 			i++
 		default:
@@ -417,12 +415,13 @@ func skipComment(content []byte, start int) (int, error) {
 
 		return start + end + 1, nil
 	case bytes.HasPrefix(rest, []byte("/*")):
-		end := bytes.Index(rest[2:], []byte("*/"))
+		// Chromium takes "/*/" for a whole comment.
+		end := bytes.Index(rest[1:], []byte("*/"))
 		if end == -1 {
 			return 0, errors.New("comment without an end")
 		}
 
-		return start + 2 + end + 2, nil
+		return start + 1 + end + 2, nil
 	default:
 		return 0, errors.New("slash that starts no comment")
 	}
