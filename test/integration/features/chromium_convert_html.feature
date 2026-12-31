@@ -1094,6 +1094,7 @@ Feature: /forms/chromium/convert/html
       | sandboxed  |
       | inline     |
       | cross-site |
+      | removed    |
 
   # The headless shell prints an iframe of another process blank.
   Scenario: POST /forms/chromium/convert/html (Remote Iframe)
@@ -1126,8 +1127,9 @@ Feature: /forms/chromium/convert/html
       """
     Then the helper server should NOT have received a canary request
 
-  # An iframe with a process of its own, a popup, and what a page requests as it
-  # closes are out of reach of the filters of the page alone.
+  # An iframe with a process of its own, a popup, and what a page or an iframe it
+  # removes requests as it closes are out of reach of the filters of the page
+  # alone.
   @chromium-ssrf
   Scenario: POST /forms/chromium/convert/html (Canary in iframes and popups never leaves)
     Given I have a static server

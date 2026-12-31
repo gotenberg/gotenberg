@@ -3,12 +3,14 @@ package chromium
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,9 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
+	"github.com/dlclark/regexp2/v2"
+
+	"github.com/gotenberg/gotenberg/v9/pkg/gotenberg"
 )
 
 func TestIsFrame(t *testing.T) {
@@ -152,6 +157,97 @@ func TestChromiumBrowser_live_stuckPage(t *testing.T) {
 			}
 			if late >= tabBlockTimeout {
 				t.Errorf("expected the tab to close within %s of the deadline, took %s", tabBlockTimeout, late)
+			}
+		})
+	}
+}
+
+// TestChromiumBrowser_live_filteredUntilTheEnd converts pages that remove
+// iframes whose requests the policy refuses. None may reach the server: with a proxy of the operator, no pinning
+// proxy sees them.
+func TestChromiumBrowser_live_filteredUntilTheEnd(t *testing.T) {
+	const send = `for (let i = 0; i < 5; i++) fetch("{server}/refused", {mode: "no-cors", keepalive: i % 2 == 0}).catch(() => {});`
+
+	var refused atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/refused", func(http.ResponseWriter, *http.Request) { refused.Add(1) })
+	mux.HandleFunc("/frame", func(w http.ResponseWriter, r *http.Request) {
+		if header := r.URL.Query().Get("header"); header != "" {
+			w.Header().Set(header, r.URL.Query().Get("value"))
+		}
+		_, _ = fmt.Fprintf(w, `<script>%s;parent.postMessage(name, "*")</script>`, strings.ReplaceAll(send, "{server}", "http://"+r.Host))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	// Ten iframes the page removes as soon as their requests are on their way.
+	removed := func(source string) string {
+		return `<body><script>
+const send = '<script>` + strings.ReplaceAll(send, `"`, `\"`) + `;parent.postMessage(name, "*")</' + 'script>';
+let left = 10;
+addEventListener("message", (e) => {
+  document.getElementsByName(e.data)[0].remove();
+  if (--left == 0) document.title = "done";
+});
+for (let i = 0; i < 10; i++) {
+  const frame = document.createElement("iframe");
+  frame.name = "frame" + i;
+  frame.src = ` + source + `;
+  document.body.append(frame);
+}
+</script></body>`
+	}
+
+	for _, tc := range []struct {
+		scenario string
+		page     string
+	}{
+		{scenario: "web page", page: removed(`"{server}/frame"`)},
+		{scenario: "web page with Origin-Agent-Cluster", page: removed(`"{server}/frame?header=Origin-Agent-Cluster&value=?1"`)},
+		{scenario: "web page with Document-Isolation-Policy", page: removed(`"{server}/frame?header=Document-Isolation-Policy&value=isolate-and-credentialless"`)},
+		{scenario: "blob page", page: removed(`URL.createObjectURL(new Blob([send], {type: "text/html"}))`)},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			b := startLiveBrowser(t, browserArguments{
+				proxyServer: server.URL,
+				outbound:    gotenberg.OutboundPolicy{DenyList: []*regexp2.Regexp{regexp2.MustCompile("/refused$")}},
+			})
+			logger := slog.New(slog.DiscardHandler)
+			refused.Store(0)
+
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("resolve temporary directory: %v", err)
+			}
+			path := filepath.Join(root, "index.html")
+			err = os.WriteFile(path, []byte(strings.ReplaceAll(tc.page, "{server}", server.URL)), 0o600)
+			if err != nil {
+				t.Fatalf("write page: %v", err)
+			}
+
+			options := DefaultOptions()
+			options.AllowedFilePrefixes = []string{root}
+
+			// One conversion may pass by chance.
+			for range 20 {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				err = b.do(ctx, logger, "file://"+path, options, newNetworkAggregate(), chromedp.Tasks{
+					enableNetwork(),
+					fetch.Enable(),
+					pauseChildrenActionFunc(logger),
+					chromedp.Navigate("file://" + path),
+					chromedp.Poll(`document.title == "done"`, nil),
+				})
+				cancel()
+				if err != nil {
+					t.Fatalf("do: %v", err)
+				}
+			}
+
+			// What Chromium sent is on its way.
+			time.Sleep(200 * time.Millisecond)
+			if got := refused.Load(); got != 0 {
+				t.Errorf("expected no refused request to reach the server, got %d", got)
 			}
 		})
 	}

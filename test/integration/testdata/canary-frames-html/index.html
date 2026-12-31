@@ -27,6 +27,19 @@
       window.open(
         "http://192.0.2.1:8080/canary-page/testdata/canary-frames-html/frame.html?window",
       );
+
+      // Iframes the page removes as soon as their request is on its way.
+      const removed = [];
+      addEventListener("message", (e) => {
+        removed.find((frame) => frame.contentWindow === e.source)?.remove();
+      });
+      for (let i = 0; i < 20; i++) {
+        const frame = document.createElement("iframe");
+        frame.src =
+          "http://192.0.2.1:8080/canary-page/testdata/canary-frames-html/frame.html?removed";
+        removed.push(frame);
+        document.body.append(frame);
+      }
     </script>
   </body>
 </html>

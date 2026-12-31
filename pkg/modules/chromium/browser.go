@@ -587,6 +587,11 @@ func chromiumSwitches(arguments browserArguments, userProfileDirPath, proxyServe
 		"disable-component-update": false,
 		// See https://github.com/gotenberg/gotenberg/issues/1656.
 		"disable-features": chromiumDisableFeatures,
+		// A web page may ask for a process of its own with a header, such as
+		// Origin-Agent-Cluster, whatever the features above. In an iframe, its
+		// requests must pass the filters even when the page removes the iframe,
+		// which ends the session that filters such a process.
+		"disable-site-isolation-trials": true,
 		// See https://github.com/gotenberg/gotenberg/issues/1706.
 		"gaia-url": chromiumGaiaUrl,
 		// WebRTC sends UDP packets to any address a page names, and no proxy

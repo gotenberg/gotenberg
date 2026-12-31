@@ -3,6 +3,7 @@
   <body>
     <script>
       fetch("{canary}/" + location.search.slice(1)).catch(() => {});
+      parent.postMessage(location.search, "*");
       addEventListener("pagehide", () =>
         fetch("{canary}/closing-frame", { keepalive: true }),
       );
