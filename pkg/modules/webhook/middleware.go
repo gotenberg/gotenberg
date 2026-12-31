@@ -209,6 +209,7 @@ func webhookMiddleware(w *Webhook) api.Middleware {
 					// Each attempt of a delivery gets its own HTTP client span.
 					httpClient := w.outbound.NewHttpClient(w.clientTimeout)
 					httpClient.Transport = gotenberg.NewTracingTransport(httpClient.Transport)
+					httpClient.CheckRedirect = checkRedirect
 
 					client := &client{
 						url:              webhookUrl,

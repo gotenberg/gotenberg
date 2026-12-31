@@ -14,12 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/dlclark/regexp2/v2"
+	"github.com/hashicorp/go-retryablehttp"
 	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel/trace"
 
@@ -560,4 +562,169 @@ type spanHandler struct {
 func (h *spanHandler) Handle(ctx context.Context, record slog.Record) error {
 	h.traced = trace.SpanContextFromContext(ctx).IsValid()
 	return h.Handler.Handle(ctx, record)
+}
+
+// TestWebhookMiddleware_Redirects pins that a delivery never succeeds without
+// its file: the http package follows a 301 or a 302 with a GET that has no
+// body, whose 200 used to pass for a delivery.
+func TestWebhookMiddleware_Redirects(t *testing.T) {
+	const (
+		pdf     = "%PDF-1.7\nfake document"
+		refused = "The webhook URL answered %s, a redirect that drops the file: use the final URL, or make this one answer 2xx, 307 or 308"
+	)
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		// statuses are the redirects from the webhook URL, one after the other.
+		statuses []int
+		// noLocation leaves the Location header out.
+		noLocation   bool
+		wantRequests []string
+		wantError    string
+	}{
+		{
+			name:         "301",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusMovedPermanently},
+			wantRequests: []string{"POST /0 " + pdf},
+			wantError:    fmt.Sprintf(refused, "301 Moved Permanently"),
+		},
+		{
+			name:         "302",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusFound},
+			wantRequests: []string{"POST /0 " + pdf},
+			wantError:    fmt.Sprintf(refused, "302 Found"),
+		},
+		{
+			name:         "302 of a PUT",
+			method:       http.MethodPut,
+			statuses:     []int{http.StatusFound},
+			wantRequests: []string{"PUT /0 " + pdf},
+			wantError:    fmt.Sprintf(refused, "302 Found"),
+		},
+		{
+			name:         "302 without a location",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusFound},
+			noLocation:   true,
+			wantRequests: []string{"POST /0 " + pdf},
+		},
+		{
+			name:         "307 then 308",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect},
+			wantRequests: []string{"POST /0 " + pdf, "POST /1 " + pdf, "POST /2 " + pdf},
+		},
+		{
+			name:         "307 then 301",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusTemporaryRedirect, http.StatusMovedPermanently},
+			wantRequests: []string{"POST /0 " + pdf, "POST /1 " + pdf},
+			wantError:    fmt.Sprintf(refused, "301 Moved Permanently"),
+		},
+		{
+			name:         "303 then 302",
+			method:       http.MethodPost,
+			statuses:     []int{http.StatusSeeOther, http.StatusFound},
+			wantRequests: []string{"POST /0 " + pdf, "GET /1 ", "GET /2 "},
+		},
+		{
+			name:         "endless 307",
+			method:       http.MethodPost,
+			statuses:     slices.Repeat([]int{http.StatusTemporaryRedirect}, 20),
+			wantRequests: []string{"POST /0 " + pdf, "POST /1 " + pdf, "POST /2 " + pdf, "POST /3 " + pdf, "POST /4 " + pdf, "POST /5 " + pdf, "POST /6 " + pdf, "POST /7 " + pdf, "POST /8 " + pdf, "POST /9 " + pdf},
+			wantError:    "The webhook URL answered 307 Temporary Redirect after 1 attempt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				requests []string
+				event    struct {
+					Event string `json:"event"`
+					Error struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if r.URL.Path == "/events" {
+					_ = json.Unmarshal(body, &event)
+					return
+				}
+
+				requests = append(requests, fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, body))
+				hop, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+				if hop >= len(tc.statuses) {
+					return
+				}
+				if !tc.noLocation {
+					w.Header().Set("Location", fmt.Sprintf("/%d", hop+1))
+				}
+				w.WriteHeader(tc.statuses[hop])
+			}))
+			defer srv.Close()
+
+			c, ctx, cancel := newWebhookContext(t, map[string]string{
+				"Gotenberg-Webhook-Url":        srv.URL + "/0",
+				"Gotenberg-Webhook-Events-Url": srv.URL + "/events",
+				"Gotenberg-Webhook-Method":     tc.method,
+			})
+			defer cancel()
+
+			next := func(_ *echo.Context) error {
+				outputPath := filepath.Join(ctx.DirPath(), "out.pdf")
+				err := os.WriteFile(outputPath, []byte(pdf), 0o600)
+				if err != nil {
+					return err
+				}
+				return ctx.AddOutputPaths(outputPath)
+			}
+
+			w := &Webhook{clientTimeout: 5 * time.Second, maxRetry: 2, retryMinWait: time.Millisecond, retryMaxWait: time.Millisecond, enableSyncMode: true}
+			err := webhookMiddleware(w).Handler(next)(c)
+			if !errors.Is(err, api.ErrNoOutputFile) {
+				t.Fatalf("expected api.ErrNoOutputFile, got: %v", err)
+			}
+
+			if !slices.Equal(requests, tc.wantRequests) {
+				t.Errorf("requests = %q, want %q", requests, tc.wantRequests)
+			}
+			wantEvent := "webhook.success"
+			if tc.wantError != "" {
+				wantEvent = "webhook.error"
+			}
+			if event.Event != wantEvent || event.Error.Message != tc.wantError {
+				t.Errorf("event = %+v, want %s with the message %q", event, wantEvent, tc.wantError)
+			}
+		})
+	}
+}
+
+// TestClient_SendEventRedirect checks that an event a redirect dropped is
+// logged as a failure, as nothing else can report it.
+func TestClient_SendEventRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.RedirectHandler("/moved", http.StatusMovedPermanently))
+	defer srv.Close()
+
+	var logs bytes.Buffer
+	c := client{
+		eventsUrl:       srv.URL + "/events?token=secret",
+		deliveryTimeout: 5 * time.Second,
+		client: &retryablehttp.Client{
+			HTTPClient:   &http.Client{CheckRedirect: checkRedirect},
+			CheckRetry:   retryablehttp.DefaultRetryPolicy,
+			Backoff:      gotenberg.ClampedBackoff,
+			ErrorHandler: giveUp,
+		},
+		logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	}
+	c.sendEvent(context.Background(), "Gotenberg-Trace", "id", map[string]any{"event": "test"})
+
+	want := fmt.Sprintf("send webhook event to '%s/events': got status '301 Moved Permanently', a redirect that drops the body of the request; use the final URL, or make this one answer 2xx, 307 or 308", srv.URL)
+	if got := logs.String(); !strings.Contains(got, want) || !strings.Contains(got, "level=ERROR") || strings.Contains(got, "secret") {
+		t.Errorf("logs = %s, want an error %q", got, want)
+	}
 }
