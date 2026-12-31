@@ -461,6 +461,7 @@ func TestIsTrap(t *testing.T) {
 		{scenario: "SIGTRAP", code: 5, expect: true},
 		{scenario: "SIGTRAP with a core dump", code: 5 | 0x80, expect: true},
 		{scenario: "SIGILL", code: 4, expect: true},
+		{scenario: "SIGABRT", code: 6, expect: true},
 		{scenario: "SIGKILL", code: 9},
 		{scenario: "SIGBUS", code: 7},
 		{scenario: "SIGSEGV", code: 11},
