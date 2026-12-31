@@ -451,6 +451,10 @@ func TestChromiumSwitches(t *testing.T) {
 			t.Errorf("unexpected %q", arg)
 		}
 	}
+	// Without it, a web page in an iframe gets a process of its own with a header.
+	if !strings.Contains(strings.Join(args, " "), "--disable-site-isolation-trials") {
+		t.Errorf("expected --disable-site-isolation-trials in %v", args)
+	}
 	if args[len(args)-1] != "about:blank" {
 		t.Errorf("expected about:blank last, got %q", args[len(args)-1])
 	}
