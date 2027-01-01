@@ -3,6 +3,7 @@ package pdf
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -184,6 +185,66 @@ func optionPages(option, spec string, pageCount int) ([]int, error) {
 	}
 
 	return nil, pageOptionError(option, spec, err)
+}
+
+// existingPages resolves the page range specification spec of the option named
+// option, leaving out the pages past pageCount. It returns no page, and no
+// error, when spec selects none of the document's. A specification that does
+// not read is an error.
+func existingPages(option, spec string, pageCount int) ([]int, error) {
+	err := validatePages(spec, math.MaxInt32)
+	if err != nil {
+		return nil, pageOptionError(option, spec, err)
+	}
+
+	spec, ok := clipPages(spec, pageCount)
+	if !ok {
+		return nil, nil
+	}
+
+	// Each part reads and lies in the document: an error is an empty selection.
+	pages, err := parsePages(spec, pageCount)
+	if err != nil {
+		return nil, nil //nolint:nilerr // no page is the answer.
+	}
+
+	return pages, nil
+}
+
+// clipPages rewrites spec, a page range specification litho reads, to name no
+// page past pageCount. ok is false when spec selects only such pages.
+func clipPages(spec string, pageCount int) (clipped string, ok bool) {
+	var parts []string
+	included, kept := false, false
+
+	for part := range strings.SplitSeq(spec, ",") {
+		text, exclude := strings.CutPrefix(strings.TrimSpace(part), "!")
+		included = included || !exclude
+
+		first, last, isRange := strings.Cut(text, "-")
+		start := pageNumber(first, 1)
+		if start > pageCount {
+			continue
+		}
+		if isRange && pageNumber(last, pageCount) > pageCount {
+			text = fmt.Sprintf("%d-", start)
+		}
+		if exclude {
+			text = "!" + text
+		}
+
+		kept = kept || !exclude
+		parts = append(parts, text)
+	}
+
+	if included && !kept {
+		return "", false
+	}
+	if len(parts) == 0 {
+		return "all", true
+	}
+
+	return strings.Join(parts, ","), true
 }
 
 // pageOptionError names the option whose page range specification spec made

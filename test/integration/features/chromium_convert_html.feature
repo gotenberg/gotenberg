@@ -2516,6 +2516,26 @@ Feature: /forms/chromium/convert/html
     Then the "foo.pdf" PDF should have 1 page(s)
     Then the "foo.pdf" PDF should have 1 image(s)
 
+  Scenario: POST /forms/chromium/convert/html (Stage On Empty Selection)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files                     | testdata/page-1-html/index.html                                                       | file   |
+      | files                     | testdata/watermark.png                                                                | file   |
+      | stages                    | [{"op":"stamp-image","image":"watermark.png","pages":"!1","onEmptySelection":"skip"}] | field  |
+      | Gotenberg-Output-Filename | foo                                                                                   | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should have 0 image(s)
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):
+      | files  | testdata/page-1-html/index.html                             | file  |
+      | files  | testdata/watermark.png                                      | file  |
+      | stages | [{"op":"stamp-image","image":"watermark.png","pages":"!1"}] | field |
+    Then the response status code should be 400
+    Then the response body should contain string:
+      """
+      "!1" selects no pages in a 1-page document
+      """
+
   Scenario: POST /forms/chromium/convert/html (Stage file not uploaded => 400)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/html" endpoint with the following form data and header(s):

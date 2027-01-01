@@ -33,6 +33,56 @@ Feature: /forms/pdf/{stamp-text|stamp-image|stamp-pdf}
     Then the "foo.pdf" PDF should have content matching "DRAFT" at page 2, artifacts included
     Then the "foo.pdf" PDF should have content matching "DRAFT" at page 3, artifacts included
 
+  Scenario: POST /forms/pdf/stamp-text (On Empty Selection)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-text" endpoint with the following form data and header(s):
+      | files                     | testdata/page_1.pdf | file   |
+      | text                      | DRAFT               | field  |
+      | pages                     | !1                  | field  |
+      | onEmptySelection          | skip                | field  |
+      | Gotenberg-Output-Filename | foo                 | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have 1 page(s)
+    Then the "foo.pdf" PDF should NOT have content matching "DRAFT" at page 1, artifacts included
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-text" endpoint with the following form data and header(s):
+      | files                     | testdata/pages_3.pdf | file   |
+      | text                      | DRAFT                | field  |
+      | pages                     | 3-5                  | field  |
+      | onEmptySelection          | skip                 | field  |
+      | Gotenberg-Output-Filename | foo                  | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should NOT have content matching "DRAFT" at page 2, artifacts included
+    Then the "foo.pdf" PDF should have content matching "DRAFT" at page 3, artifacts included
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-text" endpoint with the following form data and header(s):
+      | files            | testdata/page_1.pdf | file  |
+      | text             | DRAFT               | field |
+      | pages            | !1                  | field |
+      | onEmptySelection | error               | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Stage 'stamp-text' failed on 'page_1.pdf': "pages" is invalid (got "!1"): "!1" selects no pages in a 1-page document
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-text" endpoint with the following form data and header(s):
+      | files            | testdata/page_1.pdf | file  |
+      | text             | DRAFT               | field |
+      | pages            | 1-last              | field |
+      | onEmptySelection | skip                | field |
+    Then the response status code should be 400
+    Then the response body should contain string:
+      """
+      "pages" is invalid (got "1-last")
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-text" endpoint with the following form data and header(s):
+      | files            | testdata/page_1.pdf | file  |
+      | text             | DRAFT               | field |
+      | onEmptySelection | ignore              | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      Invalid form data: stamp-text: "onEmptySelection" must be "error" or "skip", got "ignore"
+      """
+
   Scenario: POST /forms/pdf/stamp-image
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/pdf/stamp-image" endpoint with the following form data and header(s):

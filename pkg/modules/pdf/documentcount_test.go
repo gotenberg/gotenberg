@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -218,6 +219,96 @@ func TestCountPages(t *testing.T) {
 			if got != len(pages) || (err != nil) != (wantErr != nil) {
 				t.Fatalf("countPages(%q, %d) = %d, %v, want %d, %v", spec, n, got, err, len(pages), wantErr)
 			}
+		}
+	}
+}
+
+// TestExistingPages compares [existingPages] and [countExistingPages] to a
+// page by page reading of random selections, many of which name pages past the
+// end.
+func TestExistingPages(t *testing.T) {
+	selects := func(spec string, page, pageCount int) bool {
+		included, excluded, hasIncluded := false, false, false
+		for part := range strings.SplitSeq(spec, ",") {
+			part, exclude := strings.CutPrefix(part, "!")
+
+			var in bool
+			first, last, isRange := strings.Cut(part, "-")
+			switch {
+			case part == "all":
+				in = true
+			case part == "even":
+				in = page%2 == 0
+			case part == "odd":
+				in = page%2 == 1
+			case part == "last":
+				in = page == pageCount
+			case isRange:
+				from, errFrom := strconv.Atoi(strings.TrimSpace(first))
+				to, errTo := strconv.Atoi(strings.TrimSpace(last))
+				in = (errFrom != nil || page >= from) && (errTo != nil || page <= to)
+			default:
+				in = strconv.Itoa(page) == part
+			}
+
+			hasIncluded = hasIncluded || !exclude
+			included = included || in && !exclude
+			excluded = excluded || in && exclude
+		}
+
+		return (included || !hasIncluded) && !excluded
+	}
+
+	rnd := rand.New(rand.NewPCG(3, 4))
+	page := func() int { return 1 + rnd.IntN(9) }
+	parts := []func() string{
+		func() string { return "even" },
+		func() string { return "odd" },
+		func() string { return "last" },
+		func() string { return strconv.Itoa(page()) },
+		func() string { return fmt.Sprintf("%d-", page()) },
+		func() string { return fmt.Sprintf("-%d", page()) },
+		func() string {
+			first := page()
+			return fmt.Sprintf("%d - %d", first, first+rnd.IntN(4))
+		},
+	}
+
+	check := func(spec string, n int) {
+		t.Helper()
+
+		var want []int
+		for p := 1; p <= n; p++ {
+			if selects(spec, p, n) {
+				want = append(want, p)
+			}
+		}
+
+		got, err := existingPages("pages", spec, n)
+		slices.Sort(got)
+		count, errCount := countExistingPages(spec, n)
+		if err != nil || errCount != nil || !slices.Equal(got, want) || count != len(want) {
+			t.Fatalf("existingPages(%q, %d) = %v, %v and count %d, %v, want %v", spec, n, got, err, count, errCount, want)
+		}
+	}
+
+	check("all", 1)
+	for range 20000 {
+		spec := make([]string, 1+rnd.IntN(4))
+		for i := range spec {
+			spec[i] = parts[rnd.IntN(len(parts))]()
+			if rnd.IntN(3) == 0 {
+				spec[i] = "!" + spec[i]
+			}
+		}
+		check(strings.Join(spec, ","), 1+rnd.IntN(6))
+	}
+
+	for _, spec := range []string{"", "0", "!", "-", "x", "3-1", "all,1", "1-last", "99999999999"} {
+		_, err := existingPages("pages", spec, 3)
+		_, errCount := countExistingPages(spec, 3)
+		if err == nil || errCount == nil {
+			t.Errorf("existingPages(%q) = %v, countExistingPages = %v, want errors", spec, err, errCount)
 		}
 	}
 }

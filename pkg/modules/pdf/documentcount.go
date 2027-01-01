@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -327,7 +328,12 @@ func (c *documentCounter) after(s stage, pages []int) ([]int, error) {
 		return c.mapPages(pages, func(n int) (int, error) { return countPages(s.Pages, n) })
 	case *deleteStage:
 		return c.mapPages(pages, func(n int) (int, error) {
-			deleted, err := countPages(s.Pages, n)
+			count := countPages
+			if s.skips() {
+				count = countExistingPages
+			}
+
+			deleted, err := count(s.Pages, n)
 			if err == nil && deleted == n {
 				err = errors.New("no page left")
 			}
@@ -465,6 +471,27 @@ func countPages(spec string, pageCount int) (int, error) {
 	count := countSpans(spans[0], 0) + countSpans(spans[1], 1)
 	if count == 0 {
 		return 0, fmt.Errorf("%q selects no pages", spec)
+	}
+
+	return count, nil
+}
+
+// countExistingPages returns how many pages [existingPages] resolves spec to,
+// at the cost of [countPages].
+func countExistingPages(spec string, pageCount int) (int, error) {
+	err := validatePages(spec, math.MaxInt32)
+	if err != nil {
+		return 0, err
+	}
+
+	spec, ok := clipPages(spec, pageCount)
+	if !ok {
+		return 0, nil
+	}
+
+	count, err := countPages(spec, pageCount)
+	if err != nil {
+		return 0, nil //nolint:nilerr // no page is the answer.
 	}
 
 	return count, nil

@@ -626,6 +626,67 @@ func TestRunEditAttribution(t *testing.T) {
 	}
 }
 
+// TestRunOnEmptySelection checks that "skip" leaves the pages a document lacks
+// out of a selection, and never turns an empty one into every page.
+func TestRunOnEmptySelection(t *testing.T) {
+	stages := map[string]string{
+		"delete":      `{"op":"delete","pages":%q,"onEmptySelection":%q}`,
+		"rotate":      `{"op":"rotate","angle":90,"pages":%q,"onEmptySelection":%q}`,
+		"stamp-text":  `{"op":"stamp-text","text":"DRAFT","x":50,"y":50,"fontSize":90,"pages":%q,"onEmptySelection":%q}`,
+		"stamp-image": `{"op":"stamp-image","image":"watermark.png","pages":%q,"onEmptySelection":%q}`,
+		"stamp-pdf":   `{"op":"stamp-pdf","source":"pages_12.pdf","x":50,"y":-100,"pages":%q,"onEmptySelection":%q}`,
+	}
+
+	for _, tc := range []struct {
+		input, pages string
+		// changed lists the pages of the input the stage changes.
+		changed []int
+	}{
+		{input: "page_1.pdf", pages: "!1"},
+		{input: "page_1.pdf", pages: "2-"},
+		{input: "page_1.pdf", pages: "even"},
+		{input: "pages_3.pdf", pages: "4,7-9"},
+		{input: "pages_3.pdf", pages: "3-5", changed: []int{3}},
+		{input: "pages_3.pdf", pages: "!1", changed: []int{2, 3}},
+	} {
+		for op, format := range stages {
+			t.Run(op+" "+tc.pages+" of "+tc.input, func(t *testing.T) {
+				ctx, paths := testContext(t, tc.input, "pages_12.pdf", "watermark.png")
+				run := func(mode string) ([]string, error) {
+					return testProcessor().Run(ctx, mustStages(t, "["+fmt.Sprintf(format, tc.pages, mode)+"]"), []string{paths[tc.input]}, paths)
+				}
+
+				if tc.pages != "!1" || tc.changed == nil {
+					_, err := run("error")
+					if !errors.Is(err, litho.ErrInvalidPageRange) {
+						t.Fatalf(`with "error": err = %v, want ErrInvalidPageRange`, err)
+					}
+				}
+
+				outputs, err := run("skip")
+				if err != nil {
+					t.Fatalf(`with "skip": %v`, err)
+				}
+
+				before, after := pageCount(t, paths[tc.input]), pageCount(t, outputs[0])
+				if op == "delete" {
+					if after != before-len(tc.changed) {
+						t.Fatalf("%d pages left of %d, want %v deleted", after, before, tc.changed)
+					}
+					return
+				}
+
+				for p := 1; p <= before; p++ {
+					changed := !slices.Equal(render(t, paths[tc.input], p), render(t, outputs[0], p))
+					if changed != slices.Contains(tc.changed, p) {
+						t.Errorf("page %d changed: %t, want the pages %v changed", p, changed, tc.changed)
+					}
+				}
+			})
+		}
+	}
+}
+
 // drawPage returns the image of a page.
 func drawPage(t *testing.T, path string, page int, dpi float64) image.Image {
 	t.Helper()

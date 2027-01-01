@@ -16,8 +16,8 @@ import (
 )
 
 func (s *deleteStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
-	pages, err := env.pages(s.Pages)
-	if err != nil {
+	pages, skip, err := env.editedPages(s.Pages, s.skips())
+	if err != nil || skip {
 		return err
 	}
 
@@ -51,8 +51,8 @@ func (s *insertStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) er
 }
 
 func (s *rotateStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
-	pages, err := env.pages(s.Pages)
-	if err != nil {
+	pages, skip, err := env.editedPages(s.Pages, s.skips())
+	if err != nil || skip {
 		return err
 	}
 
@@ -60,8 +60,8 @@ func (s *rotateStage) edit(_ context.Context, w *litho.Writer, env *runEnv) erro
 }
 
 func (s *stampTextStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
-	pages, err := env.pages(s.Pages)
-	if err != nil {
+	pages, skip, err := env.editedPages(s.Pages, s.skips())
+	if err != nil || skip {
 		return err
 	}
 
@@ -98,8 +98,8 @@ func (s *stampTextStage) edit(_ context.Context, w *litho.Writer, env *runEnv) e
 }
 
 func (s *stampImageStage) edit(_ context.Context, w *litho.Writer, env *runEnv) error {
-	pages, err := env.pages(s.Pages)
-	if err != nil {
+	pages, skip, err := env.editedPages(s.Pages, s.skips())
+	if err != nil || skip {
 		return err
 	}
 
@@ -132,8 +132,8 @@ func (s *stampImageStage) edit(_ context.Context, w *litho.Writer, env *runEnv) 
 }
 
 func (s *stampPdfStage) edit(ctx context.Context, w *litho.Writer, env *runEnv) error {
-	pages, err := env.pages(s.Pages)
-	if err != nil {
+	pages, skip, err := env.editedPages(s.Pages, s.skips())
+	if err != nil || skip {
 		return err
 	}
 

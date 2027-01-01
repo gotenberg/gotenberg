@@ -1278,14 +1278,24 @@ func (env *runEnv) attachmentNames(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// pages resolves an optional page range specification. Empty means every page,
-// which litho takes as an empty list.
-func (env *runEnv) pages(spec string) ([]int, error) {
+// editedPages resolves the optional page range specification of a stage that
+// edits pages. Empty means every page, which litho takes as an empty list: a
+// selection left with no page is told by skip, never by the list. Only
+// lenient, the "onEmptySelection" option set to "skip", allows one.
+func (env *runEnv) editedPages(spec string, lenient bool) (pages []int, skip bool, err error) {
 	if strings.TrimSpace(spec) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 
-	return optionPages("pages", spec, env.pageCount)
+	if lenient {
+		pages, err = existingPages("pages", spec, env.pageCount)
+
+		return pages, len(pages) == 0, err
+	}
+
+	pages, err = optionPages("pages", spec, env.pageCount)
+
+	return pages, false, err
 }
 
 // read returns the content of an uploaded file.

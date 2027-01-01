@@ -25,6 +25,26 @@ type signatureDrop struct {
 
 func (s signatureDrop) dropsSignatures() bool { return s.DropSignatures }
 
+// emptySelection is the option of the stages that change the pages "pages"
+// selects in place, for a selection written before the page count is known.
+// "error", the default, refuses a selection that names a page the document
+// lacks, or that leaves none. "skip" leaves the missing pages out, and a stage
+// left with no page changes nothing.
+type emptySelection struct {
+	OnEmptySelection string `json:"onEmptySelection"`
+}
+
+func (s emptySelection) skips() bool { return s.OnEmptySelection == "skip" }
+
+func (s emptySelection) validateEmptySelection() error {
+	switch s.OnEmptySelection {
+	case "", "error", "skip":
+		return nil
+	default:
+		return fmt.Errorf(`"onEmptySelection" must be "error" or "skip", got %q`, s.OnEmptySelection)
+	}
+}
+
 // rewriter is a stage that rewrites a PDF whole, or builds a new one from it:
 // merge, split, select, delete, insert, compose, clear-metadata, flatten-form,
 // flatten-transparency, convert-colors, redact, optimize, encrypt, decrypt and
@@ -163,12 +183,22 @@ func (*selectStage) files() []string   { return nil }
 type deleteStage struct {
 	Pages string `json:"pages"`
 
+	emptySelection
 	signatureDrop
 }
 
-func (*deleteStage) op() string        { return "delete" }
-func (s *deleteStage) validate() error { return requirePages(s.Pages) }
-func (*deleteStage) files() []string   { return nil }
+func (*deleteStage) op() string { return "delete" }
+
+func (s *deleteStage) validate() error {
+	err := requirePages(s.Pages)
+	if err != nil {
+		return err
+	}
+
+	return s.validateEmptySelection()
+}
+
+func (*deleteStage) files() []string { return nil }
 
 // insertStage inserts the pages of an uploaded PDF after page At, or before
 // the first page when At is 0. SourcePages selects the inserted pages, all of
@@ -202,6 +232,8 @@ func (s *insertStage) files() []string { return []string{s.Source} }
 type rotateStage struct {
 	Angle *int   `json:"angle"`
 	Pages string `json:"pages"`
+
+	emptySelection
 }
 
 func (*rotateStage) op() string { return "rotate" }
@@ -215,7 +247,7 @@ func (s *rotateStage) validate() error {
 		return fmt.Errorf(`"angle" must be a multiple of 90, got %d`, *s.Angle)
 	}
 
-	return nil
+	return s.validateEmptySelection()
 }
 
 func (*rotateStage) files() []string { return nil }
@@ -234,6 +266,8 @@ type stampTextStage struct {
 	Color    string   `json:"color"`
 	Opacity  float64  `json:"opacity"`
 	Rotation float64  `json:"rotation"`
+
+	emptySelection
 }
 
 func (*stampTextStage) op() string { return "stamp-text" }
@@ -266,6 +300,11 @@ func (s *stampTextStage) validate() error {
 		return err
 	}
 
+	err = s.validateEmptySelection()
+	if err != nil {
+		return err
+	}
+
 	return validateOpacity(s.Opacity)
 }
 
@@ -283,6 +322,8 @@ type stampImageStage struct {
 	Height   float64 `json:"height"`
 	Opacity  float64 `json:"opacity"`
 	Rotation float64 `json:"rotation"`
+
+	emptySelection
 }
 
 func (*stampImageStage) op() string { return "stamp-image" }
@@ -298,6 +339,11 @@ func (s *stampImageStage) validate() error {
 	}
 
 	_, err = parsePosition(s.Position)
+	if err != nil {
+		return err
+	}
+
+	err = s.validateEmptySelection()
 	if err != nil {
 		return err
 	}
@@ -319,6 +365,8 @@ type stampPdfStage struct {
 	Scale      *float64 `json:"scale"`
 	Opacity    float64  `json:"opacity"`
 	Rotation   float64  `json:"rotation"`
+
+	emptySelection
 }
 
 func (*stampPdfStage) op() string { return "stamp-pdf" }
@@ -337,6 +385,11 @@ func (s *stampPdfStage) validate() error {
 	}
 
 	_, err := parsePosition(s.Position)
+	if err != nil {
+		return err
+	}
+
+	err = s.validateEmptySelection()
 	if err != nil {
 		return err
 	}
