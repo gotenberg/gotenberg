@@ -125,6 +125,7 @@ func TestParseStages(t *testing.T) {
 		{name: "mod date offset hours 24", raw: `[{"op":"set-metadata","modDate":"D:20261001090000+24'00'"}]`, wantErr: `set-metadata: "modDate" must be a PDF date`},
 		{name: "mod date negative offset hours 25", raw: `[{"op":"set-metadata","modDate":"D:20261001090000-25"}]`, wantErr: `set-metadata: "modDate" must be a PDF date`},
 		{name: "creation date minutes after Z", raw: `[{"op":"set-metadata","creationDate":"D:20261001090000Z'30'"}]`, wantErr: `set-metadata: "creationDate" must be a PDF date`},
+		{name: "PDF dates with UTC as Z00'00'", raw: `[{"op":"set-metadata","creationDate":"D:20261001090000Z00'00'","modDate":"D:20261001090000Z00'00"}]`, wantOps: []string{"set-metadata"}},
 		{name: "PDF date max offset", raw: `[{"op":"set-metadata","creationDate":"D:20261001090000+23'59'","modDate":"D:20261001090000-23'59'"}]`, wantOps: []string{"set-metadata"}},
 		{name: "PDF dates", raw: `[{"op":"set-metadata","creationDate":"D:20261001090000Z","modDate":"D:20261001090000+02'00'"}]`, wantOps: []string{"set-metadata"}},
 		{name: "PDF date to the day", raw: `[{"op":"set-metadata","creationDate":"D:20261001"}]`, wantOps: []string{"set-metadata"}},

@@ -208,8 +208,8 @@ func validatePages(spec string, pageCount int) error {
 
 // pdfDatePattern matches a PDF date, D:YYYYMMDDHHmmSSOHH'mm (ISO 32000-1,
 // 7.9.4): the year is mandatory and each field after it is optional, the time
-// zone included.
-var pdfDatePattern = regexp.MustCompile(`^D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?(Z|[+-]\d{2})?(?:'?(\d{2})'?)?$`)
+// zone included. Some producers write UTC as Z00'00'.
+var pdfDatePattern = regexp.MustCompile(`^D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?(Z(?:00'00'?)?|[+-]\d{2})?(?:'?(\d{2})'?)?$`)
 
 // validatePDFDate checks that value, the option named field, is a PDF date.
 // An empty value leaves the field out, and passes.
@@ -238,9 +238,10 @@ func validatePDFDate(field, value string) error {
 		}
 	}
 
-	// Per ISO 32000-1, 7.9.4, timezone offset hours are 00 to 23 and minutes
-	// only follow +HH or -HH, never Z.
-	if m[7] != "" && m[7] != "Z" {
+	// The offset is a sign and 00 to 23 hours, then 00 to 59 minutes. Z takes
+	// neither.
+	signed := m[7] != "" && m[7][0] != 'Z'
+	if signed {
 		hours, err := strconv.Atoi(m[7][1:])
 		if err != nil || hours > 23 {
 			return invalid
@@ -249,7 +250,7 @@ func validatePDFDate(field, value string) error {
 
 	if m[8] != "" {
 		n, err := strconv.Atoi(m[8])
-		if m[7] == "" || m[7] == "Z" || err != nil || n > 59 {
+		if !signed || err != nil || n > 59 {
 			return invalid
 		}
 	}
