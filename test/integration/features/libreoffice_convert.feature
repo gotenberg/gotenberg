@@ -226,6 +226,31 @@ Feature: /forms/libreoffice/convert
     Then the response header "Content-Type" should be "application/pdf"
     Then there should be 1 PDF(s) in the response
 
+  # LibreOffice asks for the password of a .doc file by its name alone.
+  Scenario: POST /forms/libreoffice/convert (Protected Word 97)
+    Given I have a default Gotenberg container
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files | testdata/protected_page_1.doc | file |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      LibreOffice could not read the document 'protected_page_1.doc'. Ensure the file is not corrupted and that its extension matches its actual format.
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files                     | testdata/protected_page_1.doc | file   |
+      | password                  | foo                           | field  |
+      | Gotenberg-Output-Filename | foo                           | header |
+    Then the response status code should be 200
+    Then the "foo.pdf" PDF should have content matching "Page 1" at page 1
+    When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
+      | files    | testdata/protected_page_1.doc | file  |
+      | password | bar                           | field |
+    Then the response status code should be 400
+    Then the response body should match string:
+      """
+      The password for the document 'protected_page_1.doc' is incorrect. Check the 'password' form field.
+      """
+
   Scenario: POST /forms/libreoffice/convert (Landscape)
     Given I have a default Gotenberg container
     When I make a "POST" request to Gotenberg at the "/forms/libreoffice/convert" endpoint with the following form data and header(s):
