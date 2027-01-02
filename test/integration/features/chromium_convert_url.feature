@@ -795,6 +795,43 @@ Feature: /forms/chromium/convert/url
       Remote frame
       """
 
+  # Chromium blocks these responses, and reports their status apart. The helper
+  # server stands for the proxy: the resources come from another site.
+  Scenario: POST /forms/chromium/convert/url (Fail On Resource HTTP Status Codes - Blocked Responses)
+    Given I have a static server
+    Given I have a Gotenberg container with the following environment variable(s):
+      | CHROMIUM_PROXY_SERVER | {helper} |
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                           | http://192.0.2.1:8080/blocked-responses | field |
+      | failOnResourceHttpStatusCodes | [499,599]                               | field |
+    Then the response status code should be 409
+    Then the response body should contain string:
+      """
+      http://192.0.2.2:8080/missing/style.css - 404: Not Found
+      """
+    Then the response body should contain string:
+      """
+      http://192.0.2.2:8080/missing/script.js - 404: Not Found
+      """
+    Then the response body should contain string:
+      """
+      http://192.0.2.2:8080/missing/font.woff2 - 404: Not Found
+      """
+    Then the response body should contain string:
+      """
+      http://192.0.2.2:8080/missing/image.png - 404: Not Found
+      """
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                             | http://192.0.2.1:8080/blocked-responses | field |
+      | failOnResourceHttpStatusCodes   | [499,599]                               | field |
+      | ignoreResourceHttpStatusDomains | ["192.0.2.2"]                           | field |
+    Then the response status code should be 200
+    # The image that answers 200 stays broken, without failing the conversion.
+    When I make a "POST" request to Gotenberg at the "/forms/chromium/convert/url" endpoint with the following form data and header(s):
+      | url                         | http://192.0.2.1:8080/blocked-responses | field |
+      | failOnResourceLoadingFailed | true                                    | field |
+    Then the response status code should be 200
+
   # An iframe whose page refuses framing is a resource too: the conversion
   # leaves it blank, as Chrome does, unless resource loading failures fail it.
   Scenario: POST /forms/chromium/convert/url (Iframe Refusing Framing)

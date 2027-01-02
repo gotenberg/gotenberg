@@ -137,6 +137,118 @@ func TestRequestURLs(t *testing.T) {
 	})
 }
 
+// TestBlockedResponses pins the status found for a response Chromium blocks,
+// whichever of its status and its failure comes first.
+// See https://github.com/gotenberg/gotenberg/issues/1801.
+func TestBlockedResponses(t *testing.T) {
+	const image = "https://example.com/image.png"
+
+	for _, tc := range []struct {
+		name     string
+		events   func(b *blockedResponses) (string, int64)
+		wantURL  string
+		wantCode int64
+		wantLeft int
+	}{
+		{
+			name: "the status comes first",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", image)
+				b.answered("1", 404)
+				return b.failed("1")
+			},
+			wantURL: image, wantCode: 404,
+		},
+		{
+			name: "the failure comes first",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", image)
+				b.failed("1")
+				return b.answered("1", 404)
+			},
+			wantURL: image, wantCode: 404,
+		},
+		{
+			name: "no status before the failure",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", image)
+				return b.answered("1", 404)
+			},
+			wantLeft: 1,
+		},
+		{
+			name: "no server answered",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", image)
+				return b.failed("1")
+			},
+			wantLeft: 1,
+		},
+		{
+			name: "the response reached the page, then failed",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", image)
+				b.answered("1", 404)
+				b.forget("1")
+				return b.failed("1")
+			},
+		},
+		{
+			name: "a redirect to a blocked response",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", "https://example.com/old.png")
+				b.answered("1", 302)
+				b.sent("1", image)
+				b.answered("1", 404)
+				return b.failed("1")
+			},
+			wantURL: image, wantCode: 404,
+		},
+		{
+			name: "a redirect's status after the next request",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", "https://example.com/old.png")
+				b.sent("1", image)
+				b.answered("1", 302)
+				return b.failed("1")
+			},
+			wantLeft: 1,
+		},
+		{
+			name: "not a web URL",
+			events: func(b *blockedResponses) (string, int64) {
+				b.sent("1", "file:///tmp/image.png")
+				b.answered("1", 404)
+				return b.failed("1")
+			},
+		},
+		{
+			name: "past the cap",
+			events: func(b *blockedResponses) (string, int64) {
+				for i := range maxTrackedRequests {
+					b.sent(network.RequestID("r"+strconv.Itoa(i)), image)
+				}
+				b.sent("1", image)
+				b.answered("1", 404)
+				return b.failed("1")
+			},
+			wantLeft: maxTrackedRequests,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &blockedResponses{byID: make(map[network.RequestID]*blockedResponse)}
+
+			gotURL, gotCode := tc.events(b)
+			if gotURL != tc.wantURL || gotCode != tc.wantCode {
+				t.Errorf("got %q, %d, want %q, %d", gotURL, gotCode, tc.wantURL, tc.wantCode)
+			}
+			if len(b.byID) != tc.wantLeft {
+				t.Errorf("expected %d requests left, got %d", tc.wantLeft, len(b.byID))
+			}
+		})
+	}
+}
+
 func TestIsAllowedFileSubResource(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

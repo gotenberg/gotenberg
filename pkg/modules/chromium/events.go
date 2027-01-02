@@ -368,10 +368,12 @@ type eventResponseReceivedOptions struct {
 }
 
 // listenForEventResponseReceived listens for an invalid HTTP status code
-// returned by the main page or by one or more resources.
+// returned by the main page or by one or more resources, those whose response
+// Chromium blocks included.
 // See:
 // https://github.com/gotenberg/gotenberg/issues/613.
 // https://github.com/gotenberg/gotenberg/issues/1021.
+// https://github.com/gotenberg/gotenberg/issues/1801.
 func listenForEventResponseReceived(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -393,8 +395,44 @@ func listenForEventResponseReceived(
 		}
 	}
 
+	checkResource := func(rawURL string, code int64, reported string) {
+		if !slices.Contains(options.failOnResourceOnHttpStatusCode, code) {
+			return
+		}
+
+		if isIgnoredDomain(rawURL, normalizedIgnoreDomains) {
+			logger.DebugContext(ctx, fmt.Sprintf("skip resource HTTP status code check for '%s' due to domain filtering", gotenberg.RedactURL(rawURL)))
+			return
+		}
+
+		// The client's message and the logs share this error: both name the
+		// resource without its query.
+		options.failures.failResourceStatus(
+			fmt.Errorf("%s - %s", gotenberg.RedactURL(rawURL), statusLine(code, reported)),
+		)
+	}
+
+	blocked := &blockedResponses{byID: make(map[network.RequestID]*blockedResponse)}
+
 	chromedp.ListenTarget(ctx, func(ev any) {
-		if ev, ok := ev.(*network.EventResponseReceived); ok {
+		switch ev := ev.(type) {
+		case *network.EventRequestWillBeSent:
+			if ev.Request != nil && len(options.failOnResourceOnHttpStatusCode) != 0 && !isMainPageRequest(ev, tabTargetID(ctx)) {
+				blocked.sent(ev.RequestID, ev.Request.URL)
+			}
+		case *network.EventResponseReceivedExtraInfo:
+			if rawURL, code := blocked.answered(ev.RequestID, ev.StatusCode); code != 0 {
+				checkResource(rawURL, code, "")
+			}
+		case *network.EventLoadingFailed:
+			if rawURL, code := blocked.failed(ev.RequestID); code != 0 {
+				checkResource(rawURL, code, "")
+			}
+		case *network.EventLoadingFinished:
+			blocked.forget(ev.RequestID)
+		case *network.EventResponseReceived:
+			blocked.forget(ev.RequestID)
+
 			if isMainPageResponse(ev, tabTargetID(ctx)) {
 				logger.DebugContext(ctx, fmt.Sprintf("event EventResponseReceived fired for main page '%s': %s", gotenberg.RedactURL(ev.Response.URL), statusLine(ev.Response.Status, ev.Response.StatusText)))
 
@@ -422,20 +460,96 @@ func listenForEventResponseReceived(
 				logger.DebugContext(ctx, fmt.Sprintf("event EventResponseReceived fired for resource '%s': %s", gotenberg.RedactURL(ev.Response.URL), statusLine(ev.Response.Status, ev.Response.StatusText)))
 			}
 
-			if slices.Contains(options.failOnResourceOnHttpStatusCode, ev.Response.Status) {
-				if isIgnoredDomain(ev.Response.URL, normalizedIgnoreDomains) {
-					logger.DebugContext(ctx, fmt.Sprintf("skip resource HTTP status code check for '%s' due to domain filtering", gotenberg.RedactURL(ev.Response.URL)))
-					return
-				}
-
-				// The client's message and the logs share this error: both
-				// name the resource without its query.
-				options.failures.failResourceStatus(
-					fmt.Errorf("%s - %s", gotenberg.RedactURL(ev.Response.URL), statusLine(ev.Response.Status, ev.Response.StatusText)),
-				)
-			}
+			checkResource(ev.Response.URL, ev.Response.Status, ev.Response.StatusText)
 		}
 	})
+}
+
+// blockedResponse is a resource whose response Chromium has not handed to the
+// page.
+type blockedResponse struct {
+	rawURL string
+	code   int64
+	failed bool
+}
+
+// blockedResponses finds the status of the resources whose response Chromium
+// keeps from the page, such as an image of another site whose error page is
+// HTML, or a font without CORS headers. They fire no
+// Network.responseReceived: their status comes with
+// Network.responseReceivedExtraInfo, before or after
+// Network.loadingFailed. It holds at most [maxTrackedRequests] requests.
+type blockedResponses struct {
+	mu   sync.Mutex
+	byID map[network.RequestID]*blockedResponse
+}
+
+// sent records the URL of a request about to be sent, or its new URL after a
+// redirect, as [requestURLs.sent] does.
+func (b *blockedResponses) sent(id network.RequestID, rawURL string) {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	_, tracked := b.byID[id]
+	if tracked || len(b.byID) < maxTrackedRequests {
+		b.byID[id] = &blockedResponse{rawURL: rawURL}
+	}
+}
+
+// answered records the status of a request. It returns the URL and the status
+// of one that already failed, which it forgets, or zero values. A 3xx is never
+// the answer: a redirect leads to another one, and a 304 stands for the
+// response in the cache.
+func (b *blockedResponses) answered(id network.RequestID, code int64) (string, int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	response, ok := b.byID[id]
+	if !ok || (code >= 300 && code <= 399) {
+		return "", 0
+	}
+
+	response.code = code
+	if !response.failed {
+		return "", 0
+	}
+
+	delete(b.byID, id)
+
+	return response.rawURL, code
+}
+
+// failed records that a request failed. It returns the URL and the status of
+// one that was already answered, which it forgets, or zero values.
+func (b *blockedResponses) failed(id network.RequestID) (string, int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	response, ok := b.byID[id]
+	if !ok {
+		return "", 0
+	}
+
+	response.failed = true
+	if response.code == 0 {
+		return "", 0
+	}
+
+	delete(b.byID, id)
+
+	return response.rawURL, response.code
+}
+
+// forget drops a request whose response reached the page.
+func (b *blockedResponses) forget(id network.RequestID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	delete(b.byID, id)
 }
 
 // statusLine returns an HTTP status code with its reason phrase: the standard

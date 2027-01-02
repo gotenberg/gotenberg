@@ -13,13 +13,13 @@ import (
 const maxTrackedOrigins = 64
 
 // maxTrackedRequests bounds each request id to URL map of a conversion: the
-// aggregate's and [requestURLs]. Entries are dropped as soon as the request
+// aggregate's, [requestURLs] and [blockedResponses]. Entries are dropped as soon as the request
 // settles, so a map normally holds only what is in flight, but a request that
 // never reports a loading-finished or loading-failed event never settles.
 // Without a cap, a page that opens requests it never resolves would grow the
 // maps for the whole conversion, at the cost of one full URL per entry.
-// Losing an entry only costs the heaviest-resource URL attribution, or the
-// URL of a failed load, for that request.
+// Losing an entry only costs the heaviest-resource URL attribution, the URL of
+// a failed load, or the status of a blocked response, for that request.
 const maxTrackedRequests = 1024
 
 // maxDataURLLength is how many bytes [networkAggregate] keeps of a data: URL,

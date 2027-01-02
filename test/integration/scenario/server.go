@@ -193,6 +193,7 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 	}
 	srv.GET("/", missing)
 	srv.GET("/missing", missing)
+	srv.GET("/missing/:name", missing)
 	srv.GET("/redirect-to-missing", func(c *echo.Context) error {
 		s.recordRequest(&s.page, c.Request())
 		return c.Redirect(http.StatusFound, "/missing")
@@ -210,6 +211,19 @@ func newServer(ctx context.Context, workdir string) (*server, error) {
 	srv.GET("/iframe-remote", func(c *echo.Context) error {
 		s.recordRequest(&s.page, c.Request())
 		return c.HTML(http.StatusOK, `<html><body><p>Page</p><iframe src="http://192.0.2.2:8080/framed"></iframe></body></html>`)
+	})
+	// Chromium keeps from a page the HTML another site answers for an image, a
+	// script, a style sheet or a font. The last image answers 200.
+	srv.GET("/blocked-responses", func(c *echo.Context) error {
+		s.recordRequest(&s.page, c.Request())
+		return c.HTML(http.StatusOK, `<html><head>
+<link rel="stylesheet" href="http://192.0.2.2:8080/missing/style.css">
+<script src="http://192.0.2.2:8080/missing/script.js"></script>
+<style>@font-face { font-family: Missing; src: url(http://192.0.2.2:8080/missing/font.woff2); } p { font-family: Missing; }</style>
+</head><body><p>Page</p>
+<img src="http://192.0.2.2:8080/missing/image.png">
+<img src="http://192.0.2.2:8080/framed">
+</body></html>`)
 	})
 	// An iframe whose page refuses framing is a resource: Chromium blocks it
 	// with net::ERR_BLOCKED_BY_RESPONSE and leaves it blank.
